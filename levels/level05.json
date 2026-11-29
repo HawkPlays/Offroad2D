@@ -4,9 +4,11 @@
   "bottom": -6,
   "spawn": {"x":2,"y":0,"angle":0},
   "obstacles": [
+    {"x":152.0,"kind":"off-camber","tag":"unassisted"},
     {"x":102.3,"kind":"riser","tag":"mash-gate"}
   ],
   "finish": {"x":254.632},
+  "laneOffset": [[143,0],[147,-0.1],[157,-0.1],[161,0]],
   "surfaces": {
     "scree": {"mu":0.62,"rr":0.04,"color":"#8a8478"},
     "gravel": {"mu":0.72,"rr":0.045,"color":"#8f846f"},

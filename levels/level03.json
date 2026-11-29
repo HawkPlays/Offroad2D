@@ -5,6 +5,7 @@
   "spawn": {"x":2,"y":0,"angle":0},
   "winchOk": true,
   "finish": {"x":259.527},
+  "laneOffset": [[117,0],[121,0.12],[132,0.12],[136,0]],
   "surfaces": {
     "slickclay": {"mu":0.2,"rr":0.09,"color":"#5e4130"},
     "scree": {"mu":0.62,"rr":0.04,"color":"#8a8478"},
@@ -98,6 +99,7 @@
     {"x":247.027,"y":10.998,"name":"ridge bolt"}
   ],
   "obstacles": [
+    {"x":126.5,"kind":"off-camber","tag":"unassisted"},
     {"x":87.5,"kind":"ledge","tag":"truck-gated","anchor":92.6}
   ],
   "par": 224,

@@ -341,6 +341,7 @@ export class Renderer {
     this.trail = level.trail || TRAIL;
     this.dims = null;
     this.dyZones = (level.zones || []).filter(z => z.dy);
+    this.dyZones.camber = level.camber || null;                       // Part 2 per-level cross height (trail.js camberAt)
     this.zZones = (level.zones || []).filter(z => !z.dy && zoneAtZ(z, null) === false);   // surface-only lane zones: exact slab bounds
     this.spotter.setLevel(level);
     this._laneUse = new Uint8Array(this.trail.nz);
@@ -2312,10 +2313,10 @@ export class Renderer {
       const it = { za, zb, x0, x1, ym, y0, y1, draw, ord, prop };
       items.push(it); return it;
     };
-    // level rock polygons: full ribbon width
+    // level rock polygons: full ribbon width, or one half (Part 2 `lane` near = +z / far = −z)
     L.polygons.forEach((q, i) => {
       const b = this.polyBox[i], P = this._P, n = q.points.length;
-      add(-dm.D, dm.D, b.x0, b.x1, b.ym, (a, z1, it) => { for (let j = 0; j < n; j++) { P[2 * j] = q.points[j][0]; P[2 * j + 1] = q.points[j][1]; }
+      add(q.lane === 'near' ? 0 : -dm.D, q.lane === 'far' ? 0 : dm.D, b.x0, b.x1, b.ym, (a, z1, it) => { for (let j = 0; j < n; j++) { P[2 * j] = q.points[j][0]; P[2 * j + 1] = q.points[j][1]; }
         const sh = this._shades(this._surfColor(q.surface)); this._prism(P, n, a, z1, sh, it.mid ? 1 : 3, sh.edge); }, undefined, true, b.y0, b.y1);
     });
     // gorge rivers: water in the gorge floor flowing across the trail, sliced per slab like terrain (not a prop), so the

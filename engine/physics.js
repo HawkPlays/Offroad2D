@@ -219,6 +219,10 @@ export class PhysicsWorld {
       surface: z.surface, side: z.side || 'both', dy: z.dy || 0,
     }));
     this.dyZones = this.zones.filter(z => z.dy);
+    // Part 2 two-lane terrain: per-level cross height laneOffset(x) (near − far lane, trail.js camberAt); rides on the zone
+    // arrays so every laneOffset() caller (lanes, belly, renderer, steering walls) sees the same surface. Absent = flat (0).
+    this.camber = Array.isArray(level.laneOffset) && level.laneOffset.length ? level.laneOffset.map(p => [p[0], p[1]]).sort((a, b) => a[0] - b[0]) : null;
+    if (this.camber) { this.zones.camber = this.camber; this.dyZones.camber = this.camber; }
     this.anchors = (level.anchors || []).map(a => ({ x: a.x, y: a.y, name: a.name || '' }));
     // jerry cans: {x, y, z, fuel (tank fraction)}; the vehicle collects one it drives over (getDynamic().cans = taken flags)
     this.cans = (level.cans || []).map(c => ({ x: c.x, y: c.y ?? 0, z: c.z ?? 0, fuel: c.fuel ?? 0.2, taken: false }));
@@ -265,6 +269,7 @@ export class PhysicsWorld {
     const lay = this._lay = runs.map(r => (r.points && r.points.length >= 2 ? resample(r.points, T.res, need(r.surface || 'dirt')) : r.points || []));
     // wall shelves (isWall): lane vertices just either side of each x face, so it is a real near-vertical face
     const cut = []; for (const q of this.dyZones) if (isWall(T, q)) cut.push(q.x0 - T.wallCh, q.x0 - 0.005, q.x0 + 0.005, q.x1 - 0.005, q.x1 + 0.005, q.x1 + T.wallCh);
+    if (this.camber) for (const p of this.camber) cut.push(p[0]);     // cross-height knots: the lanes follow it exactly (linear between)
     if (cut.length) for (const pts of lay) for (const x of cut) {
       if (pts.length < 2 || x <= pts[0][0] || x >= pts[pts.length - 1][0]) continue;
       let i = 1; while (pts[i][0] < x) i++;
@@ -420,14 +425,22 @@ export class PhysicsWorld {
   }
 
   _buildPolygons(polys) {
-    // Static rocks / ledges: any simple polygon (closed chain loop).
+    // Static rocks / ledges: any simple polygon (closed chain loop). Part 2: `lane: 'near' | 'far'` (default both) = the rock
+    // sits in one half of the trail only: tyres of the other half pass beside it (z span, _zMiss); the chassis still meets it.
+    this.zPolys = [];
     for (const poly of polys) {
       const shape = new planck.ChainShape(poly.points.map(p => Vec2(p[0], p[1])), true);
+      const zs = poly.lane === 'near' ? { lo: 0, hi: INF } : poly.lane === 'far' ? { lo: -INF, hi: 0 } : null;
       this.groundBody.createFixture({
         shape, friction: 0.8, restitution: 0,
         filterCategoryBits: CAT.TERRAIN,
-        userData: { surface: poly.surface || 'rock', terrain: true },
+        userData: { surface: poly.surface || 'rock', terrain: true, zs },
       });
+      if (zs) {                                                        // side-wall box for steering (vehicle _zBlocked)
+        let x0 = INF, x1 = -INF, y0 = INF, y1 = -INF;
+        for (const p of poly.points) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+        this.zPolys.push({ zs, x0, x1, y0, y1 });
+      }
     }
   }
 
@@ -870,8 +883,9 @@ export class PhysicsWorld {
     return {
       name: L.name || '', scenery: L.scenery || null,
       ground: (L.ground || []).map((r, i) => ({ surface: r.surface || 'dirt', points: this._lay[i] || r.points })),   // TRAIL.res resample
-      polygons: (L.polygons || []).map(p => ({ surface: p.surface || 'rock', points: p.points })),
-      zones: this.zones.map(z => ({ ...z })),
+      polygons: (L.polygons || []).map(p => ({ surface: p.surface || 'rock', points: p.points, lane: p.lane || 'both' })),
+      zones: Object.assign(this.zones.map(z => ({ ...z })), { camber: this.camber }),
+      camber: this.camber,
       trail: { ...TRAIL },
       anchors: this.anchors.map(a => ({ ...a })),
       cans: this.cans.map(c => ({ x: c.x, y: c.y, z: c.z, fuel: c.fuel })),

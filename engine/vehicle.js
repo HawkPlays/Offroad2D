@@ -669,6 +669,11 @@ export class Vehicle {
         if (ovN <= 0 || (u.rock ? ovN <= ovO + 1e-9 : ovO > 0)) continue;
         if (Math.hypot(p.x - q.x, p.y - q.y) < R + u.r + 0.03) return true;
       }
+      const ZP = P.zPolys;                                   // one-lane rock polygon (Part 2): a side wall like a partial log
+      for (let i = 0; ZP && i < ZP.length; i++) {
+        const q = ZP[i], ovN = Math.min(zn + hw, q.zs.hi) - Math.max(zn - hw, q.zs.lo), ovO = Math.min(zo + hw, q.zs.hi) - Math.max(zo - hw, q.zs.lo);
+        if (ovN > 0 && ovO <= 0 && p.x + R > q.x0 && p.x - R < q.x1 && p.y - R < q.y1 && p.y + R > q.y0) return true;
+      }
       if (Z.length) {                                        // lateral rise under the tyre's leading edge
         const ze = zn + Math.sign(zn - zo) * hw, yb = p.y - R;
         for (const dx of [-0.6 * R, 0, 0.6 * R]) {

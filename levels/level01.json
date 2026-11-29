@@ -5,6 +5,7 @@
   "spawn": {"x":2,"y":0,"angle":0},
   "winchOk": true,
   "finish": {"x":255.55},
+  "laneOffset": [[120,0],[124,0.1],[130,0.1],[134,0]],
   "surfaces": {
     "scree": {"mu":0.5,"rr":0.04,"color":"#8a8276"},
     "gravel": {"mu":0.72,"rr":0.045,"color":"#8f846f"},
@@ -86,6 +87,7 @@
   ],
   "bridges": [],
   "obstacles": [
+    {"x":127.0,"kind":"off-camber","tag":"unassisted"},
     {"x":218.3,"kind":"riser","tag":"winch-required","anchor":219.5},
     {"x":243.8,"kind":"riser","tag":"winch-required","anchor":254.05}
   ],

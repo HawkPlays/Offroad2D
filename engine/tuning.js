@@ -79,6 +79,14 @@ export const TUNING = {
   // kDig 0.1 -> 0.025 + maxRate 0.18 -> 0.3 m/s (2026-11-28): the old 0.18 m/s cap clipped H to ~1.6x L- (spec: ~10x); now ~10x
   dig: { kDig: 0.025, slip0: 0.8, maxRate: 0.3, rrSink: 6 },
 
+  // ======================================== Part 2: terrain / suspension / weight / variance ===============================
+  // -- two-lane terrain: each axle has a near (+z) and a far (−z) contact patch on its own lane collider (physics addLane)
+  //   laneZ       nominal lane offset (m) the per-level cross-height laneOffset(x) is defined at: level `laneOffset`
+  //               [[x, h], ...] (piecewise linear, default 0 = existing levels unchanged) = near-lane height − far-lane height
+  //               at z = ±laneZ; applied as a linear cross-slope, held flat past |z| = camberEdge
+  //   polygons    rock polygons may set `lane: 'near' | 'far' | 'both'` (default both): only that half's tyres touch them
+  terrain: { laneZ: 0.8, camberEdge: 1.9 },
+
   // -- audio --------------------------------------------------------------------------------------------------------------
   //   gear whine: a straight-cut gear tone ∝ shaft speed, louder in the low gears (gain per gear), off in H / N
   whine: { 'L-': 0.09, L: 0.065, 'L+': 0.04, R: 0.07, H: 0, N: 0, order: 31, maxHz: 2400 },

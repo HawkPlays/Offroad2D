@@ -4,6 +4,10 @@
   "bottom": -6,
   "spawn": {"x":2,"y":0,"angle":0},
   "finish": {"x":266.772},
+  "laneOffset": [[208,0],[212,0.08],[224,0.08],[228,0]],
+  "obstacles": [
+    {"x":218.0,"kind":"off-camber","tag":"unassisted"}
+  ],
   "surfaces": {
     "slickmud": {"mu":0.24,"rr":0.1,"color":"#3b2a1f"},
     "clay": {"mu":0.3,"rr":0.05,"color":"#7a5a3e"},
