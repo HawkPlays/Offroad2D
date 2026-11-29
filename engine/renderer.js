@@ -1556,10 +1556,11 @@ export class Renderer {
       for (const o of v.wheels || []) if (o.axle === ax) { if (o.lz < 0) { yl += o.hy ?? o.y; nl++; hl = -o.lz; } else { yr += o.hy ?? o.y; nr++; hl = hl || o.lz; } }
       if (nl && nr && hl > 0) { d += Math.atan2(yl / nl - yr / nr, 2 * hl); n++; }
     }
-    const brT = n && !t.sr ? clamp(BODY_ROLL * d / n, -0.35, 0.35) : 0;
+    const phy = v.bodyRoll != null;                                   // Part 2: physics body roll (vehicle sRoll) replaces the render-only estimate
+    const brT = t.sr ? 0 : phy ? clamp(v.bodyRoll, -0.45, 0.45) : n ? clamp(BODY_ROLL * d / n, -0.35, 0.35) : 0;
     // the sprung body lags the axles and sways past them before it settles (~1.4 Hz, under-damped): mass, not a rigid toy
     const S = this._brS || (this._brS = { x: brT, v: 0 }), dt = this._fdt || 0;
-    if (t.sr || this.showroom) { S.x = brT; S.v = 0; }
+    if (t.sr || this.showroom || phy) { S.x = brT; S.v = 0; }
     else if (dt > 0) { const w = TAU * 1.4; S.v += (w * w * (brT - S.x) - 2 * 0.32 * w * S.v) * dt; S.x = clamp(S.x + S.v * dt, -0.4, 0.4); }
     t.br = S.x;
   }
@@ -3716,6 +3717,7 @@ export class Renderer {
       ? `WINCH ${f1(wn.length)}m T ${f1(wn.tension / 1000)} pk ${f1(wn.peakTension / 1000)} stall ${f0(wn.maxPull / 1000)} brk ${f0(wn.breakTension / 1000)} kN`
       : `WINCH ${wn.broken ? 'ROPE BROKEN' : 'free'} (max ${f0(wn.maxLength)}m)`);
     lines.push(`fps ${f0(info.fps || 0)} fx ${this.fx.n}/${FX_MAX} steps ${info.steps ?? 0} t ${f1(info.time || 0)}s`);
+    if (info.physMs != null) lines.push(`phys ${info.physMs.toFixed(2)} ms/frame (peak ${(info.physPeak || 0).toFixed(1)}, budget 4)`);
     ctx.font = `${fs}px ui-monospace, Menlo, Consolas, monospace`;
     ctx.textBaseline = 'top';
     let wmax = 0;

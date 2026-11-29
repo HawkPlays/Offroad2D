@@ -1,7 +1,7 @@
 // engine/physics.js — Offroad2D physics world. NO rendering / DOM code in this file.
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
-import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall } from './trail.js';
+import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
@@ -32,6 +32,13 @@ export const DEFAULT_SURFACES = {
 };
 
 const INF = 1e9;
+// allocation-free contact helpers (preSolve runs per contact per sub-step): one reused WorldManifold, point velocities by hand
+let _WM = null;
+/** World manifold of a contact into a shared object (null when it has no points). Valid until the next call. */
+function wmOf(c) { if (!c.getManifold().pointCount) return null; return (_WM = c.getWorldManifold(_WM)); }
+const _vA = { x: 0, y: 0 }, _vB = { x: 0, y: 0 }, _vC = { x: 0, y: 0 };
+/** Velocity of body b at world point (x, y) into out (= getLinearVelocityFromWorldPoint without the new Vec2). */
+function velAt(b, x, y, out) { const v = b.getLinearVelocity(), c = b.getWorldCenter(), w = b.getAngularVelocity(); out.x = v.x - w * (y - c.y); out.y = v.y + w * (x - c.x); return out; }
 let STEP_SEQ = 0;   // global base-step id: planck pools Contact objects across worlds, so a per-world step count can collide
 
 // Soft-terrain rutting: tyres spinning on surfaces with `dig` > 0 sink a per-run rut grid (TRAIL.nz lanes across z,
@@ -266,7 +273,10 @@ export class PhysicsWorld {
     const T = TRAIL, grade = (a, b) => (b[0] - a[0] > 1e-6 ? Math.abs((b[1] - a[1]) / (b[0] - a[0])) : INF);
     const need = base => (a, b) => this.dyZones.some(q => b[0] >= q.x0 - T.ramp && a[0] <= q.x1 + T.ramp)
       || (grade(a, b) < RUT.bank && this._digAt(base, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2) > 0);
-    const lay = this._lay = runs.map(r => (r.points && r.points.length >= 2 ? resample(r.points, T.res, need(r.surface || 'dirt')) : r.points || []));
+    // Part 2 micro-noise: every other non-face segment gets lane vertices every <= noiseRes m (the noise lives on them)
+    const NR = TUNING.variance.noiseRes, face = (a, b) => grade(a, b) > 1.5;
+    const lay = this._lay = runs.map(r => (r.points && r.points.length >= 2
+      ? resample(resample(r.points, T.res, need(r.surface || 'dirt')), NR, (a, b) => !face(a, b) && b[0] - a[0] > NR + 1e-6) : r.points || []));
     // wall shelves (isWall): lane vertices just either side of each x face, so it is a real near-vertical face
     const cut = []; for (const q of this.dyZones) if (isWall(T, q)) cut.push(q.x0 - T.wallCh, q.x0 - 0.005, q.x0 + 0.005, q.x1 - 0.005, q.x1 + 0.005, q.x1 + T.wallCh);
     if (this.camber) for (const p of this.camber) cut.push(p[0]);     // cross-height knots: the lanes follow it exactly (linear between)
@@ -410,7 +420,8 @@ export class PhysicsWorld {
           if (x[i] > xr) break;
           continue;
         }
-        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + lipF - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0);
+        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + lipF - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0)
+          + (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0);         // 1-3 cm micro-noise (TUNING.variance), on the trail top only
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }
@@ -570,7 +581,7 @@ export class PhysicsWorld {
   }
 
   _preSolve(contact) {
-    contact._o2d = null;
+    contact._o2d = null; contact.o2dK = 0;                             // pooled contacts: soft-tyre flag re-set every step
     const fA = contact.getFixtureA(), fB = contact.getFixtureB();
     const uA = fA.getUserData(), uB = fB.getUserData();
     if (!uA || !uB) return;
@@ -579,11 +590,11 @@ export class PhysicsWorld {
       // a steered / yawed tyre: its plan-view footprint is a rotated w × 2R box, so at the contact x its z span is offset
       let a = uA, b = uB;
       if ((uA.zsAt && uB.zs) || (uB.zsAt && uA.zs)) {
-        const m = contact.getWorldManifold(null), o = uA.zsAt ? fB : fA;
+        const m = wmOf(contact), o = uA.zsAt ? fB : fA;
         const x = m && m.pointCount ? m.points[0].x : o.getBody().getPosition().x;
         if (uA.zsAt) a = uA.zsAt(x); else b = uB.zsAt(x);
       } else if ((uA.tire && uA.tire.h && uB.zs) || (uB.tire && uB.tire.h && uA.zs)) {
-        const f = uA.tire ? fA : fB, t = (uA.tire || uB.tire), m = contact.getWorldManifold(null);
+        const f = uA.tire ? fA : fB, t = (uA.tire || uB.tire), m = wmOf(contact);
         const wx = f.getBody().getPosition().x, R = f.getShape().getRadius ? f.getShape().getRadius() : 0.5;
         const dx = Math.max(-R, Math.min(R, (m && m.pointCount ? m.points[0].x : wx) - wx));
         const c = Math.max(0.5, Math.cos(t.h)), zc = t.z + dx * Math.tan(t.h), hw = t.w / 2 / c;
@@ -608,7 +619,7 @@ export class PhysicsWorld {
     }
     const sA = uA.surface, sB = uB.surface;
     if (!sA && !sB) return;
-    const wm = contact.getWorldManifold(null);
+    const wm = wmOf(contact);
     if (!wm || !wm.pointCount) return;
     const px = wm.points[0].x, py = wm.points[0].y;
     if (sA && sB) {
@@ -619,9 +630,9 @@ export class PhysicsWorld {
     }
     const s = sA ? uA : uB, o = sA ? uB : uA;
     if (s.bridge) {                                                    // a vehicle part on a bridge plank: arrival speed / impact
-      const ob = (sA ? fB : fA).getBody(), pb = (sA ? fA : fB).getBody(), cp = Vec2(px, py);
+      const ob = (sA ? fB : fA).getBody(), pb = (sA ? fA : fB).getBody();
       if (ob.getUserData() && ob.getUserData().contacts) {
-        const vv = ob.getLinearVelocity(), vT = ob.getLinearVelocityFromWorldPoint(cp), vP = pb.getLinearVelocityFromWorldPoint(cp);
+        const vv = ob.getLinearVelocity(), vT = velAt(ob, px, py, _vA), vP = velAt(pb, px, py, _vB);
         const n = wm.normal, sg = sA ? 1 : -1, vn = Math.abs((vT.x - vP.x) * n.x * sg + (vT.y - vP.y) * n.y * sg);
         const br = s.bridge; br.touch = true; br.touchV = Math.max(br.touchV, Math.abs(vv.x));
         if (vn > br.hitVn) { br.hitVn = vn; br.hitX = px; } else if (!br.hitX) br.hitX = px;
@@ -632,8 +643,9 @@ export class PhysicsWorld {
     let mu = this.surface(name).mu * (o.tire ? o.tire.grip : (o.bodyMu ?? 0.5));
     if (o.tire) {                                                      // slip curve f(λ) (TUNING.slip): per tyre, once per sub-step
       const t = o.tire;
+      if (t.kt) { contact.o2dK = t.kt; contact.o2dC = t.ct; contact.o2dD = t.tMax; }   // tyre spring (Part 2): soft contact (planck patch)
       if (t._ss !== this._subN) {
-        const tb = (sA ? fB : fA).getBody(), cp = Vec2(px, py), vT = tb.getLinearVelocityFromWorldPoint(cp), vO = (sA ? fA : fB).getBody().getLinearVelocityFromWorldPoint(cp);
+        const tb = (sA ? fB : fA).getBody(), vT = velAt(tb, px, py, _vA), vO = velAt((sA ? fA : fB).getBody(), px, py, _vB);
         const n = wm.normal, sl = Math.abs((vT.x - vO.x) * n.y - (vT.y - vO.y) * n.x), vH = tb.getLinearVelocity();
         const vg = Math.abs((vH.x - vO.x) * n.y - (vH.y - vO.y) * n.x);   // hub speed along the ground tangent
         t._ss = this._subN; t.slip = (t.slip || 0) + (sl - (t.slip || 0)) * (1 - Math.exp(-SUB_DT / TYRE.tau));
@@ -650,16 +662,17 @@ export class PhysicsWorld {
     const ob = (sA ? fB : fA).getBody(), ud = ob.getUserData();
     if (ud && ud.contacts) {
       const sgn = sA ? 1 : -1; // manifold normal points A -> B; store it pointing into the tracked body
-      const nx = wm.normal.x * sgn, ny = wm.normal.y * sgn, cp = Vec2(px, py);
+      const nx = wm.normal.x * sgn, ny = wm.normal.y * sgn;
       // closing speed (m/s, + = approaching) before this step's solve: impact-damage input
-      const vT = ob.getLinearVelocityFromWorldPoint(cp), vO = (sA ? fA : fB).getBody().getLinearVelocityFromWorldPoint(cp);
+      const vT = velAt(ob, px, py, _vA), vO = velAt((sA ? fA : fB).getBody(), px, py, _vB);
       const vn = -((vT.x - vO.x) * nx + (vT.y - vO.y) * ny);
       // one record per contact per BASE step: the 2nd sub-step updates it (impulse summed over the sub-steps, vn = max)
       let rec = contact._recStep === this._stepId && contact._rec && contact._rec.body === ob ? contact._rec : null;
       if (rec) { rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; if (vn > rec.vn) rec.vn = vn; rec.base = rec.impulse; rec.cur = 0; }
       else {
-        rec = { x: px, y: py, nx, ny, surface: name, mu, impulse: 0, vn, terrain: !!s.terrain, base: 0, cur: 0, body: ob };
-        ud.contacts.push(rec); contact._rec = rec; contact._recStep = this._stepId;
+        rec = contact._rec && contact._rec.body === ob ? contact._rec : (contact._rec = { x: 0, y: 0, nx: 0, ny: 0, surface: null, mu: 0, impulse: 0, vn: 0, terrain: false, base: 0, cur: 0, body: ob });
+        rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; rec.impulse = 0; rec.vn = vn; rec.terrain = !!s.terrain; rec.base = 0; rec.cur = 0;
+        ud.contacts.push(rec); contact._recStep = this._stepId;          // same contact, next step: its record object is reused (no garbage)
       }
       contact._o2d = rec;
       if (s.patch && o.tire && contact._digStep !== this._stepId) { contact._digStep = this._stepId; this._dig.push(s.patch, ob, rec, o.tire); }
@@ -798,8 +811,7 @@ export class PhysicsWorld {
       const P = D[j], body = D[j + 1], rec = D[j + 2], tire = D[j + 3];
       const N = rec.impulse / dt, dg = this.digOf(rec.surface);
       if (!(N > 0) || !(dg > 0)) continue;
-      cp.x = rec.x; cp.y = rec.y;
-      const v = body.getLinearVelocityFromWorldPoint(cp);
+      const v = velAt(body, rec.x, rec.y, _vC);
       const ex = Math.abs(v.x * rec.ny - v.y * rec.nx) - R.slip;   // contact-patch sliding speed above the threshold
       if (ex <= 0) continue;
       const base = R.rate * ex * Math.min(N / R.loadRef, 1.5) * dg * dt;
@@ -858,9 +870,14 @@ export class PhysicsWorld {
   rutDepthAt(x, z = null) {
     let best = 0;
     const T = TRAIL, nz = T.nz;
-    for (const P of this.ruts) {
-      for (let i = 1; i < P.n; i++) {
-        const a = P.x[i - 1], b = P.x[i];
+    for (let k = 0; k < this.ruts.length; k++) {
+      const P = this.ruts[k], X = P.x;
+      if (x < X[0] || x > X[P.n - 1]) continue;
+      let lo = 0, hi = P.n - 1;                                        // binary search the segment (was a scan of every vertex)
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (X[m] <= x) lo = m; else hi = m; }
+      for (let i = lo; i <= Math.min(P.n - 1, lo + 1); i++) {
+        if (i < 1) continue;
+        const a = X[i - 1], b = X[i];
         if (x < a || x > b || b - a < 1e-9) continue;
         const t = (x - a) / (b - a);
         if (z != null) { best = Math.max(best, rutAt(T, P.d, i - 1, z) * (1 - t) + rutAt(T, P.d, i, z) * t); continue; }

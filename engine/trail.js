@@ -65,6 +65,20 @@ export function lipUnder(T, z, w) {
   return b >= L ? (T.lipH || 0) : Math.max(lipAt(T, a), lipAt(T, b));
 }
 
+/** Deterministic hash in [-1, 1] of an integer lattice point. */
+const hash2 = (i, j) => { const v = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
+/** Smooth 2D value noise in [-1, 1] (smoothstep-blended lattice hashes), no allocation. */
+export function valueNoise(x, z) {
+  const i = Math.floor(x), j = Math.floor(z), u = x - i, v = z - j, su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
+  const a = hash2(i, j), b = hash2(i + 1, j), c = hash2(i, j + 1), d = hash2(i + 1, j + 1);
+  return a + (b - a) * su + (c - a) * sv + (a - b - c + d) * su * sv;
+}
+/** Terrain micro-noise height (m) at (x, z) (TUNING.variance; physics tyre lanes only). */
+export function microNoise(x, z) {
+  const V = TUNING.variance, W = V.noiseWave, zz = z / V.noiseZ;
+  return V.noiseAmp * (0.7 * valueNoise(x / W[0], zz) + 0.3 * valueNoise(x / W[1] + 17.3, zz + 5.1));
+}
+
 /** Zone z-weight at u for a zone spanning [lo, hi] with z ramp zr (hoisted: laneOffset runs per lane vertex per step). */
 const wzAt = (lo, hi, zr, u) => smooth((u - lo) / zr + 0.5) * smooth((hi - u) / zr + 0.5);
 

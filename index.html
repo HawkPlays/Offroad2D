@@ -261,6 +261,17 @@
     addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 250));
 
     let last = performance.now(), fps = 60;
+    // physics cost per drawn frame (Part 2: budget 4 ms on a mid-range phone): EMA + worst of the last 2 s, logged to the console
+    // every 10 s (and whenever a 2 s window's mean is over budget); window.offroad.physMs; drawn in the DEBUG overlay
+    const PHYS_BUDGET = 4, pm = { ema: 0, max: 0, sum: 0, n: 0, t0: performance.now(), log: 0 };
+    function physLog(ms) {
+      pm.ema += (ms - pm.ema) * 0.05; pm.sum += ms; pm.n++; if (ms > pm.max) pm.max = ms;
+      const t = performance.now();
+      if (t - pm.t0 < 2000) return;
+      const avg = pm.sum / pm.n;
+      if (avg > PHYS_BUDGET || t - pm.log > 10000) { console.log(`[physics] ${avg.toFixed(2)} ms/frame avg, ${pm.max.toFixed(2)} max (budget ${PHYS_BUDGET} ms)${avg > PHYS_BUDGET ? ' OVER BUDGET' : ''}`); pm.log = t; }
+      pm.avg = avg; pm.peak = pm.max; pm.sum = 0; pm.n = 0; pm.max = 0; pm.t0 = t;
+    }
     function frame(now) {
       requestAnimationFrame(frame);
       // frame pacing: never draw faster than 60 (physics is fixed 1/60 s with no render interpolation, so 90/120 Hz
@@ -319,7 +330,9 @@
       c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.gate = s.gate;   // H-gate slot (H L+ L L- N R): the vehicle commits it at a stop
       c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
 
+      const pt0 = performance.now();
       const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/120 s steps (2 world sub-steps each), frame dt clamped (frozen behind LEVEL FAILED)
+      physLog(performance.now() - pt0);                            // physics ms per frame (budget PHYS_BUDGET 4 ms)
       for (const e of phys.events.splice(0)) {
         if (e.type === 'fell-off' && !failed && !finished) failed = { at: phys.time, x: e.x, side: e.side, shown: false };
         if (e.type === 'bridge-break') broke = { y: e.y, x: e.x };
@@ -388,7 +401,7 @@
         }
       }
       if (dt > 0) fps += (1 / dt - fps) * 0.05;
-      renderer.draw({ vehicle: v, dyn: phys.getDynamic(dyn), debug: s.debug, cam: s.cam, dt, spot: finished ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge } });
+      renderer.draw({ vehicle: v, dyn: phys.getDynamic(dyn), debug: s.debug, cam: s.cam, dt, spot: finished ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge, physMs: pm.ema, physPeak: pm.peak } });
       hud.update(v, cfg.engine.redlineRpm);
       audio.setMuted(s.mute);
       audio.update(v, dt, cfg.engine);
@@ -398,7 +411,7 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); if (phys) phys.accumulator = 0; } });
 
     for (const type of ['pointerup', 'keydown']) addEventListener(type, () => { if (running) audio.unlock(); });   // re-resume after interruptions
-    window.offroad = { get phys() { return phys; }, get car() { return car; }, renderer, hud, audio, menu, manifest };   // console debugging
+    window.offroad = { get phys() { return phys; }, get car() { return car; }, get physMs() { return { ema: pm.ema, avg: pm.avg, peak: pm.peak }; }, renderer, hud, audio, menu, manifest };   // console debugging
   </script>
 </body>
 </html>

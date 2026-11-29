@@ -77,7 +77,9 @@ export const TUNING = {
   // -- mud digging: sink += kDig · max(0, s − slip0) · mudDepth · (load share) dt per rut cell under the tyre (physics RUT);
   //   sink lowers the wheel (the rut is a real hole) and rolling resistance × (1 + rrSink · sink / r)
   // kDig 0.1 -> 0.025 + maxRate 0.18 -> 0.3 m/s (2026-11-28): the old 0.18 m/s cap clipped H to ~1.6x L- (spec: ~10x); now ~10x
-  dig: { kDig: 0.025, slip0: 0.8, maxRate: 0.3, rrSink: 6 },
+  // Part 2: the drag sink of a tyre follows the rut under it up at once, but once the tread stops spinning (s < slip0) it only
+  // recovers at `recover` m/s (mud clinging to the carcass / suction): easing off right after a dig still drags (spinning: no recovery)
+  dig: { kDig: 0.025, slip0: 0.8, maxRate: 0.3, rrSink: 6, recover: 0.05 },
 
   // ======================================== Part 2: terrain / suspension / weight / variance ===============================
   // -- two-lane terrain: each axle has a near (+z) and a far (−z) contact patch on its own lane collider (physics addLane)
@@ -86,6 +88,40 @@ export const TUNING = {
   //               at z = ±laneZ; applied as a linear cross-slope, held flat past |z| = camberEdge
   //   polygons    rock polygons may set `lane: 'near' | 'far' | 'both'` (default both): only that half's tyres touch them
   terrain: { laneZ: 0.8, camberEdge: 1.9 },
+
+  // -- corner suspension (vehicle.js _suspension): a rigid chassis on 4 corner springs (near / far per axle) -> heave, pitch
+  //   (planck chassis) and roll (vehicle DOF). Every number is DERIVED per truck from its chassis mass, COM and axle x:
+  //   m_corner = sprung corner mass (static axle load split / 2); k0 = m_corner (2π hz)²; the preload at full droop puts the
+  //   static load at `sag` of travel (if that would need a negative preload the corner frequency drops until it is 0)
+  //   minPreload  the spring still pushes >= this share of the corner weight at full droop (a lifted axle FALLS to the strap
+  //             and clunks; a long-travel truck that would need ~0 preload for its sag gets a slightly softer corner instead)
+  //   prog      progressive rate: k(x) = k0 (1 + prog (x / travel)²), x = compression from full droop
+  //   bumpAt / bumpK   bump stop: + bumpK·k0 from bumpAt of travel; the travel end itself is a hard stop
+  //   zetaBump / zetaRebound   damping c = ζ · 2 sqrt(k0 m_corner), bump (compressing) / rebound (extending)
+  //   digressV / digress  above digressV m/s the damper slope falls by `digress` (digressive valving)
+  //   unsprung  wheel + axle mass per corner as a share of m_corner (the wheel body)
+  //   tireK / tireZeta / tireMax  tyre spring = soft contact (planck patch): kt = tireK·k0, damping ζ on the unsprung mass,
+  //             soft up to tireMax·radius of deflection (then rigid: the carcass bottoms on the rim)
+  //   rollMax   roll angle clamp (rad, safety); rollI × the derived roll inertia (pitch inertia × (W² + H²)/(L² + H²))
+  suspension: { hz: 1.3, sag: 0.275, minPreload: 0.25, prog: 1.8, bumpAt: 0.9, bumpK: 8, zetaBump: 0.3, zetaRebound: 0.7, digressV: 0.5, digress: 0.5,
+    unsprung: 0.08, tireK: 8, tireZeta: 0.3, tireMax: 0.12, rollMax: 0.45, rollI: 1 },
+
+  // -- weight transfer (vehicle.js DrivelineJoint): tyre forces act at the contact patches below the COM (planck), plus the
+  //   drive-reaction torque on the sprung body tau = driveReaction × total wheel torque (the axle housings / links carry the
+  //   rest into the ground): nose lifts under drive (L- most, slowly with its ramp), dips under engine braking
+  weight: { driveReaction: 0.35 },
+
+  // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)
+  //   noiseAmp / noiseWave / noiseZ / noiseRes  terrain micro-noise on the tyre lanes (physics only): ~1-3 cm, two octaves of
+  //             smooth value noise along x (wavelengths m) and across z (noiseZ m); hard-ground lane vertices resampled to <= noiseRes
+  //   muJitter / muWave  per-wheel tyre grip x (1 ± muJitter), varying smoothly over muWave m of travel
+  //   shakeRoll / shakeFade  idle engine shake: roll rock of ~shakeRoll rad at the crank frequency (rpm / 60) at idle, fading
+  //             out by shakeFade x idle rpm above idle and with throttle (body roll DOF only)
+  //   bumpV     'impact' {kind 'bump'} when a corner hits its bump stop closing faster than this (m/s)
+  //   droopV    'impact' {kind 'droop'} when a wheel clunks onto its droop strap extending faster than this (m/s)
+  //   rockV / rockCool  'impact' {kind 'rock'} when a tyre hits rock (surface / boulder) faster than rockV m/s (per wheel cooldown s)
+  variance: { noiseAmp: 0.025, noiseWave: [1.6, 0.55], noiseZ: 0.8, noiseRes: 0.5, muJitter: 0.05, muWave: 0.9,
+    shakeRoll: 0.002, shakeFade: 0.8, bumpV: 1.5, droopV: 0.25, rockV: 1.0, rockCool: 0.15 },
 
   // -- audio --------------------------------------------------------------------------------------------------------------
   //   gear whine: a straight-cut gear tone ∝ shaft speed, louder in the low gears (gain per gear), off in H / N
