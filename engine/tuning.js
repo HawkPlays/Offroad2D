@@ -120,6 +120,25 @@ export const TUNING = {
     pitchTau: { 'L-': 0.2, L: 0.12, 'L+': 0.08, H: 0.04, R: 0.12, N: 0.04 },
     engBrake: { gain: { 'L-': 1.0, L: 0.8, 'L+': 0.6, H: 0.4, R: 0.8, N: 0 }, v0: 0.05, v1: 0.5, ease: 0.15 } },
 
+  // -- Part 3 feel / visuals / audio (render + sound only: nothing here feeds back into the physics) -----------------------
+  //   camera   spring follow: critically damped 2nd-order spring (zeta), lag = the steady-state trail behind a constant-speed
+  //            target (2·zeta/omega); look-ahead = lookBase + lookSpeed·speed (m, clamped ±lookMax) in the direction of travel;
+  //            shakeMax clamps the total trauma 0..1 (shake ∝ trauma²)
+  //   impact   per 'impact' event kind (Part 2: bump | droop | rock): strength k = clamp(½(speed/refV + impulse/refI), 0, 1);
+  //            events with k < minK are dropped; one effect per KIND per minGap s (no spam); trauma = camera shake added,
+  //            dust = puff count at the wheel, snd = audio.impact kind, vib = haptic kind (+ k)
+  //   squash   tyre squash 5-8 %: s = clamp(min·load/staticLoad, 0, max) smoothed over tau s (height × (1 − s), width × (1 + s/2))
+  //   sec      second-order springs (render): antenna whip, cargo crate bounce; chassis acceleration low-passed over accTau s
+  fx: {
+    camera: { lag: 0.15, zeta: 1, lookBase: 1.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6 },
+    impact: { minGap: 0.08,
+      bump:  { refV: 3,   refI: 300, minK: 0.1, trauma: 0.42, dust: 7, snd: 'bump',  vib: 'thump', vibK: 0.9 },
+      droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },
+      rock:  { refV: 5,   refI: 100, minK: 0.1, trauma: 0.3,  dust: 5, snd: 'rock',  vib: 'thump', vibK: 0.6 } },
+    squash: { min: 0.05, max: 0.08, tau: 0.05 },
+    sec: { accTau: 0.05, antHz: 3.4, antZeta: 0.14, antMax: 0.5, cargoHz: 2.6, cargoZeta: 0.25, cargoMax: 0.08, smokeLag: 0.6 },
+  },
+
   // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)
   //   noiseAmp / noiseWave / noiseZ / noiseRes  terrain micro-noise on the tyre lanes (physics only): ~1-3 cm, two octaves of
   //             smooth value noise along x (wavelengths m) and across z (noiseZ m); hard-ground lane vertices resampled to <= noiseRes

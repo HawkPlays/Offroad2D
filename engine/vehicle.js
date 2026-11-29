@@ -1454,6 +1454,7 @@ export class Vehicle {
     st.vx = v.x; st.vy = v.y; st.omega = b.getAngularVelocity();
     st.speed = this.forwardSpeed();
     st.com.x = cm.x; st.com.y = cm.y;
+    st.weightN = this.weight;                                        // read-only (Part 3: renderer tyre squash vs the static load share)
     st.rpm = this.rpm; st.engineTorque = this.engineTorque; st.wheelTorque = this.wheelTorque;
     const rng = this.range();
     st.gear = this.neutral ? 'N' : this.reverse ? 'R' : rng; st.range = rng; st.pendingRange = this.pendingRange;

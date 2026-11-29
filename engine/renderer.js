@@ -6,6 +6,7 @@ import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ } from './trail.js';
 import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
+import { springStep, omegaForLag, lookAhead, squashTarget } from './fx.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -204,6 +205,7 @@ export class Renderer {
       a: F(TRACK_MAX), w: F(TRACK_MAX), s: new Uint8Array(TRACK_MAX), last: [] };
     // game feel: camera trauma (0..1, shake ∝ trauma²), screen flash, rope-snap whip, per-source cooldowns + edge detectors
     this.shakeScale = opts.shake ?? (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.3 : 1);
+    this._impDust = new Float32Array(4);                       // pending dust puff size per wheel (impact events), spawned in _feel
     this.feel = { trauma: 0, t: 0, ph: [Math.random() * TAU, Math.random() * TAU], flash: 0, flashCol: '255,80,50', whip: null,
       cool: new Float32Array(8), comp: new Float32Array(4), axle: [false, false], wBroken: false, wPrev: null, upside: false, dmg: -1 };
     this.dims = null; this._shadeMap = new Map(); this._zcol = new WeakMap(); this._pa = [0, 0]; this._pb = [0, 0]; this._P = new Float64Array(40);
@@ -591,10 +593,15 @@ export class Renderer {
     // framing: truck ~46 % down the screen (more trail under / ahead of it, less sky); slope look-ahead: climbing looks up the
     // hill, descending looks down the drop (chassis pitch, eased by the camera lag below)
     const pitch = Math.max(-0.6, Math.min(0.6, v.angle || 0));
-    const tx = v.x + 1.6 + Math.max(-3, Math.min(3, v.speed * 0.35)) + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
-    if (!cam.ready) { cam.x = tx; cam.y = ty; cam.ready = true; this._heave = null; this._brS = null; }
-    const k = 1 - Math.exp(-(frame.dt || 0.016) * 5);
-    cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
+    const tx = v.x + lookAhead(v.speed) + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
+    if (!cam.ready) { cam.x = tx; cam.y = ty; cam.vx = cam.vy = 0; cam.ready = true; this._heave = null; this._brS = null; this._sec = null; }
+    {                                                                 // critically damped 2nd-order spring (TUNING.fx.camera lag ~0.15 s): no overshoot, trails by `lag` at constant speed
+      const C = TUNING.fx.camera, om = omegaForLag(C.lag, C.zeta), cdt = clamp(frame.dt || 0.016, 0, 0.05);
+      const sx = this._camSx || (this._camSx = { x: 0, v: 0 }), sy = this._camSy || (this._camSy = { x: 0, v: 0 });
+      sx.x = cam.x; sx.v = cam.vx; sy.x = cam.y; sy.v = cam.vy;
+      springStep(sx, tx, cdt, om, C.zeta); springStep(sy, ty, cdt, om, C.zeta);
+      cam.x = sx.x; cam.vx = sx.v; cam.y = sy.x; cam.vy = sy.v;
+    }
     const fdt = clamp(frame.dt || 0, 0, 0.05), d3 = frame.cam === '2.5D';
     this._fdt = fdt;
     // weight: a landing / ledge drop (the chassis' fall stopped hard) throws the camera on down with the truck's momentum,
@@ -612,6 +619,7 @@ export class Renderer {
       const w = TAU * 1.6, z = 0.42;
       hv.v += (-w * w * hv.y - 2 * z * w * hv.v) * fdt; hv.y = clamp(hv.y + hv.v * fdt, -0.35, 0.2);
     }
+    this._sqUpdate(v, fdt);
     if (this.level) { this._feel(v, fdt, d3); this._dirtTick(v, fdt); }   // impact / snap detection -> camera trauma + bursts; dirt
     const sk = this._shakeOff(fdt);
     const an = frame.anchor, ox = w * (an ? an[0] : 0.46) - cam.x * ppm + sk[0], oy = h * (an ? an[1] : 0.5) + (cam.y + hv.y) * ppm + sk[1];
@@ -2693,7 +2701,22 @@ export class Renderer {
    * Tyre as a cylinder in the truck frame, turned by its steer angle: sheared tread discs along the axle with
    * rolling lugs, then the camera-facing sidewall. Heading of the tyre = yaw + steer.
    */
+  /** Tyre squash (render only, TUNING.fx.squash 5-8 %): the sidewall flattens about the contact point, a little wider. */
+  _squashBegin(o, x, y) {
+    const sq = o.sq;
+    if (!(sq > 0.002)) return false;
+    const ctx = this.ctx, by = y - o.radius;
+    ctx.save(); ctx.translate(x, by); ctx.scale(1 + 0.5 * sq, 1 - sq); ctx.translate(-x, -by);
+    return true;
+  }
+
   _wheel3(o, tw, far) {
+    const tf = this._T, sq = this._squashBegin(o, (o.hx ?? o.x) + o.lz * tf.Dx, (o.hy ?? o.y) + o.lz * tf.Dy);
+    this._wheel3i(o, tw, far);
+    if (sq) this.ctx.restore();
+  }
+
+  _wheel3i(o, tw, far) {
     const ctx = this.ctx, tf = this._T, r = o.radius, st = o.steer || 0, cs = Math.cos(st), ss = Math.sin(st);
     const hx = (o.hx ?? o.x) + o.lz * tf.Dx, hy = (o.hy ?? o.y) + o.lz * tf.Dy;   // hub centre (pre-transform)
     const Ax = -ss + cs * tf.Dx, Ay = cs * tf.Dy;                   // axle direction per m (pre-transform)
@@ -3092,6 +3115,12 @@ export class Renderer {
 
   // -- vehicle -----------------------------------------------------------------------------------
   _wheel(o, far) {
+    const sq = this._squashBegin(o, o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0));
+    this._wheelI(o, far);
+    if (sq) this.ctx.restore();
+  }
+
+  _wheelI(o, far) {
     const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1);
     this._wheelFace(o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0), o.angle, o.radius, far, bl);
   }
@@ -3317,7 +3346,7 @@ export class Renderer {
   // -- particles ---------------------------------------------------------------------------------
   _spawn(kind, layer, col, x, y, vx, vy, life, size, grow, alpha, z = 0, vz = 0) {
     const f = this.fx, i = f.n;
-    if (i >= this.q.fx) return;
+    if (i >= this.q.fx || (kind === K.BLOB && (f.mud || 0) >= TUNING.render.mudMax)) return;   // pool caps: total q.fx, mud blobs mudMax (150)
     f.n++;
     if (kind === K.BLOB) f.mud = (f.mud || 0) + 1;
     f.kind[i] = kind; f.layer[i] = layer; f.col[i] = col; f.stuck[i] = 0;
@@ -3468,7 +3497,23 @@ export class Renderer {
   // -- game feel: camera trauma, impact bursts, slip / stress / rope-snap cues (pure visuals from getState()) -------
   /** Locker engaged: a short 2 CSS-px downward camera kick over 80 ms (TUNING.render lockKickPx / lockKickS), no trauma noise. */
   lockKick() { this._lk = 0; }
-  _kick(k) { const F = this.feel; if (k > 0) { F.trauma = Math.min(1, Math.max(F.trauma, k) + k * 0.25); try { this.onKick?.(k); } catch (_) { /* haptics optional */ } } }
+  /** Per-wheel tyre squash o.sq (0..max): target from load vs the static share, one-pole smoothed (no allocation). */
+  _sqUpdate(v, dt) {
+    const Q = TUNING.fx.squash, S = this._sqS || (this._sqS = new Float32Array(4)), st = (v.weightN || 0) / 4, k = 1 - Math.exp(-dt / Q.tau);
+    for (let i = 0; i < v.wheels.length && i < 4; i++) {
+      const o = v.wheels[i]; S[i] += (squashTarget(o.load || 0, st, o.grounded, Q) - S[i]) * k; o.sq = S[i];
+    }
+  }
+  _kick(k, silent = false, cap = 1) { const F = this.feel; if (k > 0) { F.trauma = Math.min(cap, Math.max(F.trauma, k) + k * 0.25); if (!silent) try { this.onKick?.(k); } catch (_) { /* haptics optional */ } } }
+  /** Part 2 impact event effect (fx.js createImpactFx record): camera shake (clamped to TUNING.fx.camera shakeMax, no haptic here: the
+   *  glue plays eff.vib) + a dust puff at that wheel next frame. Also blocks the state-edge kick of the same hit (per-wheel cooldown). */
+  impact(eff) {
+    if (!eff) return;
+    const F = this.feel;
+    this._kick(eff.trauma, true, TUNING.fx.camera.shakeMax);
+    const w = eff.wheel & 3; F.cool[w] = Math.max(F.cool[w], 0.18);
+    this._impDust[w] = Math.max(this._impDust[w], eff.dust);
+  }
   _flash(a, col) { const F = this.feel; if (a > F.flash) { F.flash = Math.min(0.6, a); F.flashCol = col; } }
 
   /** Screen-px camera offset: trauma² × amplitude × smooth two-sine noise (4-8 Hz); trauma decays ~0.55 s from full. */
@@ -3519,6 +3564,10 @@ export class Renderer {
       this._burst(cc.x, cc.y, d3 ? v.z || 0 : 0, cc.nx, cc.ny, cc.surface, cv, /rock|stone|boulder|gravel/.test(cc.surface || '') || cv > 4);
     }
     v.wheels.forEach((o, i) => {
+      if (this._impDust[i] > 0) {                                    // impact event dust puff at the tyre's contact (or under the hub)
+        const c = o.contacts[0], n = this._impDust[i]; this._impDust[i] = 0;
+        if (c) this._burst(c.x, c.y, zOf(o), c.nx, c.ny, c.surface, n / 2.2, false); else this._burst(o.x, o.y - o.radius, zOf(o), 0, 1, o.surface, n / 2.2, false);
+      }
       // tyre landing / rock strike: vn > 2.4 m/s
       let wv = 0, wc = null;
       for (const c of o.contacts) if (c.vn > wv) { wv = c.vn; wc = c; }

@@ -775,6 +775,20 @@ export function createAudio(opts = {}) {
     noiseBurst(g.pink, t, 0.45, 1.6, [['bandpass', 2600, 25], ['bandpass', 4100, 25], ['bandpass', 5700, 25]]);
     thud(0.7, true);
   }
+  /** Droop-strap clunk: the axle runs out of travel and the strap snaps taut: short dull metal knock + a hard click, k 0..1. */
+  function strapClunk(k) {
+    const t = ctx.currentTime, f = (150 + 70 * k) * jitter(0.1), o = ctx.createOscillator(), a = ctx.createGain(), len = 0.07 + 0.06 * k;
+    o.type = 'triangle'; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.55, t + len);
+    env(a.gain, t, hitGain(k, 0.15, 0.8), 0.003, len); o.connect(a); a.connect(g.bus); o.start(t); o.stop(t + len + 0.05);
+    o.onended = () => a.disconnect();
+    noiseBurst(g.pink, t, 0.03, 0.5 + 0.7 * k, [['bandpass', 1500 * jitter(0.1), 3]]);
+  }
+  /** Bump-stop thud: the spring bottoms on its rubber: low body thud + a dull metal slap, k 0..1. */
+  function bumpThud(k) {
+    thud(0.35 + 0.65 * k, true);
+    noiseBurst(g.pink, ctx.currentTime, 0.04, 0.35 + 0.6 * k, [['bandpass', 700 * jitter(0.1), 2]]);
+  }
+
   /** Body crunch: grinding bandpassed noise stutter + low clank ring; k = 0..1. */
   function crunch(k) {
     const t = ctx.currentTime;
@@ -1475,6 +1489,13 @@ export function createAudio(opts = {}) {
       return src;
     },
     /** HUD shifter hook: kind 'notch' (lever passes a gate) | 'commit' (range / drivetrain engaged) | 'drive' (4WD / locker toggle). */
+    /** Part 2 impact event effect (fx.js): snd 'bump' = bump-stop thud, 'droop' = strap clunk, 'rock' = rock tyre hit; k 0..1.
+     *  Already throttled by fx.js (one per kind per 80 ms); this just voices it. */
+    impact(f) {
+      if (!g || muted || !f || !(injected || ctx.state === 'running')) return false;
+      if (f.snd === 'bump') bumpThud(f.k); else if (f.snd === 'droop') strapClunk(f.k); else tyreHit(f.k, 'rock');
+      return true;
+    },
     shift(kind = 'tick', info = {}) {
       if (!g || muted || !(injected || ctx.state === 'running')) return false;
       if (kind === 'drive' || kind === 'commit') return true;       // played from the vehicle state edges (shifts()), no double

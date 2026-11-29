@@ -44,7 +44,9 @@
     import { createHud, createMenu } from './engine/hud.js';
     import { createAudio } from './engine/audio.js';
     import { mergeManifest } from './engine/manifest.js';
+    import { createImpactFx } from './engine/fx.js';
 
+    const impactFx = createImpactFx();
     const $ = id => document.getElementById(id);
     const q = new URLSearchParams(location.search);
     const cache = new Map();
@@ -103,6 +105,7 @@
     function build() {                                              // fresh world + truck + renderer scene (run start and the start-screen preview)
       if (car) car.destroy();
       phys = new PhysicsWorld(level);
+      impactFx.reset();
       car = new Vehicle(phys, cfg, level.spawn);
       dyn = phys.getDynamic();
       renderer.setAtmosphere(q.get('atmo'));                         // day / dusk / overcast / night: random each playthrough (?atmo= pins)
@@ -216,6 +219,8 @@
     const CUE = {
       'lock-engage': e => { renderer.lockKick?.(); hud.lockEngaged?.(e); },   // clunk: audio shifts() on the engaged-state edge
       'shift-blocked': e => { hud.shiftBlocked?.(e); audio.shift?.('blocked', e); },
+      // Part 2 impact events (bump stop / droop strap / rock hit) -> camera shake + dust puff + thud + short vibrate; one per kind per 80 ms
+      'impact': e => { const f = impactFx.handle(e, phys.time); if (f && running && !paused) { renderer.impact(f); audio.impact?.(f); hud.haptic(f.vib, f.vibK); } },
     };
     renderer.onKick = k => { if (running && !paused && k >= 0.12) hud.haptic('thump', Math.min(1, k / 0.6)); };   // hard landings / strikes
 
