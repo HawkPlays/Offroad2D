@@ -4,8 +4,9 @@
 // Lateral layer: the truck has a trail position z (+ = right / near) and heading yaw (+ = nose right) on top of the
 // planck x-y plane. Wheels sit at their rotated (x, z): the WheelJoint anchors slide along chassis x by
 // lx(cos yaw - 1) - lz sin yaw (left side leads when turning right), and each wheel's lane follows its own z.
-import { planck, CAT, LANES, TRAIL, LOG } from './physics.js';
+import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
 import { laneOffset, edgeDrop, isWall } from './trail.js';
+import { TUNING, kmh, hardGround } from './tuning.js';
 
 const Vec2 = planck.Vec2;
 const DIR = -1;                 // forward (+x) rolling == negative angular velocity
@@ -90,15 +91,18 @@ export const DEFAULT_HARDCORE = {
 };
 /** Deterministic hash noise in [-1, 1] (replaces Math.random so replays stay bit-identical). */
 const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
-// Transfer-case ranges: speed = x lowSpeed governor (L+ ~15, L ~10, L- ~5 km/h), torque = x lowMult, brake = x lowBrake.
+// Gears (TUNING.gears, Part 1 spec): wheel torque x (H 1.0, L+ 1.4, L 2.0, L- 3.0, R = L) of the truck's own H wheel torque,
+// surface-speed cap vCap (H 55, L+ 30, L 16, L- 7, R 10 km/h: no driven wheel spins past vCap / r), throttle ramp, engine
+// braking in g. Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H keeps the truck's highRatio unless
+// that would pass the 55 km/h cap. Shifts (TUNING.shift): L- / L / L+ any time; H <-> L at <= 8 km/h and off the gas; into / out
+// of R at <= 3.5 km/h; slightly too fast = pendingRange (commits once allowed), well too fast = 'shift-blocked' (H-gate only).
 export const RANGES = ['H', 'L+', 'L', 'L-'];
-export const SHIFT_SPEED = 0.3;   // m/s: a range change requested faster than this waits as pendingRange until the truck stops
+export const SHIFT_SPEED = kmh(TUNING.shift.revKmh);   // m/s: near-stop gate (direction changes); H <-> L uses TUNING.shift.hiLoKmh
 /** HUD H-gate slots (controls.gate): forward ranges, N (no drive: the engine free-revs, the truck rolls free) and R (reverse, L+ gearing). */
 export const GATES = ['H', 'L+', 'L', 'L-', 'N', 'R'];
-// Low ranges: the pedal is an rpm request (part throttle = part revs): shaft ceiling rpm = idle + (redline - idle) x a^LOW_PEDAL.
-// Before, any throttle ran a light Low (Buggy / Fango: redline before the governor) to the rev limiter = 'floored' sound at half gas.
+// Low gears + R: the pedal is an rpm request (part throttle = part revs): shaft ceiling rpm = idle + (redline - idle) x a^LOW_PEDAL
+// (redline = the gear's vCap). H: the pedal is torque, the cap is the gear's vCap.
 export const LOW_PEDAL = 0.6;
-export const RANGE_CFG = { 'L+': { speed: 1.0, torque: 1.0, brake: 1.0 }, L: { speed: 0.66, torque: 1.25, brake: 1.3 }, 'L-': { speed: 0.33, torque: 1.6, brake: 1.8 } };
 // Fuel (per truck `fuel {}`): burn/s = idle + rev * (rpm/redline)^2 * throttle + spin * min(wheelspin / spinRef, 1) * throttle
 //   tank      capacity multiplier: burn per fraction scales by 1 / tank (light buggy / thirsty V8 = smaller effective tank)
 // Start fill = level `tank` (default 1); `cans` pickups add fuel (see _cans); reset() refills to the level's start fill.
@@ -130,6 +134,8 @@ class DrivelineJoint extends planck.Joint {
     this.minImp = 0;                  // motor impulse clamp (forward +, N*m*s)
     this.maxImp = 0;
     this.initImp = 0;                 // impulse applied up-front (full engine torque)
+    this.capW = 0;                    // per-wheel surface-speed cap (rad/s relative to the chassis, > 0 = active; sign = sgn)
+    this.sgn = 1;                     // drive direction of the cap
     this.imp = [0, 0, 0, 0];          // per-wheel net driveline impulse this step (forward +)
     this.motorImp = 0;
     this.drv = [];                    // indices of the wheels currently connected to the engine
@@ -206,6 +212,13 @@ class DrivelineJoint extends planck.Joint {
     // governor trims whatever would push the shaft past its speed limit (free-rev / rev limiter).
     if (this._it++ > 0 && this.drv.length) {
       let l = (this.target - this._shaft()) / this._K;
+      if (this.capW > 0) {            // surface-speed cap per WHEEL (spec: ω <= vCap / r): the fastest driven wheel sets the limit,
+        const w = this.wh, d = this.drv, n = d.length, ch = this.ch, sg = this.sgn;   // so an unloaded open-diff wheel flares to the cap
+        for (let k = 0; k < n; k++) {                                  // and no further (the mean-shaft limit let it reach 2x)
+          const b = w[d[k]], si = DIR * (b.c_velocity.w - ch.c_velocity.w), lc = (sg * this.capW - si) / (b.m_invI / n + ch.m_invI);
+          if (sg > 0 ? lc < l : lc > l) l = lc;
+        }
+      }
       const acc = clamp(this.motorImp + l, this.minImp, this.maxImp);
       l = acc - this.motorImp;
       if (l !== 0) this._motor(l);
@@ -267,8 +280,11 @@ export class Vehicle {
     this._build();
     this._pre = dt => this._preStep(dt);
     this._post = dt => this._postStep(dt);
+    this._sub = (h, k) => this._subStep(h, k);
+    this._impAcc = [0, 0, 0, 0];   // driveline impulse summed over the world sub-steps of one base step
     phys.preStep.push(this._pre);
     phys.postStep.push(this._post);
+    phys.subStep.push(this._sub);
   }
 
   // -- construction ----------------------------------------------------------------------------
@@ -370,6 +386,7 @@ export class Vehicle {
     });
     // converter stall torque: just holds a bogAngle° grade from a standstill (wheel torque, N*m)
     this.tcCap = (c.mass + 4 * wc.mass) * g * Math.sin(this.hcCfg.bogAngle * Math.PI / 180) * wc.radius;
+    this.weight = (c.mass + 4 * wc.mass) * g;                         // N: engine braking in g (TUNING.gears brakeG)
     this.driveline = world.createJoint(new DrivelineJoint(this.chassis, this.wheels.map(w => w.body)));
     this.winch = phys.createWinch(this.chassis, cfg.winch);
     this._placeWheels();
@@ -399,8 +416,14 @@ export class Vehicle {
     this.controls = { throttle: 0, brake: 0, reverse: false, fourWD: false, lockF: false, lockR: false, low: false, range: 'H', winch: 0, steer: 0, ignition: 0 };
     this._key = 0;                                   // last seen controls.ignition (each change = one key turn)
     if (this.driveline) { this.driveline.fourWD = false; this.driveline.lockF = false; this.driveline.lockR = false; }
-    this._range = 'H'; this.pendingRange = null;     // committed transfer-case range + a shift waiting for a stop
+    this._range = 'H'; this.pendingRange = null;     // committed transfer-case range + a shift waiting for its gate (speed / gas)
     this._gate = 'H'; this._gRev = false; this.neutral = false;   // H-gate shifter (controls.gate): committed slot, direction of the last drive slot
+    this._blocked = null;                            // H-gate slot refused at speed ('shift-blocked'): ignored until another request
+    this._thr = 0;                                   // applied throttle (per-gear ramp up, instant release)
+    this._4wd = false; this.fourWDPending = false;   // 4WD engaged / requested but waiting (too fast, or a wheel spinning in the air)
+    this._lockOut = false; this.lockAuto = false;    // e-locker auto-out above TUNING.locks.offKmh (HUD flashes while requested)
+    this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
+    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, alpha: 0 };   // per-step drive request, applied per sub-step
   }
 
   /** Chassis z span [lo, hi] at world x for trail pose (z, yaw): centre z + xl·sin yaw ± halfTrack·cos yaw (xl = chassis-local x). */
@@ -457,10 +480,10 @@ export class Vehicle {
     // released: the wheels ease back (caster: exponential, time constant 1/caster s at speed, capped at release·rack rad/s), a
     // heavy truck's heading straightens gently (center) instead of snapping back to the trail axis
     const tgt = st ? st * S.maxSteer : clamp(-dir * S.center * this.yaw, -S.maxSteer, S.maxSteer);
-    const rate = S.rack * (st ? 1 : roll * S.release), dS = tgt - this.steerAngle;
+    const rate = S.rack * (this.driveline && this.driveline.fourWD ? TUNING.fourWD.rack : 1) * (st ? 1 : roll * S.release), dS = tgt - this.steerAngle;   // 4WD steers heavier
     this.steerAngle += clamp(st ? dS : dS * (1 - Math.exp(-S.caster * roll * dt)), -rate * dt, rate * dt);
     // heading inertia: the yaw rate builds toward the bicycle-model rate over yawLag s (a heavy truck doesn't pivot instantly)
-    const yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase, yaw0 = this.yaw;
+    const yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase * this._yawMul, yaw0 = this.yaw;   // lockers on hard ground turn wider
     this.yawRate = (this.yawRate || 0) + (yr0 - (this.yawRate || 0)) * (1 - Math.exp(-dt / Math.max(1e-3, S.yawLag)));
     let yaw = clamp(this.yaw + this.yawRate * dt, -S.maxYaw, S.maxYaw);
     const yawFree = yaw;
@@ -816,6 +839,7 @@ export class Vehicle {
     const P = this.phys, w = P.world;
     P.preStep.splice(P.preStep.indexOf(this._pre), 1);
     P.postStep.splice(P.postStep.indexOf(this._post), 1);
+    P.subStep.splice(P.subStep.indexOf(this._sub), 1);
     P.winches.splice(P.winches.indexOf(this.winch), 1);
     for (const wh of this.wheels) { P.tracked.splice(P.tracked.indexOf(wh.body), 1); P.releaseLane(wh.lane); w.destroyBody(wh.body); }
     P.releaseLane(this.belly);
@@ -838,47 +862,74 @@ export class Vehicle {
     return DIR * (m / n - this.chassis.getAngularVelocity());
   }
 
-  /** Wheel torque per engine N*m in a range (no converter cap): 4H = highRatio * eff * highTorque, 4L = lowMult x 4H. */
+  /** Wheel torque per engine N*m in a gear (no converter / lug cap): H = highRatio * eff * highTorque, others = TUNING.gears torque x H. */
   gearScale(low = this.range()) {
     const d = this.cfg.drivetrain, hi = d.highRatio * d.efficiency * (d.highTorque ?? 1);
-    const r = low === true ? 'L' : low || 'H', m = RANGE_CFG[r];
-    return m ? m.torque * (d.lowMult != null ? d.lowMult * hi : d.lowRatio * d.efficiency) : hi;
+    const g = TUNING.gears[low === true ? 'L' : low || 'H'] || TUNING.gears.H;
+    return g.torque * hi * (g === TUNING.gears.H ? 1 : (d.torqueScale ?? 1));   // per-truck torqueScale: Low gears + R only
   }
 
-  /** Committed range 'H' | 'L+' | 'L' | 'L-' (a moving shift request sits in pendingRange until |speed| <= SHIFT_SPEED). */
+  /** Committed range 'H' | 'L+' | 'L' | 'L-' (R runs on 'L'; a request outside its shift gate sits in pendingRange). */
   range() { return this._range; }
 
+  /** Gear key now driving: 'N' | 'R' | range. */
+  gearKey() { return this.neutral ? 'N' : this.reverse ? 'R' : this._range; }
+
   /** Requested range (controls.range; legacy controls.low true = 'L'). */
-  _wantRange() { const r = this.controls.range; return RANGE_CFG[r] ? r : this.controls.low ? 'L' : 'H'; }
+  _wantRange() { const r = this.controls.range; return RANGES.includes(r) ? r : this.controls.low ? 'L' : 'H'; }
 
   /** Chassis speed magnitude (m/s): direction-free, so rolling / driving backward gates a shift like forward motion. */
   _shiftSpeed() { const v = this.chassis.getLinearVelocity(); return Math.hypot(v.x, v.y); }
 
-  /** Transfer case: commit the requested range only when (nearly) stopped (|v| <= SHIFT_SPEED, any direction), else hold it as pendingRange. */
-  _shift() {
+  /** Shift gate from (range, reverse) to (range, reverse): null = any time, else { lim m/s, gas: must be off the gas }. */
+  _shiftRule(r0, rev0, r1, rev1) {
+    const S = TUNING.shift;
+    if (r0 === r1 && rev0 === rev1) return null;
+    if (rev0 !== rev1) return { lim: kmh(S.revKmh), gas: false };          // into / out of R: near stop
+    if (r0 !== 'H' && r1 !== 'H') return null;                             // L- / L / L+: any time, any speed
+    return { lim: kmh(S.hiLoKmh), gas: true };                             // H <-> L: slow + off the gas
+  }
+
+  /** Legacy controls.range (tests / bots / showroom): same gates, a refused request just waits as pendingRange (no block). */
+  _shift(pedal) {
     const g = this.controls.gate;
-    if (g != null) return this._shiftGate(GATES.includes(g) ? g : 'H');
+    if (g != null) return this._shiftGate(GATES.includes(g) ? g : 'H', pedal);
     this.neutral = false;
-    const want = this._wantRange();
+    const want = this._wantRange(), rule = this._shiftRule(this._range, false, want, false);
     if (want === this._range) this.pendingRange = null;
-    else if (this._shiftSpeed() <= SHIFT_SPEED) { this._range = want; this.pendingRange = null; }
+    else if (!rule || (this._shiftSpeed() <= rule.lim && (!rule.gas || pedal <= TUNING.shift.offGas))) { this._range = want; this.pendingRange = null; }
     else this.pendingRange = want;
   }
 
-  /** H-gate: a slot with another range or direction commits only when (nearly) stopped, else it waits as pendingRange (= the slot);
-   *  into N is always immediate (out of gear while rolling), N back to the slot it came from (same range + direction) too. */
-  _shiftGate(want) {
-    if (want === this._gate) { this.pendingRange = null; return; }
-    const r = want === 'R' ? 'L+' : want, rev = want === 'R';
-    if (want === 'N' || (r === this._range && rev === this._gRev) || this._shiftSpeed() <= SHIFT_SPEED) {
-      this._gate = want; this.pendingRange = null;
-      if (want !== 'N') { this._range = r; this._gRev = rev; }
-    } else this.pendingRange = want;
+  /** H-gate: into N always instant (and N back to the slot it came from); other slots by _shiftRule. A request a little above
+   *  its speed gate (<= pendBand x) or with the gas on waits as pendingRange (gate pulses); well above it is BLOCKED:
+   *  event 'shift-blocked' (HUD springs the knob back, grind), ignored until the next different request. */
+  _shiftGate(want, pedal) {
+    if (want === this._gate) { this.pendingRange = null; this._blocked = null; return; }
+    if (want === this._blocked) return;
+    this._blocked = null;
+    if (want === 'N') { this._gate = 'N'; this.pendingRange = null; this.neutral = true; return; }
+    const S = TUNING.shift, rev = want === 'R', r = rev ? TUNING.gears.R.ratioOf : want;
+    const rule = this._shiftRule(this._range, this._gRev, r, rev), v = this._shiftSpeed();
+    if (!rule || (v <= rule.lim && (!rule.gas || pedal <= S.offGas))) {
+      this._gate = want; this.pendingRange = null; this._range = r; this._gRev = rev;
+    } else if (v <= rule.lim * S.pendBand) this.pendingRange = want;
+    else {
+      this._blocked = want; this.pendingRange = null;
+      this._event('shift-blocked', { want, gate: this._gate, kmh: v * 3.6, limit: rule.lim * 3.6 });
+    }
     this.neutral = this._gate === 'N';
   }
 
-  /** Gear ratio of the selected range (Low ranges are lowRatio / speed factor). */
-  _ratio(r = this.range()) { const d = this.cfg.drivetrain, m = RANGE_CFG[r]; return m ? d.lowRatio / m.speed : d.highRatio; }
+  /** rpm mapping (engine shaft rad/s per wheel rad/s) of a gear: low gears / R map redline to their vCap (R borrows L's);
+   *  H = the truck's highRatio, raised if that would pass the H cap. N -> the committed range. */
+  _ratio(key = this.gearKey()) {
+    const d = this.cfg.drivetrain, e = this.cfg.engine, G = TUNING.gears;
+    if (key === 'N') key = this._range;
+    const g = G[key] || G.H, src = g.ratioOf ? G[g.ratioOf] : g;
+    const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.vCapKmh);
+    return key === 'H' ? Math.max(d.highRatio, capRatio) : capRatio;
+  }
 
   _event(type, extra) { this.phys.events.push({ type, step: this.phys.stepCount, ...extra }); }
 
@@ -890,33 +941,39 @@ export class Vehicle {
   }
 
   _preStep(dt) {
-    const { cfg, controls: c, driveline: dl } = this, e = cfg.engine, d = cfg.drivetrain;
-    const thr = clamp(c.throttle || 0, 0, 1), brk = clamp(c.brake || 0, 0, 1);
+    const { cfg, controls: c, driveline: dl } = this, e = cfg.engine, T = TUNING;
+    const pedal = clamp(c.throttle || 0, 0, 1), brk = clamp(c.brake || 0, 0, 1);
 
     // pedals: gas drives in the selected direction (controls.reverse, or the H-gate slot: R), brake always brakes / holds
-    this._shift();
+    this._shift(pedal);
     this.neutral = c.gate != null && this._gate === 'N';
     this.reverse = c.gate != null ? this._gRev : !!c.reverse;
+    const key = this.gearKey(), gear = T.gears[key] || T.gears.H;
+    // throttle ramp per gear (L- 0.6 s ... H 0.12 s for 0 -> 1); lifting off is instant
+    this._thr = pedal > this._thr ? Math.min(pedal, this._thr + dt / Math.max(1e-3, gear.ramp)) : pedal;
+    const thr = this._thr;
     this._lateral(dt);
     const drive = this.reverse ? -thr : thr, brake = brk;
 
-    // transfer case / lockers (an overheated transfer case drops to 2WD; snapped shafts carry no drive)
-    const hc = this.hc, H = this.hcCfg;
-    dl.fourWD = !!c.fourWD && !hc.xferHot; dl.lockF = !!c.lockF; dl.lockR = !!c.lockR;
+    // transfer case (4WD gate) / lockers (F needs 4WD, auto-out at speed); overheated transfer case = 2WD; snapped shafts carry no drive
+    const hc = this.hc, H = this.hcCfg, vAbs = this._shiftSpeed();
+    this._fourWDGate(vAbs);
+    dl.fourWD = this._4wd && !hc.xferHot;
+    this._lockGate(vAbs);
     dl.broken[0] = hc.axleBroken[0]; dl.broken[1] = hc.axleBroken[1];
     const connected = dl.driven().length > 0 && !this.neutral;   // N: no drive, no engine braking, free revs
 
-    // engine + gearbox. 4L: lowRatio gearing, torque = lowMult x 4H, governed to lowSpeed x 4H top speed.
-    const rng = this.range(), M = RANGE_CFG[rng], low = !!M, G = this._ratio(rng);
+    // engine + gearbox: gear torque multiplier, per-wheel surface-speed cap vCap, H lug penalty, H torque converter
+    const rng = this.range(), hiGear = key === 'H', low = !hiGear, G = this._ratio(key);
     const shaft = this.shaftSpeed();
     const a = Math.abs(drive), sgn = drive < 0 ? -1 : 1;
-    const rpmShaft = Math.abs(shaft) * G * 30 / Math.PI;
+    const rpmShaft = this._capShaft() * G * 30 / Math.PI;               // fastest driven wheel (open diff: the flaring one)
     const vTread = (a > 0.001 ? sgn : 1) * shaft * cfg.wheels.radius;   // driven tread speed, + = the way the engine drives
     this._climb = (a > 0.001 ? sgn : 1) * this.chassis.getAngle() * 180 / Math.PI;
 
     // ignition key: each change of controls.ignition = one key turn; a crank catches after crankTime (dry tank: no-start)
-    const key = c.ignition | 0;
-    if (key !== this._key) { this._key = key; this.ignition(); }
+    const ik = c.ignition | 0;
+    if (ik !== this._key) { this._key = ik; this.ignition(); }
     if (hc.crank > 0) {
       hc.crank = Math.max(0, hc.crank - dt);
       const el = (hc.crankLen || H.crankTime) - hc.crank;                         // stumbles: one per crankFailTime after ~0.6 s
@@ -930,9 +987,9 @@ export class Vehicle {
     }
     const on = !hc.off && hc.crank <= 0;
 
-    // torque converter (4H): bog = 1 with the tread stopped under throttle, 0 at bogSpeed and above
-    hc.bog = on && !low && connected && a > 0.25 ? clamp(1 - vTread / H.bogSpeed, 0, 1) : 0;
-    // lugging -> stall: Low back-driven against the gear / fighting the brakes; 4H hammering a boiled converter in a bog
+    // torque converter (H forward): bog = 1 with the tread stopped under throttle, 0 at bogSpeed and above
+    hc.bog = on && hiGear && connected && a > 0.25 ? clamp(1 - vTread / H.bogSpeed, 0, 1) : 0;
+    // lugging -> stall: Low / R back-driven against the gear / fighting the brakes; H hammering a boiled converter in a bog
     let lug = 0;
     if (on && connected) {
       if (low) {
@@ -944,71 +1001,50 @@ export class Vehicle {
     if (on && hc.lug >= 1) this._stall(low ? (lug > 0 && brk > 0.5 ? 'brake' : 'lug') : 'trans');
 
     // misfires: a battered engine / body sputters under heavy throttle (one roll per ~0.1 s slot)
-    const sev = Math.max(hc.body, hc.engine), step = this.phys.stepCount || 0;
+    const sev = Math.max(hc.body, hc.engine), slot = Math.floor((this.phys.time || 0) * 10 + 1e-6);
     hc.misfire = on && a > 0.7 && sev > H.misfireFrom
-      && (noise(Math.floor(step / 6), 7.1) * 0.5 + 0.5) < H.misfireMax * (sev - H.misfireFrom) / (1 - H.misfireFrom);
-    const power = (hc.dry ? 0 : 1) * (1 - H.bodyPowerLoss * hc.body) * (hc.engineHot ? H.enginePowerHot : 1) * (hc.misfire ? 1 - H.misfireCut : 1);
+      && (noise(slot, 7.1) * 0.5 + 0.5) < H.misfireMax * (sev - H.misfireFrom) / (1 - H.misfireFrom);
+    // H lug penalty: below lugKmh of driven TREAD speed (= engine rpm in H: wheels spinning in mud are not lugging the engine)
+    // it is off its torque band (x lugMul), and on a steep climb it sputters
+    const Lg = T.lug, vk = Math.abs(shaft) * cfg.wheels.radius * 3.6;
+    const lugK = hiGear ? (vk <= Lg.lugKmh ? Lg.lugMul : vk >= Lg.lugKmh + Lg.lugBlendKmh ? 1 : Lg.lugMul + (1 - Lg.lugMul) * (vk - Lg.lugKmh) / Lg.lugBlendKmh) : 1;
+    const steep = clamp((this._climb - Lg.sputterDeg) / Lg.sputterDeg, 0, 1);
+    this.sputter = on && hiGear && connected && vk < Lg.lugKmh && a > Lg.sputterGas && steep > 0
+      && (noise(slot, 3.3) * 0.5 + 0.5) < Lg.sputterChance * (0.4 + 0.6 * steep);
+    const power = (hc.dry ? 0 : 1) * (1 - H.bodyPowerLoss * hc.body) * (hc.engineHot ? H.enginePowerHot : 1) * (hc.misfire ? 1 - H.misfireCut : 1)
+      * (this.sputter ? 1 - Lg.sputterCut : 1);
     this.power = power;
     // slipping coupling: Low launches like a clutch (launchRpm), High flashes the converter to its stall rpm
     const slipRpm = a * ((low ? e.launchRpm : H.tcStallRpm) - e.idleRpm);
     const rpmEff = clamp(Math.max(rpmShaft, e.idleRpm + slipRpm), e.idleRpm, e.redlineRpm);
     const Te = on ? a * power * torqueAt(e.torqueCurve, rpmEff) : 0;
-    let Tw = Te * this.gearScale(rng);
-    if (!low) {
+    let Tw = Te * this.gearScale(key) * lugK;
+    if (hiGear) {
       // converter: grade-holding stall torque -> full torque at lock-up; an overheated transmission slips to 0.
       // Back-driven (rolling back against the gas) its torque ratio climbs, up to (1 + tcRollback) x: it holds, creeping.
       const cap = a * power * this.tcCap * (1 + H.tcRollback * clamp(-vTread / H.bogSpeed, 0, 1)), k = clamp((vTread - H.bogSpeed) / (H.lockSpeed - H.bogSpeed), 0, 1);
       Tw = hc.transHot ? 0 : Math.min(Tw, cap + (Tw - cap) * k * k);
     }
     this.engineTorque = Te;
+    // engine braking (gear brakeG x the truck's weight at the wheels; a dead engine in gear drags 3x harder; N = none)
+    const Tb = this.neutral ? 0 : gear.brakeG * this.weight * cfg.wheels.radius * (on ? 1 : 3);
+    const D = this._drv;
+    D.Tb = Tb;
     if (on && a > 0.001 && connected) {
-      const sTop = e.redlineRpm * Math.PI / 30 / d.highRatio;
-      let sRed = low ? Math.min((e.idleRpm + (e.redlineRpm - e.idleRpm) * Math.pow(a, LOW_PEDAL)) * Math.PI / 30 / G, (d.lowSpeed ?? 0.35) * M.speed * sTop) : sTop;
-      // reverse gear: short and slow -- reverseSpeed x that range's top speed, never above reverseMax m/s of tread speed
-      if (this.reverse) sRed = Math.min(sRed * H.reverseSpeed, H.reverseMax / cfg.wheels.radius);
-      const alpha = Te / (e.inertia * G);                    // free-rev shaft acceleration
-      const lim = Math.min(sRed, Math.max(sgn * shaft, 0) + alpha * dt);
-      const fade = clamp((sRed - sgn * shaft) / (0.06 * sRed), 0, 1);   // soft rev limiter / Low governor
-      dl.target = sgn * lim;
-      dl.initImp = sgn * Tw * dt * fade;
-      dl.minImp = sgn > 0 ? 0 : -Tw * dt;
-      dl.maxImp = sgn > 0 ? Tw * dt : 0;
-    } else {
-      // in-gear engine braking toward standstill (Low x lowBrake; a dead engine in gear drags 3x harder)
-      const Tb = this.neutral ? 0 : e.engineBrake * G * dt * (on ? 1 : 3) * (low ? (d.lowBrake ?? 1) * M.brake : 1);
-      dl.target = 0; dl.initImp = 0; dl.minImp = -Tb; dl.maxImp = Tb;
-    }
+      // shaft ceiling (wheel rad/s): the gear's vCap; Low / R: the pedal asks for part of it (rpm request, LOW_PEDAL)
+      let sRed = Math.min(e.redlineRpm * Math.PI / 30 / G, kmh(gear.vCapKmh) / cfg.wheels.radius);
+      if (low) sRed = Math.min(sRed, (e.idleRpm + (e.redlineRpm - e.idleRpm) * Math.pow(a, LOW_PEDAL)) * Math.PI / 30 / G);
+      D.mode = 1; D.sgn = sgn; D.sRed = sRed; D.Tw = Tw; D.alpha = Te / (e.inertia * G);   // free-rev shaft acceleration
+    } else D.mode = 0;
     if (hc.crank > 0) this._rpmTarget = e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
     else if (!this.engineRunning()) this._rpmTarget = 0;
     else if (!connected) this._rpmTarget = e.idleRpm + a * (e.redlineRpm - e.idleRpm) * 0.92;   // free-revs (no load)
     else this._rpmTarget = Math.max(e.idleRpm, a > 0.001 ? rpmEff : rpmShaft);
 
-    // suspension (progressive bump stop folded into the implicit joint spring), brakes, rolling resistance
-    const A = this.chassis, mA = 1 / A.getMass(), iA = A.m_invI;
-    const pA = A.getWorldCenter();
+    // wheel load + surface from last step's contacts; brakes + rolling resistance (x hard-ground 4WD / locker drag, x mud sink)
+    const F4 = T.fourWD, nLock = (dl.lockF ? 1 : 0) + (dl.lockR ? 1 : 0), R = cfg.wheels.radius;
     for (let wi = 0; wi < 4; wi++) {
-      const w = this.wheels[wi], s = w.sus, j = w.joint, dmg = hc.shock[wi];
-      const C = j.getJointTranslation(), sp = j.getJointSpeed();
-      const x = C - w.info.p;                                  // compression from full droop
-      const xb = s.travel - (s.bumpStopLength || 0) - H.shockWarp * dmg * s.travel;   // warped shock bottoms early
-      const fq = step / 20, fi = Math.floor(fq), fu = fq - fi, fs = fu * fu * (3 - 2 * fu);   // blown valving: slowly wandering spring / damper
-      const fl = dmg > 0 ? noise(fi, wi + 1) * (1 - fs) + noise(fi + 1, wi + 1) * fs : 0;   // (smooth: a stepped one shook the truck)
-      const k = s.stiffness * (1 - H.shockStiffnessLoss * dmg) * (1 + H.shockFlutter * dmg * fl * 0.5);
-      let F = k * Math.max(C - H.shockSag * dmg * s.travel, 0);                   // lost preload: the corner sags
-      if (x > xb && s.bumpStopStiffness) F += s.bumpStopStiffness * (x - xb);
-      const kEq = C > 1e-3 ? F / C : k;
-      const cDamp = (sp >= 0 ? s.damping : (s.reboundDamping ?? s.damping)) * (1 - H.shockDampingLoss * dmg)
-        * (1 - H.shockFlutter * dmg * Math.abs(fl));
-      const pB = w.body.getPosition(), axW = A.getWorldVector(w.axisL);
-      const sAx = (pB.x - pA.x) * axW.y - (pB.y - pA.y) * axW.x;
-      const mEff = 1 / (mA + 1 / w.body.getMass() + iA * sAx * sAx);
-      const om = Math.sqrt(kEq / mEff);
-      j.setSpringFrequencyHz(om / (2 * Math.PI));
-      j.setSpringDampingRatio(cDamp / (2 * mEff * om));
-      w.springForce = F;
-
-      // wheel load + surface from last step's contacts
-      const recs = w.body.getUserData().contacts;
+      const w = this.wheels[wi], recs = w.body.getUserData().contacts;
       let imp = 0, rr = 0, surf = null;
       for (let i = 0; i < recs.length; i++) {
         imp += recs[i].impulse;
@@ -1017,7 +1053,13 @@ export class Vehicle {
       }
       w.load = imp / dt;
       w.surface = surf;
-      j.setMaxMotorTorque(brake * cfg.brakes.torque * w.brakeBias + rr * w.load * cfg.wheels.radius);
+      if (surf) {
+        if (hardGround(surf)) rr *= 1 + (dl.fourWD ? F4.drag : 0) + T.locks.scrub * nLock;
+        else if (this.phys.digOf(surf) > 0) { w.sink = this.phys.rutDepthAt(w.body.getPosition().x, w.z); rr *= 1 + T.dig.rrSink * w.sink / R; }
+        else w.sink = 0;
+      } else w.sink = 0;
+      w.rr = rr;
+      w.joint.setMaxMotorTorque(brake * cfg.brakes.torque * w.brakeBias + rr * w.load * R);
     }
     this._brakeDive(dt, brk, rng);
 
@@ -1031,8 +1073,8 @@ export class Vehicle {
         wn.attachNearest(this.phys.anchors, f.x, f.y);
       }
     }
-    if (down) this._winchSteps++;
-    if (!down && this._winchDown && this._winchWasAttached && this._winchSteps < 15) wn.detach();
+    if (down) this._winchSteps += dt;
+    if (!down && this._winchDown && this._winchWasAttached && this._winchSteps < 0.25) wn.detach();   // tap < 0.25 s
     wn.reel = down && wn.attached ? 1 : 0;
     this._winchDown = down;
   }
@@ -1057,13 +1099,101 @@ export class Vehicle {
     if (Math.abs(this._diveT) > 1) A.applyTorque(this._diveT, true);
   }
 
+  /** Tyre / suspension solve, once per world sub-step (physics SUBSTEPS: 2 x per base step = 240 Hz): spring + damper rates from
+   *  the current compression / speed, and the driveline impulses (drive torque, per-wheel vCap governor, engine braking). */
+  _subStep(h, k = 0) {
+    const dl = this.driveline, D = this._drv, ia = this._impAcc;
+    for (let i = 0; i < 4; i++) ia[i] = k ? ia[i] + dl.imp[i] : 0;    // previous sub-step's impulses (the joint resets them)
+    if (D.mode === 1) {
+      const sg = D.sgn, s = sg * this.shaftSpeed();
+      const lim = Math.min(D.sRed, Math.max(s, 0) + D.alpha * h);
+      const fade = clamp((D.sRed - Math.max(s, this._capShaft())) / (0.06 * D.sRed), 0, 1);   // soft rev limiter / Low governor
+      dl.target = sg * lim; dl.capW = D.sRed; dl.sgn = sg;
+      dl.initImp = sg * D.Tw * h * fade;
+      // gas on: up to Tw forward; past the ceiling (downhill / gas eased) the engine holds back with its engine braking
+      dl.minImp = sg > 0 ? -D.Tb * h : -D.Tw * h;
+      dl.maxImp = sg > 0 ? D.Tw * h : D.Tb * h;
+    } else {
+      dl.target = 0; dl.capW = 0; dl.initImp = 0; dl.minImp = -D.Tb * h; dl.maxImp = D.Tb * h;   // off the gas: in-gear engine braking
+    }
+    this._suspension();
+  }
+
+  /** Spring / damper per corner (progressive bump stop folded into planck's implicit joint spring; shock damage flutter). */
+  _suspension() {
+    const hc = this.hc, H = this.hcCfg, A = this.chassis, mA = 1 / A.getMass(), iA = A.m_invI, pA = A.getWorldCenter();
+    const fq = (this.phys.time || 0) * 3, fi = Math.floor(fq), fu = fq - fi, fs = fu * fu * (3 - 2 * fu);   // blown valving: slowly wandering spring / damper
+    for (let wi = 0; wi < 4; wi++) {
+      const w = this.wheels[wi], s = w.sus, j = w.joint, dmg = hc.shock[wi];
+      const C = j.getJointTranslation(), sp = j.getJointSpeed();
+      const x = C - w.info.p;                                  // compression from full droop
+      const xb = s.travel - (s.bumpStopLength || 0) - H.shockWarp * dmg * s.travel;   // warped shock bottoms early
+      const fl = dmg > 0 ? noise(fi, wi + 1) * (1 - fs) + noise(fi + 1, wi + 1) * fs : 0;   // (smooth: a stepped one shook the truck)
+      const k = s.stiffness * (1 - H.shockStiffnessLoss * dmg) * (1 + H.shockFlutter * dmg * fl * 0.5);
+      let F = k * Math.max(C - H.shockSag * dmg * s.travel, 0);                   // lost preload: the corner sags
+      if (x > xb && s.bumpStopStiffness) F += s.bumpStopStiffness * (x - xb);
+      const kEq = C > 1e-3 ? F / C : k;
+      const cDamp = (sp >= 0 ? s.damping : (s.reboundDamping ?? s.damping)) * (1 - H.shockDampingLoss * dmg)
+        * (1 - H.shockFlutter * dmg * Math.abs(fl));
+      const pB = w.body.getPosition(), axW = A.getWorldVector(w.axisL);
+      const sAx = (pB.x - pA.x) * axW.y - (pB.y - pA.y) * axW.x;
+      const mEff = 1 / (mA + 1 / w.body.getMass() + iA * sAx * sAx);
+      const om = Math.sqrt(kEq / mEff);
+      j.setSpringFrequencyHz(om / (2 * Math.PI));
+      j.setSpringDampingRatio(cDamp / (2 * mEff * om));
+      w.springForce = F;
+    }
+  }
+
+  /** Fastest driven wheel's tread-relative spin in the drive direction (rad/s, >= 0): the governed quantity (vCap per wheel). */
+  _capShaft() {
+    const d = this.driveline.driven(), wc = this.chassis.getAngularVelocity();
+    let m = 0;
+    for (let k = 0; k < d.length; k++) m = Math.max(m, Math.abs(this.wheels[d[k]].body.getAngularVelocity() - wc));
+    return m;
+  }
+
+  /** 4WD (centre locks with it): engages any time up to TUNING.fourWD.maxKmh unless a wheel is spinning in the air (waits:
+   *  fourWDPending); off is always instant. */
+  _fourWDGate(vAbs) {
+    const want = !!this.controls.fourWD, F = TUNING.fourWD;
+    if (!want) this._4wd = false;
+    else if (!this._4wd && vAbs * 3.6 <= F.maxKmh) {
+      const R = this.cfg.wheels.radius, v = this.forwardSpeed(), wc = this.chassis.getAngularVelocity();
+      let air = false;
+      for (const w of this.wheels) if (!w.body.getUserData().contacts.length && Math.abs(DIR * (w.body.getAngularVelocity() - wc) * R - v) > F.airSpin) air = true;
+      if (!air) this._4wd = true;
+    }
+    this.fourWDPending = want && !this._4wd;
+  }
+
+  /** Lockers: F only with 4WD engaged; e-locker auto-out above offKmh (requested locks flash, re-engage below onKmh). Sets the
+   *  hard-ground yaw penalty for _lateral and fires 'lock-engage' on every engagement edge (HUD / camera kick / clunk). */
+  _lockGate(vAbs) {
+    const c = this.controls, L = TUNING.locks, dl = this.driveline, k = vAbs * 3.6;
+    if (k > L.offKmh) this._lockOut = true; else if (k < L.onKmh) this._lockOut = false;
+    const wantF = !!c.lockF && dl.fourWD, wantR = !!c.lockR;
+    const F = wantF && !this._lockOut, R = wantR && !this._lockOut;
+    if ((F && !dl.lockF) || (R && !dl.lockR)) this._event('lock-engage', { front: F && !dl.lockF, rear: R && !dl.lockR });
+    const auto = this._lockOut && (wantF || wantR);
+    if (auto && !this.lockAuto) this._event('lock-auto-off', { kmh: k });
+    this.lockAuto = auto;
+    dl.lockF = F; dl.lockR = R;
+    // yaw penalty on hard ground (share of the locked axle's grounded tyres on hard ground; mud / snow: none)
+    const share = ai => { let n = 0, hd = 0; for (const w of this.wheels) if (w.axle === ai && w.surface) { n++; if (hardGround(w.surface)) hd++; } return n ? hd / n : 0; };
+    let m = 1;
+    if (F && R) m = 1 - (1 - L.yawAll) * (share(0) + share(1)) / 2;
+    else { if (F) m *= 1 - (1 - L.yawF) * share(0); if (R) m *= 1 - (1 - L.yawR) * share(1); }
+    this._yawMul = m;
+  }
+
   _postStep(dt) {
     const dl = this.driveline;
     let sum = 0;
-    for (let i = 0; i < 4; i++) { this.wheels[i].driveTorque = dl.imp[i] / dt; sum += dl.imp[i]; }
+    for (let i = 0; i < 4; i++) { const im = this._impAcc[i] + dl.imp[i]; this.wheels[i].driveTorque = im / dt; sum += im; }
     this.wheelTorque = sum / dt;
     const e = this.cfg.engine, G = this._ratio();
-    const rpmShaft = Math.abs(this.shaftSpeed()) * G * 30 / Math.PI;
+    const rpmShaft = this._capShaft() * G * 30 / Math.PI;
     const on = this.engineRunning();
     const tgt = on ? clamp(Math.max(this._rpmTarget || e.idleRpm, rpmShaft), e.idleRpm, e.redlineRpm * 1.05) : this._rpmTarget;
     this.rpm += (tgt - this.rpm) * Math.min(1, dt * (on ? 14 : 6));
@@ -1076,12 +1206,12 @@ export class Vehicle {
   _fuel(dt, on) {
     const hc = this.hc, F = this.fuelCfg, e = this.cfg.engine;
     if (!on || hc.dry) return;
-    const thr = clamp(this.controls.throttle || 0, 0, 1), r = this.rpm / e.redlineRpm;
+    const thr = this._thr, r = this.rpm / e.redlineRpm, k4 = this.driveline.fourWD ? TUNING.fourWD.fuel : 1;   // 4WD burns more
     const v = this.forwardSpeed(), R = this.cfg.wheels.radius, w = this.chassis.getAngularVelocity();
     let spin = 0;
     for (const wh of this.wheels) spin = Math.max(spin, Math.abs(DIR * (wh.body.getAngularVelocity() - w) * R - v));
     const reel = this.winch && this.winch.attached && this.controls.winch ? 0.35 : 1;   // the drum does the pulling: tyres only paddle
-    hc.fuel = Math.max(0, hc.fuel - (F.idle + F.rev * r * r * thr + F.spin * reel * Math.min(spin / F.spinRef, 1) * thr) * dt / F.tank);
+    hc.fuel = Math.max(0, hc.fuel - (F.idle + F.rev * r * r * thr + F.spin * reel * Math.min(spin / F.spinRef, 1) * thr) * k4 * dt / F.tank);
     if (hc.fuel <= 0) { hc.dry = true; this._event('out-of-fuel'); this._stall('fuel'); }
   }
 
@@ -1097,7 +1227,7 @@ export class Vehicle {
     };
     const W = this.wheels;
     const gF = Math.min(grip(W[FL]), grip(W[FR])), gR = Math.min(grip(W[RL]), grip(W[RR]));
-    const thr = on && dl.driven().length ? clamp(c.throttle || 0, 0, 1) : 0;
+    const thr = on && dl.driven().length ? this._thr : 0;
     const load = thr * this.power * Math.min(1 + Math.abs(this.forwardSpeed()) / H.bindSpeed, H.bindCap);
     const wear = (v, bind, free, gain, cool) =>
       bind > free ? v + (bind - free) * gain * dt : Math.max(0, v - cool * (1 - bind / free) * dt);
@@ -1194,7 +1324,7 @@ export class Vehicle {
   getState() {
     const st = this._state || (this._state = { wheels: this.wheels.map(() => ({ contacts: [] })), winch: {}, com: {}, chassisContacts: [] });
     const b = this.chassis, p = b.getPosition(), v = b.getLinearVelocity(), cm = b.getWorldCenter(), c = this.controls;
-    const R = this.cfg.wheels.radius, dtInv = 60;
+    const R = this.cfg.wheels.radius, dtInv = 1 / FIXED_DT;
     st.x = p.x; st.y = p.y; st.angle = b.getAngle();
     st.vx = v.x; st.vy = v.y; st.omega = b.getAngularVelocity();
     st.speed = this.forwardSpeed();
@@ -1204,8 +1334,12 @@ export class Vehicle {
     st.gear = this.neutral ? 'N' : this.reverse ? 'R' : rng; st.range = rng; st.pendingRange = this.pendingRange;
     st.gate = c.gate != null ? this._gate : this.reverse ? 'R' : rng; st.neutral = this.neutral;
     st.reverse = this.reverse;
-    st.fourWD = !!c.fourWD; st.lockF = !!c.lockF; st.lockR = !!c.lockR; st.low = rng !== 'H';
-    st.throttle = c.throttle; st.brake = c.brake;
+    st.fourWD = !!c.fourWD; st.lockF = !!c.lockF; st.lockR = !!c.lockR; st.low = rng !== 'H';   // requested
+    const dl = this.driveline;                                       // engaged: 4WD (gate / xfer heat), lockers (F needs 4WD, auto-out)
+    st.fourWDOn = dl.fourWD; st.fourWDPending = this.fourWDPending; st.lockFOn = dl.lockF; st.lockROn = dl.lockR; st.lockAuto = this.lockAuto;
+    const gk = this.gearKey(), gc = TUNING.gears[gk] || TUNING.gears.H;
+    st.gearKey = gk; st.vCap = kmh(gc.vCapKmh); st.sputter = !!this.sputter;
+    st.throttle = this._thr; st.pedal = c.throttle; st.brake = c.brake;
     st.upsideDown = Math.cos(st.angle) < 0;
     // edge: roll (+ = right side down), chassis over the rim, fell (FALL_DEPTH under), edgeGap = rim - outermost tyre edge |z|
     let eg = Infinity; for (const w of this.wheels) eg = Math.min(eg, TRAIL.rim - Math.abs(w.z) - this.tyreWidth / 2);
@@ -1251,7 +1385,7 @@ export class Vehicle {
         o.contacts.push({ x: r.x, y: r.y, nx: r.nx, ny: r.ny, force: f, vn: r.vn, surface: r.surface, mu: r.mu, terrain: r.terrain });
         load += f; surf = r.surface;
       }
-      o.load = load; o.surface = surf; o.grounded = recs.length > 0;
+      o.load = load; o.surface = surf; o.grounded = recs.length > 0; o.sink = w.sink || 0; o.lam = w.tire.lam || 0;
       o.damage = hc.shock[i];                          // 0..1 shock damage (warped / blown)
     }
     st.chassisContacts.length = 0;

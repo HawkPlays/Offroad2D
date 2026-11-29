@@ -2,12 +2,18 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall } from './trail.js';
-export { planck, TRAIL };
+import { TUNING, slipTail, slipCurve } from './tuning.js';
+export { planck, TRAIL, TUNING };
 
 const Vec2 = planck.Vec2;
 
-export const FIXED_DT = 1 / 60;      // the only timestep the simulation ever uses
-export const MAX_FRAME_DT = 0.1;     // frame-time clamp (max 6 fixed steps per rendered frame)
+// TUNING.sim: fixed base step 1/120 s (vehicle logic, lanes, winch, logs, ruts, bridges) with the planck world solve (tyre
+// contacts, suspension joints, driveline) in SUBSTEPS (2) sub-steps of SUB_DT = 1/240 s; forces applied at the base step act
+// over both sub-steps (auto-clear off); a frame's dt is clamped to MAX_FRAME_DT (0.05 s = 6 base steps)
+export const FIXED_DT = 1 / TUNING.sim.hz;
+export const SUBSTEPS = TUNING.sim.substeps;
+export const SUB_DT = FIXED_DT / SUBSTEPS;
+export const MAX_FRAME_DT = TUNING.sim.maxFrameDt;
 export const VEL_ITERS = 10;
 export const POS_ITERS = 4;
 // TERRAIN = rock polygons, GROUND = shared ground chains (chassis, logs), LANE << k = per-wheel lane colliders (8 bits)
@@ -26,15 +32,16 @@ export const DEFAULT_SURFACES = {
 };
 
 const INF = 1e9;
+let STEP_SEQ = 0;   // global base-step id: planck pools Contact objects across worlds, so a per-world step count can collide
 
 // Soft-terrain rutting: tyres spinning on surfaces with `dig` > 0 sink a per-run rut grid (TRAIL.nz lanes across z,
 // one row per lane-collider vertex); each wheel's lane collider follows the mean depth under its own footprint.
 //   res       (unused: soft flats resample at TRAIL.res)  maxDepth  deepest rut (m)
 //   slip      contact-patch slip speed (m/s) below which nothing digs (gentle crawl stays on top)
 //   rate      m of depth per s per (m/s of excess slip) at loadRef, per lane   width  half-width of the dig kernel along x (m)
-//   maxStep   max sink per vertex per fixed step (m)     wall      max rut wall slope (dy/dx); also ramps depth to 0 at rigid edges
+//   maxRate   max sink per vertex (m/s; was 0.003 m per 1/60 s step)     wall      max rut wall slope (dy/dx); also ramps depth to 0 at rigid edges
 //   bank      dig rate fades linearly to 0 at this base slope (dy/dx): pit floors rut, banks / ledge faces shed the spoil
-export const RUT = { res: 0.25, maxDepth: 0.35, slip: 1.0, rate: 0.1, width: 0.45, maxStep: 0.003, wall: 0.6, loadRef: 5000, bank: 0.25 };
+export const RUT = { res: 0.25, maxDepth: 0.35, slip: TUNING.dig.slip0, rate: TUNING.dig.kDig, width: 0.45, maxRate: TUNING.dig.maxRate, wall: 0.6, loadRef: 5000, bank: 0.25 };
 /** Rut-rate multiplier of a surface: explicit `dig`, else mud/bog 1, clay 0.6, anything else 0 (rigid). */
 // Log tether: every log / boulder is bedded at its settled pose by a gravity-compensated spring-damper
 // (linear + angular), so props stay in their corduroy / pile slots but micro-rock, twist and sink under load.
@@ -60,8 +67,10 @@ export const BRIDGE = { sag: 0.03, rail: 1.85, angDamp: 0.25, breakSpeed: 9.0, f
 // rock / rolls loose stones and loses bite. Tyre mu x (1 − loss · smoothstep((slip − s0) / (s1 − s0))), slip = the tyre's
 // low-passed contact-patch sliding speed (m/s, time constant tau: no stick/slip chatter); loss = surface `spin` if set, else
 // by name (mud / bog / clay: lugs clear and dig, less; gravel / scree: rolling stones, more; ice most), else `spin`.
-export const TYRE = { s0: 0.35, s1: 3, spin: 0.07, tau: 0.08 };   // mild: 0.1+ stalled open-diff trucks on marginal L03 steps
-const spinOf = (name, s) => (s && s.spin != null ? s.spin : /mud|bog|clay/.test(name) ? 0.04 : /gravel|scree/.test(name) ? 0.1 : /ice/.test(name) ? 0.15 : TYRE.spin);
+// Part 1 spec (TUNING.slip) replaces that smoothstep: tyre mu × f(λ), λ = low-passed patch slip / max(|hub speed|, vMin),
+// f = 1 up to the peak (λ 0.15; below it planck's stick does the rising side) falling smoothly to the surface tail at λ >= 0.6
+// (rock 0.8, dirt 0.65, mud 0.45; level surfaces may set `tail`). s0 / s1 / spin are kept only for old callers.
+export const TYRE = { s0: 0.35, s1: 3, spin: 0.07, tau: TUNING.slip.tau };
 export const LOG = { glance: 0.16, glanceBody: 0.15, faceMu: 0.12, wallMu: 0.02, faceNy: 0.7, settle: 90, embed: 0.25, hz: 3.2, vhz: 8, zeta: 0.85, hover: 0.006, slack: 0.12, gain: 2, maxGain: 5, vslack: 0.015, vmaxGain: 2.5,
   twistHz: 4.5, twistZeta: 1, twist: 0.25, creep: 0.12, angularDamping: 2.5, linearDamping: 0.3 };
 const digOf = (name, s) => (s && s.dig != null ? s.dig : /mud|bog/.test(name) ? 1 : /clay/.test(name) ? 0.6 : 0);
@@ -201,6 +210,7 @@ export class PhysicsWorld {
     const g = level.gravity || [0, -9.81];
     this.gravity = { x: g[0], y: g[1] };
     this.world = new planck.World({ gravity: Vec2(g[0], g[1]), allowSleep: true });
+    this.world.setAutoClearForces(false);   // base-step forces span every sub-step (cleared in stepFixed)
     this.surfaces = {};
     for (const k in DEFAULT_SURFACES) this.surfaces[k] = { ...DEFAULT_SURFACES[k] };
     for (const k in (level.surfaces || {})) this.surfaces[k] = { ...this.surfaces[k], ...level.surfaces[k] };
@@ -224,6 +234,8 @@ export class PhysicsWorld {
     this.bridges = [];     // addBridge records {x0, x1, y, rail, planks, joints, intact, ...}
     this.accumulator = 0;
     this.stepCount = 0;
+    this._subN = 0;        // sub-step counter (per-tyre slip once per sub-step)
+    this.subStep = [];     // (h, k) hooks run before each world sub-step (vehicle suspension + driveline)
     this.time = 0;
     this.groundBody = this.world.createBody();
     this.ruts = [];        // rut-grid patches of deformable runs (see _softRun / _rut)
@@ -605,14 +617,15 @@ export class PhysicsWorld {
     const z = o.tire ? o.tire.z : null;
     const name = s.terrain ? this.surfaceAt(s.surface, px, py, z, !!s.lane) : s.surface;
     let mu = this.surface(name).mu * (o.tire ? o.tire.grip : (o.bodyMu ?? 0.5));
-    if (o.tire) {                                                      // wheelspin loses bite (TYRE): per-tyre slip, once per step
+    if (o.tire) {                                                      // slip curve f(λ) (TUNING.slip): per tyre, once per sub-step
       const t = o.tire;
-      if (t._ss !== this.stepCount) {
+      if (t._ss !== this._subN) {
         const tb = (sA ? fB : fA).getBody(), cp = Vec2(px, py), vT = tb.getLinearVelocityFromWorldPoint(cp), vO = (sA ? fA : fB).getBody().getLinearVelocityFromWorldPoint(cp);
-        const n = wm.normal, sl = Math.abs((vT.x - vO.x) * n.y - (vT.y - vO.y) * n.x);
-        t._ss = this.stepCount; t.slip = (t.slip || 0) + (sl - (t.slip || 0)) * (1 - Math.exp(-FIXED_DT / TYRE.tau));
-        const k = Math.min(1, Math.max(0, (t.slip - TYRE.s0) / (TYRE.s1 - TYRE.s0)));
-        t.bite = 1 - spinOf(name, this.surface(name)) * k * k * (3 - 2 * k);
+        const n = wm.normal, sl = Math.abs((vT.x - vO.x) * n.y - (vT.y - vO.y) * n.x), vH = tb.getLinearVelocity();
+        const vg = Math.abs((vH.x - vO.x) * n.y - (vH.y - vO.y) * n.x);   // hub speed along the ground tangent
+        t._ss = this._subN; t.slip = (t.slip || 0) + (sl - (t.slip || 0)) * (1 - Math.exp(-SUB_DT / TYRE.tau));
+        t.lam = t.slip / Math.max(vg, TUNING.slip.vMin);
+        t.bite = (typeof process !== "undefined" && process.env.O2D_NOSLIP) ? 1 : slipCurve(t.lam, slipTail(name, this.surface(name)));   // dev: O2D_NOSLIP=1 = pre-Part-1 (flat Coulomb) grip
       }
       mu *= t.bite;
     }
@@ -628,10 +641,15 @@ export class PhysicsWorld {
       // closing speed (m/s, + = approaching) before this step's solve: impact-damage input
       const vT = ob.getLinearVelocityFromWorldPoint(cp), vO = (sA ? fA : fB).getBody().getLinearVelocityFromWorldPoint(cp);
       const vn = -((vT.x - vO.x) * nx + (vT.y - vO.y) * ny);
-      const rec = { x: px, y: py, nx, ny, surface: name, mu, impulse: 0, vn, terrain: !!s.terrain };
-      ud.contacts.push(rec);
+      // one record per contact per BASE step: the 2nd sub-step updates it (impulse summed over the sub-steps, vn = max)
+      let rec = contact._recStep === this._stepId && contact._rec && contact._rec.body === ob ? contact._rec : null;
+      if (rec) { rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; if (vn > rec.vn) rec.vn = vn; rec.base = rec.impulse; rec.cur = 0; }
+      else {
+        rec = { x: px, y: py, nx, ny, surface: name, mu, impulse: 0, vn, terrain: !!s.terrain, base: 0, cur: 0, body: ob };
+        ud.contacts.push(rec); contact._rec = rec; contact._recStep = this._stepId;
+      }
       contact._o2d = rec;
-      if (s.patch && o.tire && contact._digStep !== this.stepCount) { contact._digStep = this.stepCount; this._dig.push(s.patch, ob, rec, o.tire); }
+      if (s.patch && o.tire && contact._digStep !== this._stepId) { contact._digStep = this._stepId; this._dig.push(s.patch, ob, rec, o.tire); }
     }
   }
 
@@ -641,11 +659,11 @@ export class PhysicsWorld {
     const ni = impulse.normalImpulses, n = contact.getManifold().pointCount;
     let sum = 0;
     for (let i = 0; i < n; i++) sum += ni[i];
-    if (sum > rec.impulse) rec.impulse = sum;
+    if (sum > rec.cur) { rec.cur = sum; rec.impulse = rec.base + sum; }   // max within a sub-step, summed across sub-steps
   }
 
   // -- stepping --------------------------------------------------------------------------------
-  /** Advance by a real frame time (clamped); runs 0..n fixed 1/60 s steps. Returns steps taken. */
+  /** Advance by a real frame time (clamped to MAX_FRAME_DT); runs 0..n fixed FIXED_DT (1/120 s) steps. Returns steps taken. */
   step(frameDt) {
     if (!(frameDt > 0)) return 0;
     this.accumulator += Math.min(frameDt, MAX_FRAME_DT);
@@ -659,15 +677,23 @@ export class PhysicsWorld {
     return n;
   }
 
-  /** Exactly one deterministic 1/60 s step. */
+  /** Exactly one deterministic FIXED_DT (1/120 s) base step = SUBSTEPS (2) world solves of SUB_DT (1/240 s). */
   stepFixed() {
     const dt = FIXED_DT;
+    this._stepId = ++STEP_SEQ;
     for (let i = 0; i < this.preStep.length; i++) this.preStep[i](dt);
     for (let i = 0; i < this.lanes.length; i++) { const l = this.lanes[i]; if (!l.free) this._laneFill(l, l.x - (l.win || TRAIL.win), l.x + (l.win || TRAIL.win)); }
     for (let i = 0; i < this.winches.length; i++) this.winches[i].step(dt);
     for (let i = 0; i < this.tracked.length; i++) this.tracked[i].getUserData().contacts.length = 0;
     if (this.logs.length) this._tetherLogs();
-    this.world.step(dt, VEL_ITERS, POS_ITERS);
+    // tyre / suspension solve: sub-steps (subStep hooks re-evaluate springs, dampers, driveline impulses every sub-step);
+    // base-step forces (winch, log beds, brake dive) stay applied across both, then are cleared
+    for (let k = 0; k < SUBSTEPS; k++) {
+      this._subN++;
+      for (let i = 0; i < this.subStep.length; i++) this.subStep[i](SUB_DT, k);
+      this.world.step(SUB_DT, VEL_ITERS, POS_ITERS);
+    }
+    this.world.clearForces();
     if (this._dig.length) this._rut(dt);
     if (this.bridges.length) this._bridgeCheck(dt);
     this.stepCount++;
@@ -723,7 +749,7 @@ export class PhysicsWorld {
       let dx = p.x - t.x, dy = 0, gx = 0, gy = 0;
       if (!t.bedded) {
         // settling: falls onto its bed under gravity (x held); capture pose once at rest or after `settle` steps
-        t.age++;
+        t.age += FIXED_DT * 60;                                          // age in 1/60 s frames (settle was tuned at 60 Hz)
         if (t.age >= L.settle || (t.age > 8 && Math.hypot(v.x, v.y) < 0.02 && Math.abs(b.getAngularVelocity()) < 0.05)) {
           t.bedded = true; t.y = p.y + L.hover; t.a = b.getAngle(); this._logSink = true;
           t.terr = false; t.under = [];                                  // what it rests on (for _sinkLogs)
@@ -779,7 +805,7 @@ export class PhysicsWorld {
         if (!(kx > 0)) continue;
         for (let l = l0; l <= l1; l++) {
           const lo = (l - nz / 2) * LW, cov = (Math.min(zb, lo + LW) - Math.max(za, lo)) / LW, q = i * nz + l;
-          const dd = Math.min(R.maxStep, kx * cov * (1 - d[q] / cap[i]));
+          const dd = Math.min(R.maxRate * dt, kx * cov * (1 - d[q] / cap[i]));
           if (!(dd > 0)) continue;
           d[q] = Math.min(cap[i], d[q] + dd);
           if (i < P.lo) P.lo = i;

@@ -5,6 +5,7 @@ import { paintIcon } from './icons.js';
 import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ } from './trail.js';
 import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
+import { TUNING } from './tuning.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -184,7 +185,9 @@ export class Renderer {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
-    this.viewHeight = opts.viewHeight || 8.3;   // metres visible vertically (landscape; was 9.5: ~14 % closer, less sky)
+    // metres visible vertically at zoom 1 (landscape): TUNING.render refViewPx / PX_PER_M = 332 / 40 = 8.3 m (was 9.5: ~14 % closer)
+    this.viewHeight = opts.viewHeight || TUNING.render.refViewPx / TUNING.render.PX_PER_M;
+    this.zoom = 1;                              // speed zoom-out (TUNING.render zoomMin at zoomAtKmh), eased
     this.minViewWidth = opts.minViewWidth || 15;
     this.cam = { x: 0, y: 0, ready: false };
     this.level = null;
@@ -401,7 +404,7 @@ export class Renderer {
 
   /** Drop all particles and tyre tracks (new level / restart). */
   clearFx() {
-    this.fx.n = 0; this.fx.acc.fill(0);
+    this.fx.n = 0; this.fx.mud = 0; this.fx.acc.fill(0);
     this.tracks.born.fill(-1e9); this.tracks.last.length = 0;
     const F = this.feel; F.trauma = F.flash = 0; F.whip = F.wPrev = null; F.dmg = -1; F.wBroken = F.upside = false; F.axle = [false, false]; F.cool.fill(0); F.comp.fill(0);
   }
@@ -567,7 +570,11 @@ export class Renderer {
     }
     this._planks = frame.dyn && frame.dyn.planks;                    // bridge decks this frame (_deckY)
     const SR = this.showroom && frame.showroom;
-    this.ppm = SR && SR.ppm > 0 ? SR.ppm : this.ppmBase;
+    if (!SR && frame.vehicle) {                                       // zoom out smoothly with speed so the player sees ahead
+      const Z = TUNING.render, u = clamp(Math.abs(frame.vehicle.speed || 0) * 3.6 / Z.zoomAtKmh, 0, 1), zt = 1 - (1 - Z.zoomMin) * u * u * (3 - 2 * u);
+      this.zoom += (zt - this.zoom) * (1 - Math.exp(-clamp(frame.dt || 0, 0, 0.05) / Z.zoomTau));
+    }
+    this.ppm = SR && SR.ppm > 0 ? SR.ppm : this.ppmBase * this.zoom;
     const { ctx, w, h, ppm } = this, v = frame.vehicle, cam = this.cam;
     if (SR) return this._showroomDraw(frame, SR);
     const z3 = frame.cam === '2.5D' ? v.z || 0 : 0;                 // 2.5D: follow the truck across the trail too
@@ -2731,20 +2738,28 @@ export class Renderer {
       }
       ctx.fillStyle = far ? '#1d1e21' : '#33353a'; ctx.fill();
     };
-    lugs(0);
-    ctx.fillStyle = far ? '#121315' : '#1b1c1f';
-    {                                                                // tread: the sidewall disc swept along the axle = convex hull of
+    // tread blur (TUNING.render treadBlurW rad/s): a spinning tyre's lugs fade into a smeared band (drawn from ω, not ground speed)
+    const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1);
+    const hull = rr => {                                             // tread: the sidewall disc swept along the axle = convex hull of
       const F = TREAD_F;                                             // both sidewall ellipses (discs stepped along it left see-through
       let fi = 0;                                                    // gaps when a steered tyre turns edge-on)
       for (let wi = 0; wi < 2; wi++) for (let k = 0; k < 24; k++) {
-        const w = wi ? tw / 2 : -tw / 2, t = k * TAU / 24, u = Math.cos(t) * r, q = Math.sin(t) * r;
+        const w = wi ? tw / 2 : -tw / 2, t = k * TAU / 24, u = Math.cos(t) * rr, q = Math.sin(t) * rr;
         F[fi++] = hx + w * Ax + fa * u; F[fi++] = hy + w * Ay + q + fb * u;
       }
       ctx.beginPath(); hullPath(ctx, F, fi); ctx.fill();
-    }
+    };
+    if (bl > 0) ctx.globalAlpha = 1 - 0.85 * bl;
+    lugs(0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = far ? '#121315' : '#1b1c1f';
+    hull(r);
+    if (bl > 0) ctx.globalAlpha = 1 - 0.85 * bl;
     lugs(1);
+    if (bl > 0) { ctx.globalAlpha = 0.9 * bl; ctx.fillStyle = far ? '#1a1b1e' : '#2a2b2f'; hull(r + dT * 0.55); }   // blur band = the lugs smeared round
+    ctx.globalAlpha = 1;
     ctx.save(); ctx.translate(hx + out * tw / 2 * Ax, hy + out * tw / 2 * Ay); ctx.transform(fa, fb, 0, 1, 0, 0);
-    this._wheelFace(0, 0, o.angle, r, far);
+    this._wheelFace(0, 0, o.angle, r, far, bl);
     ctx.restore();
   }
 
@@ -3065,9 +3080,13 @@ export class Renderer {
   }
 
   // -- vehicle -----------------------------------------------------------------------------------
-  _wheel(o, far) { this._wheelFace(o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0), o.angle, o.radius, far); }
+  _wheel(o, far) {
+    const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1);
+    this._wheelFace(o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0), o.angle, o.radius, far, bl);
+  }
 
-  _wheelFace(x, y, angle, r, far) {
+  /** Tyre side face; blur 0..1 = tread blur (lug ring fades into a smeared band above TUNING.render treadBlurW rad/s). */
+  _wheelFace(x, y, angle, r, far, blur = 0) {
     const ctx = this.ctx;
     ctx.save();
     ctx.translate(x, y);
@@ -3094,8 +3113,14 @@ export class Renderer {
           ctx.moveTo(c * rr + sn * w, sn * rr - c * w); ctx.lineTo(c * rr - sn * w, sn * rr + c * w);
         }
       }
+      if (blur > 0) ctx.globalAlpha = 1 - 0.85 * blur;
       if (pass === 0) { ctx.fillStyle = lug; ctx.fill(); }
       else { ctx.lineWidth = pass === 1 ? 0.014 : 0.012; ctx.strokeStyle = pass === 1 ? top : sipe; ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
+    if (blur > 0) {                                                  // smeared tread band (one stroke)
+      ctx.globalAlpha = 0.9 * blur; ctx.lineWidth = d * 0.9; ctx.strokeStyle = lug;
+      ctx.beginPath(); ctx.arc(0, 0, r + d * 0.4, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
     }
     ctx.beginPath(); ctx.arc(0, 0, r - 0.015, 0, TAU); ctx.fillStyle = far ? '#101113' : '#1a1b1e'; ctx.fill();
     ctx.fillStyle = far ? '#151618' : '#222327';                    // sidewall shoulder lugs
@@ -3283,6 +3308,7 @@ export class Renderer {
     const f = this.fx, i = f.n;
     if (i >= this.q.fx) return;
     f.n++;
+    if (kind === K.BLOB) f.mud = (f.mud || 0) + 1;
     f.kind[i] = kind; f.layer[i] = layer; f.col[i] = col; f.stuck[i] = 0;
     f.x[i] = x; f.y[i] = y; f.vx[i] = vx; f.vy[i] = vy; f.z[i] = z; f.vz[i] = vz;
     f.life[i] = f.max[i] = life; f.size[i] = size; f.grow[i] = grow; f.alpha[i] = alpha;
@@ -3296,15 +3322,25 @@ export class Renderer {
       if (!o.grounded || !o.contacts.length) { f.acc[i] = 0; return; }
       const slip = Math.abs(o.slip), spin = Math.abs(o.omega) * o.radius, ex = slip - 0.45;
       if (ex <= 0) { f.acc[i] = 0; return; }
-      const sf = this.surfFx[o.surface] || this.surfFx.dirt || { kind: K.DUST, col: 0 };
-      f.acc[i] += dt * Math.min(42, ex * 9 + spin * 1.6);
+      const sf = this.surfFx[o.surface] || this.surfFx.dirt || { kind: K.DUST, col: 0 }, mud = sf.kind === K.BLOB;
+      // mud spray (Part 1): spawn rate = mudPerSlip x slip speed x mudDepth (surface dig); dust / chips / drops as before
+      f.acc[i] += dt * Math.min(42, mud ? TUNING.render.mudPerSlip * slip * (sf.dig || 0.6) : ex * 9 + spin * 1.6);
       const c = o.contacts[0], dir = o.slip > 0 ? -1 : 1;              // spinning forward throws material back
       let nx = c.nx, ny = c.ny; if (ny < 0) { nx = -nx; ny = -ny; }
       const layer = o.side === 'L' ? 1 : 0, sp = Math.min(slip, 10), D = this.dims;
       const zl = o.z ?? (D ? (o.side === 'R' ? D.h : -D.h) : 0), zw = D ? D.tw : 0, zo = o.side === 'R' ? 1 : -1;   // 2.5D lane
       while (f.acc[i] >= 1) {
         f.acc[i] -= 1;
-        if (f.n >= this.q.fx * 0.83) continue;
+        if (f.n >= this.q.fx * 0.83 || (mud && f.mud >= TUNING.render.mudMax)) continue;
+        if (mud) {                                                   // gear shapes it: L- heavy clumps thrown short, H a long rooster tail
+          const tl = clamp(((v.vCap || 15) * 3.6 - 7) / 48, 0, 1), cl = 1 - tl;
+          const back = (0.8 + sp * (0.25 + 0.6 * tl)) * (0.6 + R() * 0.7), up = (0.6 + R() * (1.2 + 2.2 * tl) + spin * 0.12 * tl);
+          const vx = dir * ca * back + nx * up, vy = dir * sa * back + ny * up;
+          const px = c.x + dir * ca * 0.12 + (R() - 0.5) * 0.15, py = c.y + 0.04 + R() * 0.06;
+          this._spawn(K.BLOB, layer, sf.col + (R() < 0.35 ? 1 : 0), px, py, vx, vy, 0.7 + R() * (0.5 + 0.5 * tl), (0.04 + R() * 0.05) * (1 + 0.9 * cl), 0, 0.95,
+            zl + (R() - 0.5) * zw, zo * R() * 0.9 + (R() - 0.5) * 0.6);
+          continue;
+        }
         const back = (1.2 + sp * 0.55) * (0.6 + R() * 0.7), up = (0.8 + R() * 2.2 + spin * 0.12);
         let vx = dir * ca * back + nx * up, vy = dir * sa * back + ny * up;
         const px = c.x + dir * ca * 0.12 + (R() - 0.5) * 0.15, py = c.y + 0.04 + R() * 0.06;
@@ -3383,6 +3419,7 @@ export class Renderer {
 
   _kill(i) {
     const f = this.fx, j = --f.n;
+    if (f.kind[i] === K.BLOB) f.mud--;
     if (i === j) return;
     f.x[i] = f.x[j]; f.y[i] = f.y[j]; f.vx[i] = f.vx[j]; f.vy[i] = f.vy[j]; f.life[i] = f.life[j]; f.max[i] = f.max[j];
     f.size[i] = f.size[j]; f.grow[i] = f.grow[j]; f.alpha[i] = f.alpha[j]; f.kind[i] = f.kind[j]; f.layer[i] = f.layer[j];
@@ -3418,6 +3455,8 @@ export class Renderer {
   }
 
   // -- game feel: camera trauma, impact bursts, slip / stress / rope-snap cues (pure visuals from getState()) -------
+  /** Locker engaged: a short 2 CSS-px downward camera kick over 80 ms (TUNING.render lockKickPx / lockKickS), no trauma noise. */
+  lockKick() { this._lk = 0; }
   _kick(k) { const F = this.feel; if (k > 0) { F.trauma = Math.min(1, Math.max(F.trauma, k) + k * 0.25); try { this.onKick?.(k); } catch (_) { /* haptics optional */ } } }
   _flash(a, col) { const F = this.feel; if (a > F.flash) { F.flash = Math.min(0.6, a); F.flashCol = col; } }
 
@@ -3429,6 +3468,10 @@ export class Renderer {
     const a = F.trauma * F.trauma * Math.min(this.w, this.h) * 0.013 * this.shakeScale, t = F.t;
     o[0] = a * (0.7 * Math.sin(t * 29.3 + F.ph[0]) + 0.3 * Math.sin(t * 47.9 + F.ph[1]));
     o[1] = a * (0.7 * Math.sin(t * 33.1 + F.ph[1]) + 0.3 * Math.sin(t * 51.7 + F.ph[0]));
+    if (this._lk != null) {                                         // locker clunk: one half-sine dip
+      const Z = TUNING.render, u = this._lk / Z.lockKickS;
+      if (u >= 1) this._lk = null; else { o[1] += Math.sin(Math.PI * u) * Z.lockKickPx * (this.dpr || 1) * (this.shakeScale ?? 1); this._lk += dt; }
+    }
     return o;
   }
 

@@ -7,6 +7,7 @@ import { svg, paintIcon } from './icons.js';
 import { createHaptics, hapticsSupported, HAPTIC_LEVELS } from './haptics.js';
 import { wheelSvg } from './wheels.js';
 import { TILT, TiltFilter, upFromEuler, tiltSteer } from './tilt.js';
+import { TUNING } from './tuning.js';
 export { tiltRoll, screenRoll, tiltSteer } from './tilt.js';
 
 const MOMENTARY = [
@@ -230,7 +231,7 @@ export function createHud(root, handlers = {}) {
     if (!SLOTS.includes(g)) return;
     state.gate = g; state.reverse = g === 'R';
     if (g !== 'N') lastDrive = g; if (RANGES.includes(g)) lastFwd = g;
-    if (g !== 'N') state.range = g === 'R' ? 'L+' : g;
+    if (g !== 'N') state.range = g === 'R' ? TUNING.gears.R.ratioOf : g;   // R runs on L's ratio
     state.low = state.range !== 'H';
     if (!drag) knobTo(g);
     shifter.setAttribute('aria-valuetext', g);
@@ -1004,6 +1005,17 @@ export function createHud(root, handlers = {}) {
   return {
     state,
     resetControls,
+    /** Vehicle 'shift-blocked' {gate (engaged slot), want, kmh}: the knob springs back to the engaged slot + a short red flash. */
+    shiftBlocked(e = {}) {
+      if (e.gate) setGate(e.gate, true);
+      shifter.classList.remove('blocked'); void shifter.offsetWidth; shifter.classList.add('blocked');
+      clearTimeout(shifter._bt); shifter._bt = setTimeout(() => shifter.classList.remove('blocked'), 650);
+    },
+    /** Vehicle 'lock-engage': the axle-lock icon pulses once (the clunk + camera kick come from audio / renderer). */
+    lockEngaged() {
+      locks.classList.remove('engage'); void locks.offsetWidth; locks.classList.add('engage');
+      clearTimeout(locks._et); locks._et = setTimeout(() => locks.classList.remove('engage'), 450);
+    },
     /** Open / close the pause panel (no arg = toggle). */
     pause(open = !paused) { setPause(open); },
     get paused() { return paused; },
@@ -1015,7 +1027,13 @@ export function createHud(root, handlers = {}) {
     /** Refresh gauges from Vehicle.getState(). */
     update(v, redline = 5000) {
       // steering load 0..1 for the haptic feel: stopped / dry-steer (|v| < 0.3 m/s) = 1 → rolling ≥ 2 m/s = 0; F-LOCK ≥ 0.7
-      steerLoad = Math.max(state.lockF ? 0.7 : 0, Math.max(0, Math.min(1, 1 - (Math.abs(v.speed || 0) - 0.3) / 1.7)));
+      steerLoad = Math.min(1, Math.max(state.lockF ? 0.7 : 0, Math.max(0, Math.min(1, 1 - (Math.abs(v.speed || 0) - 0.3) / 1.7)))
+        + (v.fourWDOn ? TUNING.fourWD.steerLoad : 0));                // 4WD steers heavier, 2WD lighter
+      // drivetrain state on the buttons: 4WD waiting (too fast / a wheel spinning in the air) pulses; the front locker greys out
+      // without 4WD (undriven axle); requested lockers that auto-disengaged at speed flash until they re-engage below ~18 km/h
+      const p4 = !!v.fourWDPending; if (els.fourWD._p !== p4) { els.fourWD._p = p4; els.fourWD.classList.toggle('pend', p4); }
+      const nf = !v.fourWDOn; if (locks._nf !== nf) { locks._nf = nf; locks.classList.toggle('no4', nf); }
+      const la = !!v.lockAuto; if (locks._la !== la) { locks._la = la; locks.classList.toggle('auto', la); }
       if (wheelBack && ui.steer !== 'tilt') {             // released virtual wheel: drawn at the front tyres' real angle (they ease back
         const tk = Math.max(-1, Math.min(1, (v.steer || 0) / (v.steerMax || 0.56)));   // while rolling, stay put when parked)
         const nw = tk - state.steer;
@@ -1023,7 +1041,7 @@ export function createHud(root, handlers = {}) {
       }
       // pedal fill = level actually applied (index.html ramps throttle), falls back to the HUD target
       drawPedal('gas', v.throttle ?? state.gas); drawPedal('brake', v.brake ?? state.brake);
-      const gt = v.gear + (v.fourWD ? '4' : '2'); if (gear.textContent !== gt) gear.textContent = gt;   // unchanged text: no per-frame layout
+      const gt = v.gear + ((v.fourWDOn ?? v.fourWD) ? '4' : '2'); if (gear.textContent !== gt) gear.textContent = gt;   // unchanged text: no per-frame layout
       // a slot with another range / direction waits for a stop (v.pendingRange): the gate pulses slightly red until it commits;
       // the engaged slot's letter turns green, + a firm haptic when it engages (the clunk itself = audio state edges)
       const pend = !!v.pendingRange; if (shifter._p !== pend) { shifter._p = pend; shifter.classList.toggle('sync', pend); }

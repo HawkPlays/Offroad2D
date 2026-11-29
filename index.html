@@ -38,6 +38,7 @@
     // Glue only: menu -> content JSON -> input -> vehicle.controls -> physics.step -> renderer.draw. Logic lives in ./engine/.
     window.o2dBooted = true;   // imports below resolved (they are hoisted)
     import { PhysicsWorld } from './engine/physics.js';
+    import { TUNING } from './engine/tuning.js';
     import { Vehicle } from './engine/vehicle.js';
     import { Renderer } from './engine/renderer.js';
     import { createHud, createMenu } from './engine/hud.js';
@@ -208,6 +209,13 @@
       'damage': e => e.stalled ? ['crashStall'] : e.body + e.shock > 0.08 ? ['crash', Math.min(1, (e.body + e.shock) * 4)] : null,
       'axle-snap': () => ['snap'], 'winch-break': () => ['rope'], 'bridge-break': () => ['bridge'],
       'stall': () => ['stall'], 'crank-cough': () => ['cough'], 'start': () => ['catch'], 'restart': () => ['catch'],
+      'lock-engage': () => ['commit'], 'shift-blocked': () => ['toggle'],
+    };
+    // drivetrain cues (Part 1): a locker engaging = 2 px / 80 ms camera kick + clunk + HUD icon pulse; a shift refused at speed
+    // = the H-gate knob springs back to the engaged slot with a red flash + grind
+    const CUE = {
+      'lock-engage': e => { renderer.lockKick?.(); hud.lockEngaged?.(e); },   // clunk: audio shifts() on the engaged-state edge
+      'shift-blocked': e => { hud.shiftBlocked?.(e); audio.shift?.('blocked', e); },
     };
     renderer.onKick = k => { if (running && !paused && k >= 0.12) hud.haptic('thump', Math.min(1, k / 0.6)); };   // hard landings / strikes
 
@@ -259,9 +267,9 @@
       // screens only alternated 0 / 1 steps = judder); AUTO last resort caps 30 (skip callbacks; dt spans the skipped ones)
       const cap = renderer.frameCap || 60;
       if (now - last < 1000 / cap - 6) return;                      // -6 ms: 120 Hz -> every 2nd vsync, 90 Hz still draws each one
-      let dt = Math.min(0.25, (now - last) / 1000); last = now;
-      // vsync snap: rAF timestamps wobble around 16.7 ms; unsnapped the step accumulator sometimes ran 0 then 2 steps =
-      // a visible hitch at speed. Within ±2.5 ms per frame of a whole number of 1/60 s frames -> exactly that many steps
+      let dt = Math.min(TUNING.sim.maxFrameDt, (now - last) / 1000); last = now;   // frame dt clamp (0.05 s): a hitch slows the sim, never explodes it
+      // vsync snap: rAF timestamps wobble around 16.7 ms; unsnapped the step accumulator sometimes ran 1 then 3 steps =
+      // a visible hitch at speed. Within ±2.5 ms per frame of a whole number of 1/60 s frames -> exactly 2 base steps (120 Hz) each
       const nf = Math.round(dt * 60);
       if (nf >= 1 && nf <= 4 && Math.abs(dt - nf / 60) < 0.0025 * nf) { dt = nf / 60; phys && (phys.accumulator = Math.min(phys.accumulator, 0.004)); }
       if (!car) return;
@@ -306,17 +314,18 @@
     }
     function tick(dt) {
       const s = hud.state, c = car.controls;
-      throttle = s.gas > throttle ? Math.min(s.gas, throttle + dt * 3.5) : s.gas;   // ramp up to the analog pedal (~0.3 s to full), drop instantly
+      throttle = s.gas;                                            // raw pedal: the vehicle ramps it per gear (TUNING.gears ramp)
       c.throttle = throttle; c.brake = s.brake; c.winch = s.winch; c.steer = s.steer;
       c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.gate = s.gate;   // H-gate slot (H L+ L L- N R): the vehicle commits it at a stop
       c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
 
-      const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/60 s steps, frame dt clamped (frozen behind LEVEL FAILED)
+      const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/120 s steps (2 world sub-steps each), frame dt clamped (frozen behind LEVEL FAILED)
       for (const e of phys.events.splice(0)) {
         if (e.type === 'fell-off' && !failed && !finished) failed = { at: phys.time, x: e.x, side: e.side, shown: false };
         if (e.type === 'bridge-break') broke = { y: e.y, x: e.x };
         const t = TOAST[e.type] && TOAST[e.type](e); if (t) hud.toast(t);
         const hp = HAPTIC[e.type] && HAPTIC[e.type](e); if (hp) hud.haptic(...hp);
+        if (CUE[e.type]) CUE[e.type](e);
       }
 
       const v = car.getState();
@@ -385,6 +394,8 @@
       audio.update(v, dt, cfg.engine);
     }
     requestAnimationFrame(frame);
+    // hidden tab: rAF stops; on return restart the frame clock (no catch-up burst) and drop any partial step
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); if (phys) phys.accumulator = 0; } });
 
     for (const type of ['pointerup', 'keydown']) addEventListener(type, () => { if (running) audio.unlock(); });   // re-resume after interruptions
     window.offroad = { get phys() { return phys; }, get car() { return car; }, renderer, hud, audio, menu, manifest };   // console debugging

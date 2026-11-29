@@ -3,6 +3,7 @@
   "gravity": [0,-9.81],
   "bottom": -10.063,
   "spawn": {"x":2,"y":0,"angle":0},
+  "winchOk": true,
   "finish": {"x":259.527},
   "surfaces": {
     "slickclay": {"mu":0.2,"rr":0.09,"color":"#5e4130"},
@@ -93,7 +94,11 @@
   ],
   "anchors": [
     {"x":78.5,"y":-0.354,"name":"silt-bank pine"},
+    {"x":92.6,"y":0.019,"name":"ledge pine"},
     {"x":247.027,"y":10.998,"name":"ridge bolt"}
+  ],
+  "obstacles": [
+    {"x":87.5,"kind":"ledge","tag":"truck-gated","anchor":92.6}
   ],
   "par": 224,
   "scenery": {"pal":"dry","pine":0.1,"bush":0.3,"fern":0.0,"gap0":1.8,"gapR":4.2,"bright":0.25}

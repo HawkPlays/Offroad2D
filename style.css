@@ -807,3 +807,20 @@ body.menu-open #hud.paused { z-index: 11; }
 .btn.locks.on { border-color: rgba(214, 172, 96, 0.85); }
 .btn.small.reset.charging { border-color: rgba(255, 190, 80, 0.75); }
 .btn.steer { background: var(--metal); }
+
+/* ---- Part 1 drivetrain cues (compositor-only: opacity / transform animations, no per-frame repaints) ---- */
+/* front locker unavailable without 4WD (undriven axle): front axle + wheels greyed */
+.btn.locks.no4 .lk-ax.f, .btn.locks.no4 .lk-w.wf { opacity: 0.32; }
+/* requested lockers auto-disengaged above ~20 km/h: the locked parts + padlock flash until they re-engage */
+.btn.locks.auto .lk-pad, .btn.locks.auto .lk-w, .btn.locks.auto .lk-ax { animation: o2d-lkauto 0.5s steps(2, jump-none) infinite; }
+@keyframes o2d-lkauto { from { opacity: 1; } to { opacity: 0.25; } }
+/* a locker engaging: one padlock pulse */
+.btn.locks.engage .lk-pad { animation: o2d-lkeng 0.4s ease-out 1; }
+@keyframes o2d-lkeng { 0% { transform: translate(-50%, -50%) scale(1.35); } 100% { transform: translate(-50%, -50%) scale(1); } }
+/* 4WD requested but waiting (too fast / a wheel spinning in the air): LED blinks */
+.btn.tog.pend::after { animation: o2d-pend4 0.6s steps(2, jump-none) infinite; }
+@keyframes o2d-pend4 { from { opacity: 1; } to { opacity: 0.2; } }
+/* shift refused at speed: short red flash of the gate (the knob springs back) */
+.shifter.blocked .sh-pulse { animation: o2d-shblock 0.6s ease-out 1; }
+@keyframes o2d-shblock { 0% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .btn.locks.auto .lk-pad, .btn.locks.auto .lk-w, .btn.locks.auto .lk-ax, .btn.tog.pend::after { animation: none; opacity: 0.55; } }

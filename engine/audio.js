@@ -1,6 +1,6 @@
 // engine/audio.js — Web Audio sound: recorded .mp3 samples from ./sfx/ (fetched + decoded on unlock()) layered over a
 // procedural synth that is ALSO the fallback for any sample that is missing / fails to decode. Standalone: imports
-// nothing and consumes ONLY the plain data returned by Vehicle.getState(). No physics / canvas / HUD code.
+// only tuning.js (pure data) and consumes ONLY the plain data returned by Vehicle.getState(). No physics / canvas / HUD code.
 //
 //   engine : per-truck recordings (ENGINE_PROFILES: clean idle + rev takes, split files, looped in place with loopStart /
 //            loopEnd, zero-crossing snapped + baked pre-roll crossfade) on an engine sub-bus: idle <-> rev equal-power blend by
@@ -24,6 +24,7 @@
 //   chassis: susp_squeak on high compression / articulation while the suspension works (sooner + more with worn shocks),
 //            metallic_groan on heavy bottom-outs / chassis slams, metal_spring on fast worn-shock rebound. All cooled down.
 // Water = any surface named /water|river|ford|stream|wade|puddle/ (deep: /deep/ in the name, or the chassis touching it).
+import { TUNING } from './tuning.js';
 
 const ENGINE_ORDER = 3;       // engine note = crank Hz * order  (800 rpm -> 40 Hz, 5000 rpm -> 250 Hz)
 const LP_MIN = 110, LP_MAX = 360;
@@ -514,9 +515,14 @@ export function createAudio(opts = {}) {
     const crankAM = gain(0.5, filter('lowpass', 900, 0.9, crankGain));
     const crankOsc = osc('sawtooth', 95, 0, crankAM);
     const crankLfo = osc('square', 11, 0, gain(0.5, crankAM.gain));
+    // gear whine (TUNING.whine): straight-cut transfer-case gears, one triangle through a bandpass, pitch ∝ shaft speed,
+    // louder the lower the gear (L- most, H / N silent); per-gear level + engine pitch = each gear sounds distinct
+    const whineGain = gain(0, busEng);
+    const whineBP = filter('bandpass', 700, 6, whineGain);
+    const whineOsc = osc('triangle', 700, 0, whineBP);
 
     g = { master, limiter, stage, mix: bus, bus: busWorld, busEng, busWorld, busUi, pink, brown, engDuck, engDie, engGain, engSmp, engLP, oscA, oscB, sub, subGain, slipGain, slipBP, pinkMix, brownMix, creakGain, creakBP, creakOsc,
-          crankGain, crankOsc, sources: [oscA, oscB, sub, creakOsc, crankOsc, crankLfo, ...noiseSrc] };
+          crankGain, crankOsc, whineGain, whineBP, whineOsc, sources: [oscA, oscB, sub, creakOsc, crankOsc, crankLfo, whineOsc, ...noiseSrc] };
   }
 
   // ---- samples --------------------------------------------------------------------------------
@@ -848,7 +854,8 @@ export function createAudio(opts = {}) {
   function shifts(v, dt, play) {
     cool.notch -= dt; cool.grind -= dt; cool.tick2 -= dt;
     const gate = v.gate || (v.gear === 'R' ? 'R' : v.range || 'H');
-    const now = { fourWD: !!v.fourWD, lockF: !!v.lockF, lockR: !!v.lockR, gate, rev: gate === 'R',
+    // ENGAGED drivetrain state (4WD gate, F needs 4WD, locker auto-out / re-engage at speed): the clunk = the actual engagement
+    const now = { fourWD: !!(v.fourWDOn ?? v.fourWD), lockF: !!(v.lockFOn ?? v.lockF), lockR: !!(v.lockROn ?? v.lockR), gate, rev: gate === 'R',
                   range: v.range || 'H', pend: v.pendingRange || null };
     const was = gear; gear = now;
     if (!was || !play) return;
@@ -957,7 +964,7 @@ export function createAudio(opts = {}) {
     const hot = !!h.engineHot;
     if (hot && !sx.hot) {                                          // overheat: the full coughing misfire take (a stall = dieView run-down)
       if (shot('misfire', 0.9 * voice.gain, { rate: engRate('misfire', 'misfire') })) cool.misfire = 2.5; else cough();
-    } else if (h.misfire && !st.misfire) {                         // misfire slot: a short faded slice, synth pop between
+    } else if ((h.misfire || v.sputter) && !st.misfire) {          // misfire slot (or H lugging up a climb: sputter): a short faded slice
       if (cool.misfire <= 0 && shot('misfire', 0.75 * voice.gain, { offset: Math.random() * 1.5, dur: 0.9, rate: jitter(0.05) * engRate('misfire', 'misfire') })) cool.misfire = 1.4;
       else pop();
     }
@@ -968,7 +975,7 @@ export function createAudio(opts = {}) {
       if (!buf.metal2) crunch(k);
       else if (cool.metal <= 0) { shot('metal2', 0.6 + 0.4 * k, { rate: jitter() }); cool.metal = 0.25; }
     }
-    st.stalled = h.stalled; st.misfire = h.misfire; st.body = h.body;
+    st.stalled = h.stalled; st.misfire = h.misfire || !!v.sputter; st.body = h.body;
   }
   function stopShot(src, t) {
     try { src._gain.gain.setTargetAtTime(0, t, 0.04); src.stop(t + 0.25); } catch (_) {}
@@ -1008,6 +1015,13 @@ export function createAudio(opts = {}) {
     const rpm = d.rpm0 + (DIE_RPM * idle - d.rpm0) * Math.sqrt(k);
     sx.rpmS = sx.rpmPk = rpm;                            // no smoothing lag: the note drops with the engine
     return { ...v, engineOn: true, rpm, throttle: 0, hardcore: { ...h, misfire: d.stall && k > 0.3 } };
+  }
+  function whine(v, eng, t) {
+    const W = TUNING.whine, lvl = W[v.gearKey || v.gear] || 0, red = eng.redlineRpm || 5000;
+    const on = lvl > 0 && v.engineOn && !muted, rn = clamp01((v.rpm || 0) / red);
+    const f = Math.min(W.maxHz, 60 + (v.rpm || 0) / 60 * W.order / 4);
+    g.whineOsc.frequency.setTargetAtTime(f, t, 0.05); g.whineBP.frequency.setTargetAtTime(f, t, 0.05);
+    g.whineGain.gain.setTargetAtTime(on ? lvl * rn * (0.35 + 0.65 * clamp01(v.throttle || 0)) : 0, t, 0.08);
   }
   function engine(v, eng, t) {
     const idle = eng.idleRpm ?? 800, red = eng.redlineRpm ?? 5000;
@@ -1057,7 +1071,7 @@ export function createAudio(opts = {}) {
     // sub-bus gate: equal-power CATCH_XF fade in on every engine-on edge (crank catch / startEngine), out on stall / key off
     if (running !== !!sx.engOn) { epRamp(g.engSmp.gain, t, running); sx.engOn = running; if (running) sx.rpmS = sx.rpmPk = Math.min(sx.rpmS, 0.6 * idle + 0.4 * rpmRaw); }
     if (idleV) {                                          // recorded idle: pitch with rpm, opens up + louder with throttle
-      const c = LOOP.idle, misfire = v.hardcore && v.hardcore.misfire ? 0.55 : 1;
+      const c = LOOP.idle, misfire = v.hardcore && (v.hardcore.misfire || v.sputter) ? 0.55 : 1;
       const base = pIdle ? P.rate : engRate('idle', 'rate'), lvl = misfire * c.gain * P.gain * (0.55 + 0.3 * thr + 0.25 * rn);
       // idle <-> rev: equal-power crossfade by smoothed load (smoothstep: no lurch at either end)
       const L = sx.load, x = revV ? L * L * (3 - 2 * L) : 0, gr = Math.sin(x * Math.PI / 2);
@@ -1117,7 +1131,7 @@ export function createAudio(opts = {}) {
     const F = bank[0].f * (P.rate || 1) * Math.pow(Math.max(0.5, rpm / idle), prof.pitchExp ?? P.rpmExp ?? 0.8);   // sound.rate: a higher-strung engine
     let i = 0; while (i + 1 < bank.length && bank[i + 1].f <= F) i++;
     const j = Math.min(bank.length - 1, i + 1), x = j === i ? 0 : clamp01(Math.log(F / bank[i].f) / Math.log(bank[j].f / bank[i].f));
-    const misfire = v.hardcore && v.hardcore.misfire ? 0.55 : 1, c = LOOP.bank;
+    const misfire = v.hardcore && (v.hardcore.misfire || v.sputter) ? 0.55 : 1, c = LOOP.bank;
     const f0 = P.floor ?? 0.5, lvl = misfire * c.gain * P.gain * (f0 + (0.85 - f0) * thr + 0.25 * rn);   // floor = idle level (full gas unchanged)
     const l0 = P.lpIdle ?? 0.25, lp = P.lp * expLerp(c.f0, c.f1, l0 + (0.65 - l0) * thr + 0.35 * rn);   // off-gas at high rpm = duller overrun; lpIdle opens the idle
     for (let k = 0; k < bank.length && k < BANK_MAX; k++) {
@@ -1437,6 +1451,7 @@ export function createAudio(opts = {}) {
       if (stale) { api.reset(); stale = false; }
       const t = ctx.currentTime;
       via('busEng', () => engine(v, eng, t));
+      whine(v, eng, t);
       tyres(v, t);
       via('busUi', () => shifts(v, dt, !muted));
       if (muted) { for (const n in vox) if (!ENG_LOOPS.includes(n)) vox[n].g.gain.setTargetAtTime(0, t, 0.05); return; }   // one-shots not worth scheduling
@@ -1464,6 +1479,12 @@ export function createAudio(opts = {}) {
       if (!g || muted || !(injected || ctx.state === 'running')) return false;
       if (kind === 'drive' || kind === 'commit') return true;       // played from the vehicle state edges (shifts()), no double
       if (kind === 'key') { via('busUi', () => notch(0.45)); return true; }   // ignition key: small detent tick (the starter follows)
+      if (kind === 'blocked') {                                     // H-gate slot refused at speed: one grind, the knob springs back
+        if (cool.grind > 0) return true;
+        cool.grind = STRESS_COOL.grind;
+        via('busUi', () => { const k = clamp01(0.6 + (info.kmh || 0) / 60); if (!shot('gearFail', 0.75 * k, { rate: jitter(0.05) })) grind(k); });
+        return true;
+      }
       // 'tick' (and legacy 'notch'): the lever passing a slot on a slow HUD drag: a short quiet synth detent, at most one at a time
       if (cool.tick2 > 0) return true;
       cool.tick2 = 0.06;
