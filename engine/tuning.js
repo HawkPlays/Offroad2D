@@ -19,6 +19,7 @@ export const TUNING = {
     zoomMin: 0.75,      // camera zoom at zoomAtKmh (1.0 at a standstill): zooms out smoothly with speed to see ahead
     zoomAtKmh: 55,
     zoomTau: 0.6,       // s: zoom follows the (low-passed) speed — no pumping on bumps
+    pitchGain: 1.75,    // render only: body pitch relative to the axle line is drawn x this (physics angle unchanged)
     lockKickPx: 2,      // lock engage: camera kick (CSS px) ...
     lockKickS: 0.08,    // ... over this many seconds
     treadBlurW: 15,     // rad/s: tread-blur band drawn over the lugs above this wheel speed (full at treadBlurW + treadBlurSpan)
@@ -109,7 +110,15 @@ export const TUNING = {
   // -- weight transfer (vehicle.js DrivelineJoint): tyre forces act at the contact patches below the COM (planck), plus the
   //   drive-reaction torque on the sprung body tau = driveReaction × total wheel torque (the axle housings / links carry the
   //   rest into the ground): nose lifts under drive (L- most, slowly with its ramp), dips under engine braking
-  weight: { driveReaction: 0.35 },
+  //   gearMul   per-gear multiplier on that reaction (extra torque on top of driveReaction, applied to the chassis only):
+  //             Low gears lift the nose more (L- most), H unchanged; pitchTau = low-pass (s) of the extra torque per gear: L- builds slowly
+  //   engBrake  engine-braking dive (same path as the H brake dive, _brakeDive): nose-down torque = gain[gear] x mass x brakeG*g x COM height,
+  //             faded in with speed (smoothstep v0..v1 m/s, crawl speeds count), eased by `ease` s; gain = per-gear scale (L- strongest)
+  weight: { driveReaction: 0.35,
+    gearMul: { 'L-': 3.8, L: 1.3, 'L+': 1.1, H: 1.0, R: 1.3, N: 1 },
+    pitchFade: [0.07, 0.26],   // extra (gearMul) torque fades out as the nose is already up: 4° -> 15° chassis pitch (rad): steep faces keep the front loaded
+    pitchTau: { 'L-': 0.2, L: 0.12, 'L+': 0.08, H: 0.04, R: 0.12, N: 0.04 },
+    engBrake: { gain: { 'L-': 1.0, L: 0.8, 'L+': 0.6, H: 0.4, R: 0.8, N: 0 }, v0: 0.05, v1: 0.5, ease: 0.15 } },
 
   // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)
   //   noiseAmp / noiseWave / noiseZ / noiseRes  terrain micro-noise on the tyre lanes (physics only): ~1-3 cm, two octaves of

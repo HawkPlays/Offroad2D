@@ -563,7 +563,16 @@ export class Renderer {
 
   // -- frame -------------------------------------------------------------------------------------
   /** frame = { vehicle, dyn, debug, dt, cam?: '2D' | '2.5D' (default 2D), anchor?: [fx, fy] truck screen spot (default 0.46, 0.5), info: {fps, steps, time} } */
+  /** Body pitch relative to the axle line is drawn x TUNING.render.pitchGain (render only: the physics angle is untouched). */
   draw(frame) {
+    const v = frame.vehicle, g = TUNING.render.pitchGain;
+    if (!v || !v.pitchDyn || !(g > 1) || (this.showroom && frame.showroom)) return this._draw(frame);
+    const a = v.angle;
+    v.angle = a + (g - 1) * clamp(v.pitchDyn, -0.5, 0.5);
+    try { return this._draw(frame); } finally { v.angle = a; }
+  }
+
+  _draw(frame) {
     if (this._auto && this._autoTick()) this.resize();                // AUTO resolution step: re-size before painting this frame
     {                                                                 // lights follow the engine: on while running, ~0.15 s fade
       const fv = frame.vehicle, on = fv && fv.engineOn && !(fv.falling || Math.abs(fv.roll || 0) > 0.15) ? 1 : 0, k = this._lampK ?? on;   // far-side fall: it drops behind the cliff, its lights must not shine through

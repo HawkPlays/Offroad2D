@@ -773,7 +773,7 @@ export class Vehicle {
     this.chassis.setTransform(Vec2(x - Math.sin(angle) * this.rideOffset, y + Math.cos(angle) * this.rideOffset), angle);
     this.chassis.setLinearVelocity(Vec2(0, 0));
     this.chassis.setAngularVelocity(0);
-    this.yaw = 0; this.steerAngle = 0; this.vz = 0; this.yawRate = 0; this._diveV = null; this._diveA = 0; this._diveT = 0;
+    this.yaw = 0; this.steerAngle = 0; this.vz = 0; this.yawRate = 0; this._diveV = null; this._diveA = 0; this._diveT = 0; this._gearT = 0; this._ebT = 0;
     this._placeWheels();
     this.winch.detach();
     this.winch.broken = false;
@@ -1086,6 +1086,7 @@ export class Vehicle {
       w.joint.setMaxMotorTorque(brake * cfg.brakes.torque * w.brakeBias + rr * w.load * R);
     }
     this._brakeDive(dt, brk, rng);
+    this._pitchTorque(dt, key, a, gear);
 
     // winch button: press = attach (if free) + reel in while held; short tap while attached = release
     const wn = this.winch, down = !!c.winch;
@@ -1123,6 +1124,29 @@ export class Vehicle {
     if (Math.abs(this._diveT) > 1) A.applyTorque(this._diveT, true);
   }
 
+  /** Part 2 pitch extras on the sprung body (TUNING.weight): (1) per-gear multiplier on the drive reaction: extra torque
+   *  (gearMul - 1) x driveReaction x the last step's total wheel torque, low-passed per gear (L- builds slowly); (2) engine-braking
+   *  dive through the brake-dive path: nose-down torque = engBrake.gain[gear] x m x (commanded engine-brake decel) x COM height,
+   *  faded in with speed (crawl speeds count), only off the gas with grip under 3+ tyres. */
+  _pitchTorque(dt, key, a, gear) {
+    const W = TUNING.weight, A = this.chassis, E = W.engBrake, vF = this.forwardSpeed(), sg = vF < 0 ? -1 : 1;
+    let grounded = 0; for (const w of this.wheels) if (w.body.getUserData().contacts.length) grounded++;
+    const ok = grounded >= 3 && !this.falling && !this.offEdge;
+    const m = W.gearMul[key] ?? 1, tau = W.pitchTau[key] ?? 0.05;
+    const pf = W.pitchFade, up = clamp((A.getAngle() - pf[0]) / (pf[1] - pf[0]), 0, 1), drive = ok && m !== 1 ? (1 - up * up * (3 - 2 * up)) * (m - 1) * this.driveline.rho * (this._drv.mode === 1 ? this._demT || 0 : this.wheelTorque) : 0;   // on the gas: the engine's commanded torque (the reaction is engine torque x ratio, a governor / cap that trims the delivered torque does not remove it); off: delivered (engine braking)
+    this._gearT = (this._gearT || 0) + (drive - (this._gearT || 0)) * Math.min(1, dt / tau);
+    let eb = 0;
+    if (ok && !this.neutral && a <= 0.05 && this._drv.Tb > 0) {
+      const k = clamp((Math.abs(vF) - E.v0) / (E.v1 - E.v0), 0, 1), f = k * k * (3 - 2 * k);
+      let hy = 0; for (const wh of this.wheels) hy += wh.body.getPosition().y;
+      const h = clamp(A.getWorldCenter().y - hy / 4 + this.cfg.wheels.radius, 0.3, 1.4);
+      eb = -sg * (E.gain[key] ?? 0) * this._drv.Tb / this.cfg.wheels.radius * h * f;     // Tb/R = engine-brake force (N): m x brakeG g
+    }
+    this._ebT = (this._ebT || 0) + (eb - (this._ebT || 0)) * Math.min(1, dt / E.ease);
+    const t = this._gearT + this._ebT;   // + = nose up (forward drive torque reacts nose-up, like the DrivelineJoint rho term)
+    if (Math.abs(t) > 1) A.applyTorque(t, true);
+  }
+
   /** Tyre / suspension solve, once per world sub-step (physics SUBSTEPS: 2 x per base step = 240 Hz): spring + damper rates from
    *  the current compression / speed, and the driveline impulses (drive torque, per-wheel vCap governor, engine braking). */
   _subStep(h, k = 0) {
@@ -1134,6 +1158,7 @@ export class Vehicle {
       const fade = clamp((D.sRed - Math.max(s, this._capShaft())) / (0.06 * D.sRed), 0, 1);   // soft rev limiter / Low governor
       dl.target = sg * lim; dl.capW = D.sRed; dl.sgn = sg;
       dl.initImp = sg * D.Tw * h * fade;
+      this._demT = sg * D.Tw * fade;                                  // commanded wheel torque (N*m, forward +) after the soft limiter: the engine's reaction
       // gas on: up to Tw forward; past the ceiling (downhill / gas eased) the engine holds back with its engine braking
       dl.minImp = sg > 0 ? -D.Tb * h : -D.Tw * h;
       dl.maxImp = sg > 0 ? D.Tw * h : D.Tb * h;
@@ -1487,6 +1512,10 @@ export class Vehicle {
       }
       o.load = load; o.surface = surf; o.grounded = recs.length > 0; o.sink = w.sink || 0; o.lam = w.tire.lam || 0;
       o.damage = hc.shock[i];                          // 0..1 shock damage (warped / blown)
+    }
+    {                                                            // body pitch relative to the axle line (hubs front vs rear): renderer draws it x TUNING.render.pitchGain
+      const W = st.wheels, fx = 0.5 * (W[0].hx + W[1].hx), fy = 0.5 * (W[0].hy + W[1].hy), rx = 0.5 * (W[2].hx + W[3].hx), ry = 0.5 * (W[2].hy + W[3].hy);
+      st.pitchDyn = fx > rx ? st.angle - Math.atan2(fy - ry, fx - rx) : 0;
     }
     st.chassisContacts.length = 0;
     for (const r of b.getUserData().contacts) st.chassisContacts.push({ x: r.x, y: r.y, nx: r.nx, ny: r.ny, force: r.impulse * dtInv, vn: r.vn, surface: r.surface, terrain: r.terrain });
