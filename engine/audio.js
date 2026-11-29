@@ -1,6 +1,6 @@
 // engine/audio.js — Web Audio sound: recorded .mp3 samples from ./sfx/ (fetched + decoded on unlock()) layered over a
 // procedural synth that is ALSO the fallback for any sample that is missing / fails to decode. Standalone: imports
-// nothing and consumes ONLY the plain data returned by Vehicle.getState(). No physics / canvas / HUD code.
+// only tuning.js (pure data) and consumes ONLY the plain data returned by Vehicle.getState(). No physics / canvas / HUD code.
 //
 //   engine : per-truck recordings (ENGINE_PROFILES: clean idle + rev takes, split files, looped in place with loopStart /
 //            loopEnd, zero-crossing snapped + baked pre-roll crossfade) on an engine sub-bus: idle <-> rev equal-power blend by
@@ -24,6 +24,8 @@
 //   chassis: susp_squeak on high compression / articulation while the suspension works (sooner + more with worn shocks),
 //            metallic_groan on heavy bottom-outs / chassis slams, metal_spring on fast worn-shock rebound. All cooled down.
 // Water = any surface named /water|river|ford|stream|wade|puddle/ (deep: /deep/ in the name, or the chassis touching it).
+import { TUNING } from './tuning.js';
+import { createImpactVoicer } from './fx.js';
 
 const ENGINE_ORDER = 3;       // engine note = crank Hz * order  (800 rpm -> 40 Hz, 5000 rpm -> 250 Hz)
 const LP_MIN = 110, LP_MAX = 360;
@@ -443,6 +445,7 @@ export function createAudio(opts = {}) {
   const buf = {}, vox = {}, smp = { loaded: [], failed: [], total: Object.keys(SFX).length };
   const cool = { metal: 0, boulder: 0, splash: 0, thud: 0, misfire: 0, notch: 0, grind: 0, tick2: 0, squeak: 0, groan: 0, spring: 0, rev: 0, tick: 0, clink: 0, pop: 0 };
   let gear = null;                                         // last {fourWD, lockF, lockR, rev, range, pend}; null = prime silently
+  const voicer = createImpactVoicer();                     // impact sound planner (variants / cooldown / cluster)
   const hitFx = { busy: 0, metal: '' };                    // recent-hit density, last metal clip (alternate takes)
   const acc = {};                                          // per-category {n, drive, slip} scratch
   for (const c of [...SURF_CATS, 'water']) acc[c] = { n: 0, drive: 0, slip: 0 };
@@ -483,6 +486,10 @@ export function createAudio(opts = {}) {
     // MENU -> SOUND volume groups (setVolumes): engine (engine voices, starter, pops / coughs), world (terrain, water, impacts,
     // chassis, winch: the default route), ui (shifter, button ticks). One-shots go to g.bus = whichever group via() selected.
     const busEng = gain(vol.engine, bus), busWorld = gain(vol.world, bus), busUi = gain(vol.ui, bus);
+    // impact bus: its own fast limiter (TUNING.fx.sound.limiter) ahead of the world bus, so a rock garden's piled-up hits never spike over the mix
+    const impBus = ctx.createDynamicsCompressor(), IL = TUNING.fx.sound.limiter;
+    impBus.threshold.value = IL.thr; impBus.knee.value = IL.knee; impBus.ratio.value = IL.ratio; impBus.attack.value = IL.atk; impBus.release.value = IL.rel;
+    impBus.connect(busWorld);
     const pink = noiseBuffer(ctx, 'pink'), brown = noiseBuffer(ctx, 'brown');
 
     // engine: both oscillators go through the lowpass (never straight to the bus); every voice starts silent
@@ -514,9 +521,14 @@ export function createAudio(opts = {}) {
     const crankAM = gain(0.5, filter('lowpass', 900, 0.9, crankGain));
     const crankOsc = osc('sawtooth', 95, 0, crankAM);
     const crankLfo = osc('square', 11, 0, gain(0.5, crankAM.gain));
+    // gear whine (TUNING.whine): straight-cut transfer-case gears, one triangle through a bandpass, pitch ∝ shaft speed,
+    // louder the lower the gear (L- most, H / N silent); per-gear level + engine pitch = each gear sounds distinct
+    const whineGain = gain(0, busEng);
+    const whineBP = filter('bandpass', 700, 6, whineGain);
+    const whineOsc = osc('triangle', 700, 0, whineBP);
 
-    g = { master, limiter, stage, mix: bus, bus: busWorld, busEng, busWorld, busUi, pink, brown, engDuck, engDie, engGain, engSmp, engLP, oscA, oscB, sub, subGain, slipGain, slipBP, pinkMix, brownMix, creakGain, creakBP, creakOsc,
-          crankGain, crankOsc, sources: [oscA, oscB, sub, creakOsc, crankOsc, crankLfo, ...noiseSrc] };
+    g = { master, limiter, stage, impBus, mix: bus, bus: busWorld, busEng, busWorld, busUi, pink, brown, engDuck, engDie, engGain, engSmp, engLP, oscA, oscB, sub, subGain, slipGain, slipBP, pinkMix, brownMix, creakGain, creakBP, creakOsc,
+          crankGain, crankOsc, whineGain, whineBP, whineOsc, sources: [oscA, oscB, sub, creakOsc, crankOsc, crankLfo, whineOsc, ...noiseSrc] };
   }
 
   // ---- samples --------------------------------------------------------------------------------
@@ -636,7 +648,7 @@ export function createAudio(opts = {}) {
     v.f.frequency.setTargetAtTime(lerp(c.f0, c.f1, clamp01(0.75 * k + 0.45 * extra)), t, 0.08);
   }
   /** One-shot sample; returns the source or null (missing / too many playing). dur = play only a faded slice. */
-  function shot(name, peak, { rate = 1, offset = 0, dur = 0, loop = false, lp = 0, delay = 0, sl = null, attack = 0, release = 0.12 } = {}) {
+  function shot(name, peak, { rate = 1, offset = 0, dur = 0, loop = false, lp = 0, delay = 0, sl = null, attack = 0, release = 0.12, bus = null } = {}) {
     const b = typeof name !== 'string' ? name : ENGINE_SFX.includes(name) ? engBuf(name) : buf[name];
     if (!b || shots >= MAX_SHOTS) return null;
     const t = ctx.currentTime + delay, src = ctx.createBufferSource(), gn = ctx.createGain();
@@ -652,7 +664,7 @@ export function createAudio(opts = {}) {
     let f = null;                                          // lp = lowpass Hz: soft hits sound duller, not just quieter
     if (lp > 0) { f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.5; src.connect(f); f.connect(gn); }
     else src.connect(gn);
-    gn.connect(g.bus);
+    gn.connect(bus || g.bus);
     shots++;
     src.onended = () => { shots--; gn.disconnect(); if (f) f.disconnect(); };
     src.start(t, offset, dur > 0 ? dur * rate : undefined);
@@ -769,6 +781,20 @@ export function createAudio(opts = {}) {
     noiseBurst(g.pink, t, 0.45, 1.6, [['bandpass', 2600, 25], ['bandpass', 4100, 25], ['bandpass', 5700, 25]]);
     thud(0.7, true);
   }
+  /** Droop-strap clunk: the axle runs out of travel and the strap snaps taut: short dull metal knock + a hard click, k 0..1. */
+  function strapClunk(k) {
+    const t = ctx.currentTime, f = (150 + 70 * k) * jitter(0.1), o = ctx.createOscillator(), a = ctx.createGain(), len = 0.07 + 0.06 * k;
+    o.type = 'triangle'; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.55, t + len);
+    env(a.gain, t, hitGain(k, 0.15, 0.8), 0.003, len); o.connect(a); a.connect(g.bus); o.start(t); o.stop(t + len + 0.05);
+    o.onended = () => a.disconnect();
+    noiseBurst(g.pink, t, 0.03, 0.5 + 0.7 * k, [['bandpass', 1500 * jitter(0.1), 3]]);
+  }
+  /** Bump-stop thud: the spring bottoms on its rubber: low body thud + a dull metal slap, k 0..1. */
+  function bumpThud(k) {
+    thud(0.35 + 0.65 * k, true);
+    noiseBurst(g.pink, ctx.currentTime, 0.04, 0.35 + 0.6 * k, [['bandpass', 700 * jitter(0.1), 2]]);
+  }
+
   /** Body crunch: grinding bandpassed noise stutter + low clank ring; k = 0..1. */
   function crunch(k) {
     const t = ctx.currentTime;
@@ -848,7 +874,8 @@ export function createAudio(opts = {}) {
   function shifts(v, dt, play) {
     cool.notch -= dt; cool.grind -= dt; cool.tick2 -= dt;
     const gate = v.gate || (v.gear === 'R' ? 'R' : v.range || 'H');
-    const now = { fourWD: !!v.fourWD, lockF: !!v.lockF, lockR: !!v.lockR, gate, rev: gate === 'R',
+    // ENGAGED drivetrain state (4WD gate, F needs 4WD, locker auto-out / re-engage at speed): the clunk = the actual engagement
+    const now = { fourWD: !!(v.fourWDOn ?? v.fourWD), lockF: !!(v.lockFOn ?? v.lockF), lockR: !!(v.lockROn ?? v.lockR), gate, rev: gate === 'R',
                   range: v.range || 'H', pend: v.pendingRange || null };
     const was = gear; gear = now;
     if (!was || !play) return;
@@ -957,7 +984,7 @@ export function createAudio(opts = {}) {
     const hot = !!h.engineHot;
     if (hot && !sx.hot) {                                          // overheat: the full coughing misfire take (a stall = dieView run-down)
       if (shot('misfire', 0.9 * voice.gain, { rate: engRate('misfire', 'misfire') })) cool.misfire = 2.5; else cough();
-    } else if (h.misfire && !st.misfire) {                         // misfire slot: a short faded slice, synth pop between
+    } else if ((h.misfire || v.sputter) && !st.misfire) {          // misfire slot (or H lugging up a climb: sputter): a short faded slice
       if (cool.misfire <= 0 && shot('misfire', 0.75 * voice.gain, { offset: Math.random() * 1.5, dur: 0.9, rate: jitter(0.05) * engRate('misfire', 'misfire') })) cool.misfire = 1.4;
       else pop();
     }
@@ -968,7 +995,7 @@ export function createAudio(opts = {}) {
       if (!buf.metal2) crunch(k);
       else if (cool.metal <= 0) { shot('metal2', 0.6 + 0.4 * k, { rate: jitter() }); cool.metal = 0.25; }
     }
-    st.stalled = h.stalled; st.misfire = h.misfire; st.body = h.body;
+    st.stalled = h.stalled; st.misfire = h.misfire || !!v.sputter; st.body = h.body;
   }
   function stopShot(src, t) {
     try { src._gain.gain.setTargetAtTime(0, t, 0.04); src.stop(t + 0.25); } catch (_) {}
@@ -1008,6 +1035,13 @@ export function createAudio(opts = {}) {
     const rpm = d.rpm0 + (DIE_RPM * idle - d.rpm0) * Math.sqrt(k);
     sx.rpmS = sx.rpmPk = rpm;                            // no smoothing lag: the note drops with the engine
     return { ...v, engineOn: true, rpm, throttle: 0, hardcore: { ...h, misfire: d.stall && k > 0.3 } };
+  }
+  function whine(v, eng, t) {
+    const W = TUNING.whine, lvl = W[v.gearKey || v.gear] || 0, red = eng.redlineRpm || 5000;
+    const on = lvl > 0 && v.engineOn && !muted, rn = clamp01((v.rpm || 0) / red);
+    const f = Math.min(W.maxHz, 60 + (v.rpm || 0) / 60 * W.order / 4);
+    g.whineOsc.frequency.setTargetAtTime(f, t, 0.05); g.whineBP.frequency.setTargetAtTime(f, t, 0.05);
+    g.whineGain.gain.setTargetAtTime(on ? lvl * rn * (0.35 + 0.65 * clamp01(v.throttle || 0)) : 0, t, 0.08);
   }
   function engine(v, eng, t) {
     const idle = eng.idleRpm ?? 800, red = eng.redlineRpm ?? 5000;
@@ -1057,7 +1091,7 @@ export function createAudio(opts = {}) {
     // sub-bus gate: equal-power CATCH_XF fade in on every engine-on edge (crank catch / startEngine), out on stall / key off
     if (running !== !!sx.engOn) { epRamp(g.engSmp.gain, t, running); sx.engOn = running; if (running) sx.rpmS = sx.rpmPk = Math.min(sx.rpmS, 0.6 * idle + 0.4 * rpmRaw); }
     if (idleV) {                                          // recorded idle: pitch with rpm, opens up + louder with throttle
-      const c = LOOP.idle, misfire = v.hardcore && v.hardcore.misfire ? 0.55 : 1;
+      const c = LOOP.idle, misfire = v.hardcore && (v.hardcore.misfire || v.sputter) ? 0.55 : 1;
       const base = pIdle ? P.rate : engRate('idle', 'rate'), lvl = misfire * c.gain * P.gain * (0.55 + 0.3 * thr + 0.25 * rn);
       // idle <-> rev: equal-power crossfade by smoothed load (smoothstep: no lurch at either end)
       const L = sx.load, x = revV ? L * L * (3 - 2 * L) : 0, gr = Math.sin(x * Math.PI / 2);
@@ -1117,7 +1151,7 @@ export function createAudio(opts = {}) {
     const F = bank[0].f * (P.rate || 1) * Math.pow(Math.max(0.5, rpm / idle), prof.pitchExp ?? P.rpmExp ?? 0.8);   // sound.rate: a higher-strung engine
     let i = 0; while (i + 1 < bank.length && bank[i + 1].f <= F) i++;
     const j = Math.min(bank.length - 1, i + 1), x = j === i ? 0 : clamp01(Math.log(F / bank[i].f) / Math.log(bank[j].f / bank[i].f));
-    const misfire = v.hardcore && v.hardcore.misfire ? 0.55 : 1, c = LOOP.bank;
+    const misfire = v.hardcore && (v.hardcore.misfire || v.sputter) ? 0.55 : 1, c = LOOP.bank;
     const f0 = P.floor ?? 0.5, lvl = misfire * c.gain * P.gain * (f0 + (0.85 - f0) * thr + 0.25 * rn);   // floor = idle level (full gas unchanged)
     const l0 = P.lpIdle ?? 0.25, lp = P.lp * expLerp(c.f0, c.f1, l0 + (0.65 - l0) * thr + 0.35 * rn);   // off-gas at high rpm = duller overrun; lpIdle opens the idle
     for (let k = 0; k < bank.length && k < BANK_MAX; k++) {
@@ -1419,9 +1453,10 @@ export function createAudio(opts = {}) {
     },
     unlock(resume = true) {
       if (!ctx) {
-        const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
-        if (!AC) return false;
-        try { ctx = new AC({ latencyHint: 'interactive' }); } catch (_) { return false; }
+        // native wrapper hook (Play Store / iOS shell): window.OffroadNativeAudio = { createContext() -> AudioContext-compatible } (like OffroadNativeHaptics)
+        const NA = globalThis.OffroadNativeAudio, AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+        if (!AC && !(NA && NA.createContext)) return false;
+        try { ctx = NA && NA.createContext ? NA.createContext() : new AC({ latencyHint: 'interactive' }); } catch (_) { return false; }
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
       }
       if (!g) build();
@@ -1437,6 +1472,7 @@ export function createAudio(opts = {}) {
       if (stale) { api.reset(); stale = false; }
       const t = ctx.currentTime;
       via('busEng', () => engine(v, eng, t));
+      whine(v, eng, t);
       tyres(v, t);
       via('busUi', () => shifts(v, dt, !muted));
       if (muted) { for (const n in vox) if (!ENG_LOOPS.includes(n)) vox[n].g.gain.setTargetAtTime(0, t, 0.05); return; }   // one-shots not worth scheduling
@@ -1460,10 +1496,32 @@ export function createAudio(opts = {}) {
       return src;
     },
     /** HUD shifter hook: kind 'notch' (lever passes a gate) | 'commit' (range / drivetrain engaged) | 'drive' (4WD / locker toggle). */
+    /** Part 2 impact event effect (fx.js): snd 'bump' = bump-stop thud, 'droop' = strap clunk, 'rock' = rock tyre hit; k 0..1.
+     *  Already throttled by fx.js (one per kind per 80 ms); this just voices it. */
+    impact(f) {
+      if (!g || muted || !f || !(injected || ctx.state === 'running')) return false;
+      // recorded takes only (rugged, not a synth drum): 4-5 variants per class, pitch ±10 %, per-class cooldown, cluster suppression (fx.js voicer);
+      // the synth versions play only when the samples are missing
+      const p = voicer.plan(f, ctx.currentTime);
+      if (!p) return true;                                       // cooling down: the hit is felt (shake / haptic), not heard twice
+      let ok = false;
+      for (const l of p.layers) {
+        const k = clamp01(f.k), lp = l.lp > 0 ? l.lp : lerp(900, 9000, k * k);
+        if (shot(l.take, l.g, { rate: l.rate, lp, offset: l.off, dur: l.dur, bus: g.impBus })) ok = true;
+      }
+      if (!ok) { if (p.cls === 'bump') bumpThud(f.k); else if (p.cls === 'strap') strapClunk(f.k); else tyreHit(f.k, 'rock'); }
+      return true;
+    },
     shift(kind = 'tick', info = {}) {
       if (!g || muted || !(injected || ctx.state === 'running')) return false;
       if (kind === 'drive' || kind === 'commit') return true;       // played from the vehicle state edges (shifts()), no double
       if (kind === 'key') { via('busUi', () => notch(0.45)); return true; }   // ignition key: small detent tick (the starter follows)
+      if (kind === 'blocked') {                                     // H-gate slot refused at speed: one grind, the knob springs back
+        if (cool.grind > 0) return true;
+        cool.grind = STRESS_COOL.grind;
+        via('busUi', () => { const k = clamp01(0.6 + (info.kmh || 0) / 60); if (!shot('gearFail', 0.75 * k, { rate: jitter(0.05) })) grind(k); });
+        return true;
+      }
       // 'tick' (and legacy 'notch'): the lever passing a slot on a slow HUD drag: a short quiet synth detent, at most one at a time
       if (cool.tick2 > 0) return true;
       cool.tick2 = 0.06;
@@ -1529,7 +1587,7 @@ export function createAudio(opts = {}) {
     },
     reset() {
       for (const s of st.wheels) { s.c = null; s.peak = 0; s.vn = 0; s.cool = 0.15; }
-      hitFx.busy = 0;
+      hitFx.busy = 0; voicer.reset();
       st.len = null; st.pay = 0; st.bodyHit = true; st.bodyCool = 0.15;
       st.body = null; st.stalled = false; st.misfire = false; st.axle = [false, false];
       sx.wet.length = 0; sx.bodyWet = false; sx.hot = false; // a teleport into water is not an entry splash

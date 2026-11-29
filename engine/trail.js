@@ -12,6 +12,7 @@
 //   lipZ / lipW / lipH   edge lip: a raised ridge on top of each berm, crest at |z| = lipZ, half-width lipW, height lipH. It holds
 //                 the tyres on the trail (vehicle.js: a tyre's outer edge can't cross the crest outward) unless steering is held hard
 //                 into it; its outer foot (lipZ + lipW) is the rim: the lip sits right at the real edge
+import { TUNING } from './tuning.js';
 export const TRAIL = { half: 1.15, soft: 1.0, edge: 1.9, bermW: 0.6, bermH: 0.22, lipZ: 2.65, lipW: 0.2, lipH: 0.14, rim: 2.85, dropW: 0.3, dropH: 8,
   bermSurface: 'berm', res: 0.25, win: 1.6, lane: 0.2, nz: 26, ramp: 0.5, zRamp: 0.15, treadIn: 0.1, wallDy: 0.6, wallCh: 0.06 };
 /** Tall partial-width shelf (dy >= wallDy, side / z bounds, not a `climb` formation): a rock WALL. Its x faces = a 45° chamfer
@@ -22,6 +23,24 @@ export const isWall = (T, q) => q.dy >= (T.wallDy ?? 9) && !q.climb && (q.side =
 
 const smooth = t => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 const BIG = 1e8;
+
+/** Per-level cross height (Part 2 two-lane terrain): level `laneOffset` [[x, h], ...] = near-lane minus far-lane height at
+ *  z = ±TUNING.terrain.laneZ, piecewise linear in x (0 outside / without it). Binary search, no allocation. */
+export function crossAt(C, x) {
+  const n = C ? C.length : 0;
+  if (!n || x <= C[0][0]) return n ? C[0][1] : 0;
+  if (x >= C[n - 1][0]) return C[n - 1][1];
+  let i = 0, j = n - 1;
+  while (j - i > 1) { const m = (i + j) >> 1; if (C[m][0] <= x) i = m; else j = m; }
+  const a = C[i], b = C[j];
+  return b[0] > a[0] ? a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]) : b[1];
+}
+/** Height (m) the level cross-slope adds at (x, z): ±h/2 at z = ±laneZ, linear, flat past |z| = camberEdge. */
+export function camberAt(C, x, z) {
+  if (!C) return 0;
+  const T = TUNING.terrain, e = T.camberEdge, zc = z < -e ? -e : z > e ? e : z;
+  return 0.5 * crossAt(C, x) * zc / T.laneZ;
+}
 
 /** Does zone q apply at world z? side L = far half (z < 0), R = near half (z >= 0), optional z0 / z1.
  *  z == null (chassis, logs: no lane) matches only zones without any z restriction. */
@@ -46,12 +65,29 @@ export function lipUnder(T, z, w) {
   return b >= L ? (T.lipH || 0) : Math.max(lipAt(T, a), lipAt(T, b));
 }
 
+/** Deterministic hash in [-1, 1] of an integer lattice point. */
+const hash2 = (i, j) => { const v = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
+/** Smooth 2D value noise in [-1, 1] (smoothstep-blended lattice hashes), no allocation. */
+export function valueNoise(x, z) {
+  const i = Math.floor(x), j = Math.floor(z), u = x - i, v = z - j, su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
+  const a = hash2(i, j), b = hash2(i + 1, j), c = hash2(i, j + 1), d = hash2(i + 1, j + 1);
+  return a + (b - a) * su + (c - a) * sv + (a - b - c + d) * su * sv;
+}
+/** Terrain micro-noise height (m) at (x, z) (TUNING.variance; physics tyre lanes only). */
+export function microNoise(x, z) {
+  const V = TUNING.variance, W = V.noiseWave, zz = z / V.noiseZ;
+  return V.noiseAmp * (0.7 * valueNoise(x / W[0], zz) + 0.3 * valueNoise(x / W[1] + 17.3, zz + 5.1));
+}
+
+/** Zone z-weight at u for a zone spanning [lo, hi] with z ramp zr (hoisted: laneOffset runs per lane vertex per step). */
+const wzAt = (lo, hi, zr, u) => smooth((u - lo) / zr + 0.5) * smooth((hi - u) / zr + 0.5);
+
 /** Trail height offset (m) at (x, z) on top of the ground run (base height y): berm rise + every zone's `dy`, blended. */
 export function laneOffset(T, zones, x, y, z, zq = z, hw = 0) {   // zq: z the zones (shelves, steps) are sampled at (steered footprint)
   // hw (physics tyre lanes): raised zones are also sampled at the tread edges z ± hw (hw = half width − T.treadIn): a tyre whose
   // tread overlaps a shelf / step by more than ~treadIn rides on it or meets its face (r13: centre-line-only let a tyre drive
   // along 0.2 m INSIDE a 0.9 m wall shelf; the renderer, rightly, hid it behind the rock = 'transparent boulder clipping')
-  let off = T.bermH * smooth((Math.abs(z) - T.edge) / T.bermW) + lipAt(T, z);
+  let off = T.bermH * smooth((Math.abs(z) - T.edge) / T.bermW) + lipAt(T, z) + (zones.camber ? camberAt(zones.camber, x, z) : 0);
   for (let i = 0; i < zones.length; i++) {
     const q = zones[i];
     if (!q.dy || y < q.y0 || y > q.y1) continue;
@@ -61,16 +97,15 @@ export function laneOffset(T, zones, x, y, z, zq = z, hw = 0) {   // zq: z the z
       wx = d > 0 ? 1 : d <= -c ? 0 : Math.min(1, (d + c) / q.dy);
     } else wx = smooth((x - q.x0) / T.ramp + 0.5) * smooth((q.x1 - x) / T.ramp + 0.5);
     if (!(wx > 0)) continue;
-    const lo = q.side === 'R' ? 0 : q.z0, hi = q.side === 'L' ? 0 : q.z1;
-    const wzAt = (u) => smooth((u - lo) / T.zRamp + 0.5) * smooth((hi - u) / T.zRamp + 0.5);
+    const lo = q.side === 'R' ? 0 : q.z0, hi = q.side === 'L' ? 0 : q.z1, zr = T.zRamp;
     // r16: a WALL shelf is never sampled along the heading (a yawed + steered tyre, e.g. creeping back in reverse turned, had its
     // footprint swung ~0.5 m off the shelf = the tyre drove straight through the wall); steps / ledges stay lenient
     const zz = zq !== z && isWall(T, q) ? z : zq;
     let wz;
     if (hw > 0 && isWall(T, q)) {                      // physics tyre vs wall shelf: a solid block, not a ramp. Any tread edge inside its z span
-      wz = wzAt(z - hw) > 0.5 || wzAt(z) > 0.5 || wzAt(z + hw) > 0.5 ? 1 : 0;   // = the face is there (head-on, alongside, reversing: no creeping up it
-    } else wz = zz === z ? wzAt(z) : Math.min(wzAt(z), wzAt(zz));   // from the side, no passing through); steps stay lenient: least of centre / footprint
-    if (hw > 0 && q.dy > 0 && wz < 1 && !isWall(T, q)) for (const s of [-hw, hw]) wz = Math.max(wz, zz === z ? wzAt(z + s) : Math.min(wzAt(z + s), wzAt(zz + s)));
+      wz = wzAt(lo, hi, zr, z - hw) > 0.5 || wzAt(lo, hi, zr, z) > 0.5 || wzAt(lo, hi, zr, z + hw) > 0.5 ? 1 : 0;   // = the face is there (head-on, alongside, reversing: no creeping up it
+    } else wz = zz === z ? wzAt(lo, hi, zr, z) : Math.min(wzAt(lo, hi, zr, z), wzAt(lo, hi, zr, zz));   // from the side, no passing through); steps stay lenient: least of centre / footprint
+    if (hw > 0 && q.dy > 0 && wz < 1 && !isWall(T, q)) for (let e = -1; e <= 1; e += 2) { const s = e * hw; wz = Math.max(wz, zz === z ? wzAt(lo, hi, zr, z + s) : Math.min(wzAt(lo, hi, zr, z + s), wzAt(lo, hi, zr, zz + s))); }
     off += q.dy * wx * wz;
   }
   return off;

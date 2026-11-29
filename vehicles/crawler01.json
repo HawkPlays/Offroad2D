@@ -35,7 +35,7 @@
     "idleRpm": 800, "launchRpm": 1900, "redlineRpm": 5000, "inertia": 0.30, "engineBrake": 45,
     "torqueCurve": [[600, 150], [1000, 215], [1600, 285], [2400, 320], [3200, 310], [4000, 280], [4600, 240], [5000, 200]]
   },
-  "drivetrain": { "lowRatio": 57, "highRatio": 20, "highTorque": 0.886, "lowMult": 3.5, "lowSpeed": 0.35, "lowBrake": 2.0, "efficiency": 0.9 },
+  "drivetrain": { "lowRatio": 57, "highRatio": 20, "highTorque": 0.886, "lowMult": 3.5, "torqueScale": 1.467, "lowSpeed": 0.35, "lowBrake": 2.0, "efficiency": 0.9 },
   "brakes": { "torque": 2600 },
   "winch": {
     "mount": [2.05, 0.05], "maxLength": 16, "minLength": 0.8, "reelSpeed": 0.9,

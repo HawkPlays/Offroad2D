@@ -5,6 +5,8 @@ import { paintIcon } from './icons.js';
 import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ } from './trail.js';
 import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
+import { TUNING } from './tuning.js';
+import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx } from './fx.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -184,7 +186,9 @@ export class Renderer {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
-    this.viewHeight = opts.viewHeight || 8.3;   // metres visible vertically (landscape; was 9.5: ~14 % closer, less sky)
+    // metres visible vertically at zoom 1 (landscape): TUNING.render refViewPx / PX_PER_M = 332 / 40 = 8.3 m (was 9.5: ~14 % closer)
+    this.viewHeight = opts.viewHeight || TUNING.render.refViewPx / TUNING.render.PX_PER_M;
+    this.zoom = 1;                              // speed zoom-out (TUNING.render zoomMin at zoomAtKmh), eased
     this.minViewWidth = opts.minViewWidth || 15;
     this.cam = { x: 0, y: 0, ready: false };
     this.level = null;
@@ -201,6 +205,7 @@ export class Renderer {
       a: F(TRACK_MAX), w: F(TRACK_MAX), s: new Uint8Array(TRACK_MAX), last: [] };
     // game feel: camera trauma (0..1, shake ∝ trauma²), screen flash, rope-snap whip, per-source cooldowns + edge detectors
     this.shakeScale = opts.shake ?? (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.3 : 1);
+    this._impDust = new Float32Array(4);                       // pending dust puff size per wheel (impact events), spawned in _feel
     this.feel = { trauma: 0, t: 0, ph: [Math.random() * TAU, Math.random() * TAU], flash: 0, flashCol: '255,80,50', whip: null,
       cool: new Float32Array(8), comp: new Float32Array(4), axle: [false, false], wBroken: false, wPrev: null, upside: false, dmg: -1 };
     this.dims = null; this._shadeMap = new Map(); this._zcol = new WeakMap(); this._pa = [0, 0]; this._pb = [0, 0]; this._P = new Float64Array(40);
@@ -338,6 +343,7 @@ export class Renderer {
     this.trail = level.trail || TRAIL;
     this.dims = null;
     this.dyZones = (level.zones || []).filter(z => z.dy);
+    this.dyZones.camber = level.camber || null;                       // Part 2 per-level cross height (trail.js camberAt)
     this.zZones = (level.zones || []).filter(z => !z.dy && zoneAtZ(z, null) === false);   // surface-only lane zones: exact slab bounds
     this.spotter.setLevel(level);
     this._laneUse = new Uint8Array(this.trail.nz);
@@ -401,7 +407,7 @@ export class Renderer {
 
   /** Drop all particles and tyre tracks (new level / restart). */
   clearFx() {
-    this.fx.n = 0; this.fx.acc.fill(0);
+    this.fx.n = 0; this.fx.mud = 0; this.fx.acc.fill(0);
     this.tracks.born.fill(-1e9); this.tracks.last.length = 0;
     const F = this.feel; F.trauma = F.flash = 0; F.whip = F.wPrev = null; F.dmg = -1; F.wBroken = F.upside = false; F.axle = [false, false]; F.cool.fill(0); F.comp.fill(0);
   }
@@ -559,7 +565,32 @@ export class Renderer {
 
   // -- frame -------------------------------------------------------------------------------------
   /** frame = { vehicle, dyn, debug, dt, cam?: '2D' | '2.5D' (default 2D), anchor?: [fx, fy] truck screen spot (default 0.46, 0.5), info: {fps, steps, time} } */
+  /** Render-only body motion: pitch relative to the axle line × TUNING.render.pitchGain, plus fx.body (torque-reaction tilt + idle shake,
+   *  `_bodyFx` inside `_draw` AFTER the camera is placed). Every field touched is restored afterwards (physics state untouched). */
   draw(frame) {
+    const v = frame.vehicle, g = TUNING.render.pitchGain;
+    if (!v || (this.showroom && frame.showroom)) return this._draw(frame);
+    const sv = this._sv || (this._sv = new Float64Array(11)), W = v.wheels;
+    sv[0] = v.angle; sv[1] = v.y; sv[2] = v.bodyRoll || 0;
+    for (let i = 0; i < 2 && i < W.length; i++) { sv[3 + 4 * i] = W[i].mountY; sv[4 + 4 * i] = W[i].linkY; sv[5 + 4 * i] = W[i + 2] ? W[i + 2].mountY : 0; sv[6 + 4 * i] = W[i + 2] ? W[i + 2].linkY : 0; }
+    if (v.pitchDyn && g > 1) v.angle = sv[0] + (g - 1) * clamp(v.pitchDyn, -0.5, 0.5);
+    try { return this._draw(frame); } finally {
+      v.angle = sv[0]; v.y = sv[1]; v.bodyRoll = sv[2];
+      for (let i = 0; i < 2 && i < W.length; i++) { W[i].mountY = sv[3 + 4 * i]; W[i].linkY = sv[4 + 4 * i]; if (W[i + 2]) { W[i + 2].mountY = sv[5 + 4 * i]; W[i + 2].linkY = sv[6 + 4 * i]; } }
+    }
+  }
+
+  /** fx.body: torque-reaction tilt (rev) on the DRAWN chassis (idle = still; exhaust wobble only) (and its shock / link mounts), after the camera: no screen shake. */
+  _bodyFx(v, dt) {
+    const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {}), hc = v.hardcore || {};
+    I.on = !!v.engineOn; I.cranking = !!hc.cranking; I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torque = v.engineTorque || 0;
+    I.torqueMax = v.engineTorqueMax; I.mass = (v.weightN || 0) / 9.81; I.speed = Math.abs(v.speed || 0);
+    const o = bf.step(I, dt); this._idleW = o.idle;               // exhaust wobble signal (smoke emit)
+    v.y += o.dy; v.angle += o.pitch; v.bodyRoll = (v.bodyRoll || 0) + o.roll;
+    for (const w of v.wheels) { w.mountY += o.dy; w.linkY += o.dy; }
+  }
+
+  _draw(frame) {
     if (this._auto && this._autoTick()) this.resize();                // AUTO resolution step: re-size before painting this frame
     {                                                                 // lights follow the engine: on while running, ~0.15 s fade
       const fv = frame.vehicle, on = fv && fv.engineOn && !(fv.falling || Math.abs(fv.roll || 0) > 0.15) ? 1 : 0, k = this._lampK ?? on;   // far-side fall: it drops behind the cliff, its lights must not shine through
@@ -567,17 +598,26 @@ export class Renderer {
     }
     this._planks = frame.dyn && frame.dyn.planks;                    // bridge decks this frame (_deckY)
     const SR = this.showroom && frame.showroom;
-    this.ppm = SR && SR.ppm > 0 ? SR.ppm : this.ppmBase;
+    if (!SR && frame.vehicle) {                                       // zoom out smoothly with speed so the player sees ahead
+      const Z = TUNING.render, u = clamp(Math.abs(frame.vehicle.speed || 0) * 3.6 / Z.zoomAtKmh, 0, 1), zt = 1 - (1 - Z.zoomMin) * u * u * (3 - 2 * u);
+      this.zoom += (zt - this.zoom) * (1 - Math.exp(-clamp(frame.dt || 0, 0, 0.05) / Z.zoomTau));
+    }
+    this.ppm = SR && SR.ppm > 0 ? SR.ppm : this.ppmBase * this.zoom;
     const { ctx, w, h, ppm } = this, v = frame.vehicle, cam = this.cam;
     if (SR) return this._showroomDraw(frame, SR);
     const z3 = frame.cam === '2.5D' ? v.z || 0 : 0;                 // 2.5D: follow the truck across the trail too
     // framing: truck ~46 % down the screen (more trail under / ahead of it, less sky); slope look-ahead: climbing looks up the
     // hill, descending looks down the drop (chassis pitch, eased by the camera lag below)
     const pitch = Math.max(-0.6, Math.min(0.6, v.angle || 0));
-    const tx = v.x + 1.6 + Math.max(-3, Math.min(3, v.speed * 0.35)) + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
-    if (!cam.ready) { cam.x = tx; cam.y = ty; cam.ready = true; this._heave = null; this._brS = null; }
-    const k = 1 - Math.exp(-(frame.dt || 0.016) * 5);
-    cam.x += (tx - cam.x) * k; cam.y += (ty - cam.y) * k;
+    const tx = v.x + lookAhead(v.speed) + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
+    if (!cam.ready) { cam.x = tx; cam.y = ty; cam.vx = cam.vy = 0; cam.ready = true; this._heave = null; this._brS = null; this._sec = null; }
+    {                                                                 // critically damped 2nd-order spring (TUNING.fx.camera lag ~0.15 s): no overshoot, trails by `lag` at constant speed
+      const C = TUNING.fx.camera, om = omegaForLag(C.lag, C.zeta), cdt = clamp(frame.dt || 0.016, 0, 0.05);
+      const sx = this._camSx || (this._camSx = { x: 0, v: 0 }), sy = this._camSy || (this._camSy = { x: 0, v: 0 });
+      sx.x = cam.x; sx.v = cam.vx; sy.x = cam.y; sy.v = cam.vy;
+      springStep(sx, tx, cdt, om, C.zeta); springStep(sy, ty, cdt, om, C.zeta);
+      cam.x = sx.x; cam.vx = sx.v; cam.y = sy.x; cam.vy = sy.v;
+    }
     const fdt = clamp(frame.dt || 0, 0, 0.05), d3 = frame.cam === '2.5D';
     this._fdt = fdt;
     // weight: a landing / ledge drop (the chassis' fall stopped hard) throws the camera on down with the truck's momentum,
@@ -595,6 +635,7 @@ export class Renderer {
       const w = TAU * 1.6, z = 0.42;
       hv.v += (-w * w * hv.y - 2 * z * w * hv.v) * fdt; hv.y = clamp(hv.y + hv.v * fdt, -0.35, 0.2);
     }
+    this._sqUpdate(v, fdt); this._secUpdate(v, fdt); this._bodyFx(v, fdt);
     if (this.level) { this._feel(v, fdt, d3); this._dirtTick(v, fdt); }   // impact / snap detection -> camera trauma + bursts; dirt
     const sk = this._shakeOff(fdt);
     const an = frame.anchor, ox = w * (an ? an[0] : 0.46) - cam.x * ppm + sk[0], oy = h * (an ? an[1] : 0.5) + (cam.y + hv.y) * ppm + sk[1];
@@ -1548,10 +1589,11 @@ export class Renderer {
       for (const o of v.wheels || []) if (o.axle === ax) { if (o.lz < 0) { yl += o.hy ?? o.y; nl++; hl = -o.lz; } else { yr += o.hy ?? o.y; nr++; hl = hl || o.lz; } }
       if (nl && nr && hl > 0) { d += Math.atan2(yl / nl - yr / nr, 2 * hl); n++; }
     }
-    const brT = n && !t.sr ? clamp(BODY_ROLL * d / n, -0.35, 0.35) : 0;
+    const phy = v.bodyRoll != null;                                   // Part 2: physics body roll (vehicle sRoll) replaces the render-only estimate
+    const brT = t.sr ? 0 : phy ? clamp(v.bodyRoll, -0.45, 0.45) : n ? clamp(BODY_ROLL * d / n, -0.35, 0.35) : 0;
     // the sprung body lags the axles and sways past them before it settles (~1.4 Hz, under-damped): mass, not a rigid toy
     const S = this._brS || (this._brS = { x: brT, v: 0 }), dt = this._fdt || 0;
-    if (t.sr || this.showroom) { S.x = brT; S.v = 0; }
+    if (t.sr || this.showroom || phy) { S.x = brT; S.v = 0; }
     else if (dt > 0) { const w = TAU * 1.4; S.v += (w * w * (brT - S.x) - 2 * 0.32 * w * S.v) * dt; S.x = clamp(S.x + S.v * dt, -0.4, 0.4); }
     t.br = S.x;
   }
@@ -2305,10 +2347,10 @@ export class Renderer {
       const it = { za, zb, x0, x1, ym, y0, y1, draw, ord, prop };
       items.push(it); return it;
     };
-    // level rock polygons: full ribbon width
+    // level rock polygons: full ribbon width, or one half (Part 2 `lane` near = +z / far = −z)
     L.polygons.forEach((q, i) => {
       const b = this.polyBox[i], P = this._P, n = q.points.length;
-      add(-dm.D, dm.D, b.x0, b.x1, b.ym, (a, z1, it) => { for (let j = 0; j < n; j++) { P[2 * j] = q.points[j][0]; P[2 * j + 1] = q.points[j][1]; }
+      add(q.lane === 'near' ? 0 : -dm.D, q.lane === 'far' ? 0 : dm.D, b.x0, b.x1, b.ym, (a, z1, it) => { for (let j = 0; j < n; j++) { P[2 * j] = q.points[j][0]; P[2 * j + 1] = q.points[j][1]; }
         const sh = this._shades(this._surfColor(q.surface)); this._prism(P, n, a, z1, sh, it.mid ? 1 : 3, sh.edge); }, undefined, true, b.y0, b.y1);
     });
     // gorge rivers: water in the gorge floor flowing across the trail, sliced per slab like terrain (not a prop), so the
@@ -2675,7 +2717,22 @@ export class Renderer {
    * Tyre as a cylinder in the truck frame, turned by its steer angle: sheared tread discs along the axle with
    * rolling lugs, then the camera-facing sidewall. Heading of the tyre = yaw + steer.
    */
+  /** Tyre squash (render only, TUNING.fx.squash 5-8 %): the sidewall flattens about the contact point, a little wider. */
+  _squashBegin(o, x, y) {
+    const sq = o.sq;
+    if (!(sq > 0.002)) return false;
+    const ctx = this.ctx, by = y - o.radius;
+    ctx.save(); ctx.translate(x, by); ctx.scale(1 + TUNING.fx.squash.bulge * sq, 1 - sq); ctx.translate(-x, -by);
+    return true;
+  }
+
   _wheel3(o, tw, far) {
+    const tf = this._T, sq = this._squashBegin(o, (o.hx ?? o.x) + o.lz * tf.Dx, (o.hy ?? o.y) + o.lz * tf.Dy);
+    this._wheel3i(o, tw, far);
+    if (sq) this.ctx.restore();
+  }
+
+  _wheel3i(o, tw, far) {
     const ctx = this.ctx, tf = this._T, r = o.radius, st = o.steer || 0, cs = Math.cos(st), ss = Math.sin(st);
     const hx = (o.hx ?? o.x) + o.lz * tf.Dx, hy = (o.hy ?? o.y) + o.lz * tf.Dy;   // hub centre (pre-transform)
     const Ax = -ss + cs * tf.Dx, Ay = cs * tf.Dy;                   // axle direction per m (pre-transform)
@@ -2731,20 +2788,28 @@ export class Renderer {
       }
       ctx.fillStyle = far ? '#1d1e21' : '#33353a'; ctx.fill();
     };
-    lugs(0);
-    ctx.fillStyle = far ? '#121315' : '#1b1c1f';
-    {                                                                // tread: the sidewall disc swept along the axle = convex hull of
+    // tread blur (TUNING.render treadBlurW rad/s): a spinning tyre's lugs fade into a smeared band (drawn from ω, not ground speed)
+    const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1);
+    const hull = rr => {                                             // tread: the sidewall disc swept along the axle = convex hull of
       const F = TREAD_F;                                             // both sidewall ellipses (discs stepped along it left see-through
       let fi = 0;                                                    // gaps when a steered tyre turns edge-on)
       for (let wi = 0; wi < 2; wi++) for (let k = 0; k < 24; k++) {
-        const w = wi ? tw / 2 : -tw / 2, t = k * TAU / 24, u = Math.cos(t) * r, q = Math.sin(t) * r;
+        const w = wi ? tw / 2 : -tw / 2, t = k * TAU / 24, u = Math.cos(t) * rr, q = Math.sin(t) * rr;
         F[fi++] = hx + w * Ax + fa * u; F[fi++] = hy + w * Ay + q + fb * u;
       }
       ctx.beginPath(); hullPath(ctx, F, fi); ctx.fill();
-    }
+    };
+    if (bl > 0) ctx.globalAlpha = 1 - 0.85 * bl;
+    lugs(0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = far ? '#121315' : '#1b1c1f';
+    hull(r);
+    if (bl > 0) ctx.globalAlpha = 1 - 0.85 * bl;
     lugs(1);
+    if (bl > 0) { ctx.globalAlpha = 0.9 * bl; ctx.fillStyle = far ? '#1a1b1e' : '#2a2b2f'; hull(r + dT * 0.55); }   // blur band = the lugs smeared round
+    ctx.globalAlpha = 1;
     ctx.save(); ctx.translate(hx + out * tw / 2 * Ax, hy + out * tw / 2 * Ay); ctx.transform(fa, fb, 0, 1, 0, 0);
-    this._wheelFace(0, 0, o.angle, r, far);
+    this._wheelFace(0, 0, o.angle, r, far, bl);
     ctx.restore();
   }
 
@@ -2939,6 +3004,7 @@ export class Renderer {
     // front bumpers / guards sit ahead of the nose, i.e. behind the hood for this camera: far side + cross tubes
     // before the panels (pass 0) so the hood hides them, near side after (pass 1)
     const front = (sideFn, crossFn) => { if (pass === 0) { if (d3) sideFn(-1); crossFn(); } else sideFn(1); };
+    if (pass === 1 && st !== 'wedge') this._antenna(r, B, cb || fr, d3);
     if (st === 'jeep' && sh.winchMount) { const wm = sh.winchMount;
       front(z => this._tube([[wm[0] - 0.05, wm[1] - 0.15, z * (B + 0.1)], [wm[0] - 0.3, wm[1] - 0.15, z * (B + 0.12)]], 0, 0.08, C.trim),
         () => this._tube([[wm[0] - 0.05, wm[1] - 0.15, -B - 0.1], [wm[0] - 0.05, wm[1] - 0.15, B + 0.1]], 0, 0.11, C.trim)); }
@@ -2959,7 +3025,7 @@ export class Renderer {
       for (let i = 1; i <= 3; i++) { const x = lerp(cb.x0 + 0.15, cb.x1 - 0.35, i / 4); this._rpath([[x, yt + 0.02], [x, cb.y1 - 0.01]], B * 1.03); ctx.stroke(); }
       if (bd) {
         const xr = Math.min(bd.x0, fr.x0);
-        this._rslab([[xr - 0.16, bd.y0 + 0.02], [xr, bd.y0 + 0.02], [xr, bd.y0 + 0.42], [xr - 0.16, bd.y0 + 0.42]], -B * 0.85, -B * 0.4, '#4b5b2f');   // jerry can
+        { const cy = this._sec ? this._sec.cY.x : 0; this._rslab([[xr - 0.16, bd.y0 + 0.02 + cy], [xr, bd.y0 + 0.02 + cy], [xr, bd.y0 + 0.42 + cy], [xr - 0.16, bd.y0 + 0.42 + cy]], -B * 0.85, -B * 0.4, '#4b5b2f'); }   // jerry can
         this._tail = [xr, bd.y1 - 0.09, B * 0.9];                                         // tail lamps -> _atmoPost glow
         if (r.rear) for (const z of [-B * 0.9, B * 0.9]) this._rfill([[xr, bd.y1 - 0.14, z - 0.06], [xr, bd.y1 - 0.14, z + 0.06], [xr, bd.y1 - 0.04, z + 0.06], [xr, bd.y1 - 0.04, z - 0.06]], 0, '#b0201c');
         this._spareRear(xr, (bd.y0 + bd.y1) / 2 + 0.08, B * 0.3, R * 0.82, 0.24);
@@ -3065,9 +3131,19 @@ export class Renderer {
   }
 
   // -- vehicle -----------------------------------------------------------------------------------
-  _wheel(o, far) { this._wheelFace(o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0), o.angle, o.radius, far); }
+  _wheel(o, far) {
+    const sq = this._squashBegin(o, o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0));
+    this._wheelI(o, far);
+    if (sq) this.ctx.restore();
+  }
 
-  _wheelFace(x, y, angle, r, far) {
+  _wheelI(o, far) {
+    const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1);
+    this._wheelFace(o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0), o.angle, o.radius, far, bl);
+  }
+
+  /** Tyre side face; blur 0..1 = tread blur (lug ring fades into a smeared band above TUNING.render treadBlurW rad/s). */
+  _wheelFace(x, y, angle, r, far, blur = 0) {
     const ctx = this.ctx;
     ctx.save();
     ctx.translate(x, y);
@@ -3094,8 +3170,14 @@ export class Renderer {
           ctx.moveTo(c * rr + sn * w, sn * rr - c * w); ctx.lineTo(c * rr - sn * w, sn * rr + c * w);
         }
       }
+      if (blur > 0) ctx.globalAlpha = 1 - 0.85 * blur;
       if (pass === 0) { ctx.fillStyle = lug; ctx.fill(); }
       else { ctx.lineWidth = pass === 1 ? 0.014 : 0.012; ctx.strokeStyle = pass === 1 ? top : sipe; ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
+    if (blur > 0) {                                                  // smeared tread band (one stroke)
+      ctx.globalAlpha = 0.9 * blur; ctx.lineWidth = d * 0.9; ctx.strokeStyle = lug;
+      ctx.beginPath(); ctx.arc(0, 0, r + d * 0.4, 0, TAU); ctx.stroke(); ctx.globalAlpha = 1;
     }
     ctx.beginPath(); ctx.arc(0, 0, r - 0.015, 0, TAU); ctx.fillStyle = far ? '#101113' : '#1a1b1e'; ctx.fill();
     ctx.fillStyle = far ? '#151618' : '#222327';                    // sidewall shoulder lugs
@@ -3281,8 +3363,9 @@ export class Renderer {
   // -- particles ---------------------------------------------------------------------------------
   _spawn(kind, layer, col, x, y, vx, vy, life, size, grow, alpha, z = 0, vz = 0) {
     const f = this.fx, i = f.n;
-    if (i >= this.q.fx) return;
+    if (i >= this.q.fx || (kind === K.BLOB && (f.mud || 0) >= TUNING.render.mudMax)) return;   // pool caps: total q.fx, mud blobs mudMax (150)
     f.n++;
+    if (kind === K.BLOB) f.mud = (f.mud || 0) + 1;
     f.kind[i] = kind; f.layer[i] = layer; f.col[i] = col; f.stuck[i] = 0;
     f.x[i] = x; f.y[i] = y; f.vx[i] = vx; f.vy[i] = vy; f.z[i] = z; f.vz[i] = vz;
     f.life[i] = f.max[i] = life; f.size[i] = size; f.grow[i] = grow; f.alpha[i] = alpha;
@@ -3296,15 +3379,25 @@ export class Renderer {
       if (!o.grounded || !o.contacts.length) { f.acc[i] = 0; return; }
       const slip = Math.abs(o.slip), spin = Math.abs(o.omega) * o.radius, ex = slip - 0.45;
       if (ex <= 0) { f.acc[i] = 0; return; }
-      const sf = this.surfFx[o.surface] || this.surfFx.dirt || { kind: K.DUST, col: 0 };
-      f.acc[i] += dt * Math.min(42, ex * 9 + spin * 1.6);
+      const sf = this.surfFx[o.surface] || this.surfFx.dirt || { kind: K.DUST, col: 0 }, mud = sf.kind === K.BLOB;
+      // mud spray (Part 1): spawn rate = mudPerSlip x slip speed x mudDepth (surface dig); dust / chips / drops as before
+      f.acc[i] += dt * Math.min(42, mud ? TUNING.render.mudPerSlip * slip * (sf.dig || 0.6) * (0.7 + 0.3 * clamp((o.sink || 0) / TUNING.render.mudSinkRef, 0, 1)) : ex * 9 + spin * 1.6);
       const c = o.contacts[0], dir = o.slip > 0 ? -1 : 1;              // spinning forward throws material back
       let nx = c.nx, ny = c.ny; if (ny < 0) { nx = -nx; ny = -ny; }
       const layer = o.side === 'L' ? 1 : 0, sp = Math.min(slip, 10), D = this.dims;
       const zl = o.z ?? (D ? (o.side === 'R' ? D.h : -D.h) : 0), zw = D ? D.tw : 0, zo = o.side === 'R' ? 1 : -1;   // 2.5D lane
       while (f.acc[i] >= 1) {
         f.acc[i] -= 1;
-        if (f.n >= this.q.fx * 0.83) continue;
+        if (f.n >= this.q.fx * 0.83 || (mud && f.mud >= TUNING.render.mudMax)) continue;
+        if (mud) {                                                   // gear shapes it: L- heavy clumps thrown short, H a long rooster tail
+          const tl = clamp(((v.vCap || 15) * 3.6 - 7) / 48, 0, 1), cl = 1 - tl;
+          const back = (0.8 + sp * (0.25 + 0.6 * tl)) * (0.6 + R() * 0.7), up = (0.6 + R() * (1.2 + 2.2 * tl) + spin * 0.12 * tl);
+          const vx = dir * ca * back + nx * up, vy = dir * sa * back + ny * up;
+          const px = c.x + dir * ca * 0.12 + (R() - 0.5) * 0.15, py = c.y + 0.04 + R() * 0.06;
+          this._spawn(K.BLOB, layer, sf.col + (R() < 0.35 ? 1 : 0), px, py, vx, vy, 0.7 + R() * (0.5 + 0.5 * tl), (0.04 + R() * 0.05) * (1 + 0.9 * cl), 0, 0.95,
+            zl + (R() - 0.5) * zw, zo * R() * 0.9 + (R() - 0.5) * 0.6);
+          continue;
+        }
         const back = (1.2 + sp * 0.55) * (0.6 + R() * 0.7), up = (0.8 + R() * 2.2 + spin * 0.12);
         let vx = dir * ca * back + nx * up, vy = dir * sa * back + ny * up;
         const px = c.x + dir * ca * 0.12 + (R() - 0.5) * 0.15, py = c.y + 0.04 + R() * 0.06;
@@ -3323,11 +3416,11 @@ export class Renderer {
       const thr = v.throttle || 0, lug = Math.min(1, Number.isFinite(hc.lug) ? hc.lug : 0);
       const rate = 0.8 + thr * 7 + lug * 12 + (hc.engineHot ? 5 : 0) + (hc.cranking ? 20 : 0);
       f.acc[4] += dt * rate;
-      const tx = v.x + ca * st.x - sa * st.y1, ty = v.y + sa * st.x + ca * st.y1;
+      const iw = (this._idleW || 0) * TUNING.fx.body.idleSmoke, tx = v.x + ca * st.x - sa * st.y1 + iw, ty = v.y + sa * st.x + ca * st.y1 + iw * 0.5;   // idle: the pipe's puffs wobble a few mm
       const dark = thr > 0.6 || lug > 0.2 || hc.cranking;
       while (f.acc[4] >= 1) {
         f.acc[4] -= 1;
-        this._spawn(K.SMOKE, 1, dark ? 0 : 1, tx, ty, v.vx * 0.4 - ca * 0.3 + (R() - 0.5) * 0.25, v.vy * 0.4 + 0.7 + R() * 0.5,
+        this._spawn(K.SMOKE, 1, dark ? 0 : 1, tx, ty, (this._sec ? this._sec.mX.x : v.vx) * 0.4 - ca * 0.3 + (R() - 0.5) * 0.25, (this._sec ? this._sec.mY.x : v.vy) * 0.4 + 0.7 + R() * 0.5,
           0.9 + R() * 0.6, 0.05 + R() * 0.03, 0.22 + thr * 0.12, (0.05 + thr * 0.09 + lug * 0.14) * (hc.engineHot ? 1.3 : 1), zs, (R() - 0.5) * 0.3);
       }
     } else f.acc[4] = 0;
@@ -3383,6 +3476,7 @@ export class Renderer {
 
   _kill(i) {
     const f = this.fx, j = --f.n;
+    if (f.kind[i] === K.BLOB) f.mud--;
     if (i === j) return;
     f.x[i] = f.x[j]; f.y[i] = f.y[j]; f.vx[i] = f.vx[j]; f.vy[i] = f.vy[j]; f.life[i] = f.life[j]; f.max[i] = f.max[j];
     f.size[i] = f.size[j]; f.grow[i] = f.grow[j]; f.alpha[i] = f.alpha[j]; f.kind[i] = f.kind[j]; f.layer[i] = f.layer[j];
@@ -3418,7 +3512,54 @@ export class Renderer {
   }
 
   // -- game feel: camera trauma, impact bursts, slip / stress / rope-snap cues (pure visuals from getState()) -------
-  _kick(k) { const F = this.feel; if (k > 0) { F.trauma = Math.min(1, Math.max(F.trauma, k) + k * 0.25); try { this.onKick?.(k); } catch (_) { /* haptics optional */ } } }
+  /** Locker engaged: a short 2 CSS-px downward camera kick over 80 ms (TUNING.render lockKickPx / lockKickS), no trauma noise. */
+  lockKick() { this._lk = 0; }
+  /** Secondary motion (TUNING.fx.sec): second-order springs driven by the low-passed chassis acceleration (no allocation):
+   *  antenna whip tip (chassis frame x / y), cargo crate vertical bounce, exhaust-smoke carried velocity (lagged chassis velocity). */
+  _secUpdate(v, dt) {
+    const S = TUNING.fx.sec, e = this._sec || (this._sec = { ax: 0, ay: 0, pvx: v.vx || 0, pvy: v.vy || 0, aX: { x: 0, v: 0 }, aY: { x: 0, v: 0 }, cY: { x: 0, v: 0 }, mX: { x: v.vx || 0, v: 0 }, mY: { x: v.vy || 0, v: 0 } });
+    if (!(dt > 0)) return;
+    const c = Math.cos(v.angle), sn = Math.sin(v.angle), vx = v.vx || 0, vy = v.vy || 0;
+    let wx = (vx - e.pvx) / dt, wy = (vy - e.pvy) / dt; e.pvx = vx; e.pvy = vy;
+    if (Math.abs(wx) > 60 || Math.abs(wy) > 60) wx = wy = 0;                     // respawn / recover jump
+    const k = 1 - Math.exp(-dt / S.accTau);
+    e.ax += ((c * wx + sn * wy) - e.ax) * k; e.ay += ((-sn * wx + c * wy) - e.ay) * k;   // chassis-frame acceleration of the base (x fwd, y up)
+    const wa = TAU * S.antHz, wc = TAU * S.cargoHz, n = Math.max(1, Math.ceil(dt / 0.008)), h = dt / n;
+    for (let i = 0; i < n; i++) {                                                // inertial force opposes the base acceleration (2nd order, sub-stepped)
+      e.aX.v += (-S.antGain * e.ax - wa * wa * e.aX.x - 2 * S.antZeta * wa * e.aX.v) * h; e.aX.x = clamp(e.aX.x + e.aX.v * h, -S.antMax, S.antMax);
+      e.aY.v += (-S.antGain * e.ay - wa * wa * e.aY.x - 2 * S.antZeta * wa * e.aY.v) * h; e.aY.x = clamp(e.aY.x + e.aY.v * h, -S.antMax * 0.4, S.antMax * 0.4);
+      e.cY.v += (-S.cargoGain * e.ay - wc * wc * e.cY.x - 2 * S.cargoZeta * wc * e.cY.v) * h; e.cY.x = clamp(e.cY.x + e.cY.v * h, -S.cargoMax, S.cargoMax);
+    }
+    const om = omegaForLag(S.smokeLag, 0.9);                                     // smoke keeps the truck's old velocity, then settles
+    springStep(e.mX, vx, dt, om, 0.9); springStep(e.mY, vy, dt, om, 0.9);
+  }
+
+  /** Antenna whip on the rear of the cab (not the wedge): a cantilever curve whose tip follows the spring. Chassis frame, drawn in _rig pass 1. */
+  _antenna(r, B, cb, d3) {
+    const e = this._sec, P = this._antP || (this._antP = [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]), L = 1.15;
+    if (!e || !cb) return;
+    const bx = cb.x0 + 0.14, by = cb.y1 - 0.02;
+    for (let i = 0; i < 5; i++) { const u = i / 4, c = u * u; P[i][0] = bx - 0.05 * u + e.aX.x * c; P[i][1] = by + L * u * (1 - 0.18 * Math.abs(e.aX.x) * u) + e.aY.x * c * 0.5; }
+    this._tube(P, d3 ? B * 0.82 : 0, 0.022, '#1a1b1e');
+  }
+
+  /** Per-wheel tyre squash o.sq (0..max): target from load vs the static share, one-pole smoothed (no allocation). */
+  _sqUpdate(v, dt) {
+    const Q = TUNING.fx.squash, S = this._sqS || (this._sqS = new Float32Array(4)), st = (v.weightN || 0) / 4, k = 1 - Math.exp(-dt / Q.tau);
+    for (let i = 0; i < v.wheels.length && i < 4; i++) {
+      const o = v.wheels[i]; S[i] += (squashTarget(o.load || 0, st, o.grounded, Q) - S[i]) * k; o.sq = S[i];
+    }
+  }
+  _kick(k, silent = false, cap = 1) { const F = this.feel; if (k > 0) { F.trauma = Math.min(cap, Math.max(F.trauma, k) + k * 0.25); if (!silent) try { this.onKick?.(k); } catch (_) { /* haptics optional */ } } }
+  /** Part 2 impact event effect (fx.js createImpactFx record): camera shake (clamped to TUNING.fx.camera shakeMax, no haptic here: the
+   *  glue plays eff.vib) + a dust puff at that wheel next frame. Also blocks the state-edge kick of the same hit (per-wheel cooldown). */
+  impact(eff) {
+    if (!eff) return;
+    const F = this.feel; this._impLast = eff;                         // (debug overlay line)
+    this._kick(eff.trauma, true, TUNING.fx.camera.shakeMax);
+    const w = eff.wheel & 3; F.cool[w] = Math.max(F.cool[w], 0.18);
+    this._impDust[w] = Math.max(this._impDust[w], eff.dust);
+  }
   _flash(a, col) { const F = this.feel; if (a > F.flash) { F.flash = Math.min(0.6, a); F.flashCol = col; } }
 
   /** Screen-px camera offset: trauma² × amplitude × smooth two-sine noise (4-8 Hz); trauma decays ~0.55 s from full. */
@@ -3429,6 +3570,10 @@ export class Renderer {
     const a = F.trauma * F.trauma * Math.min(this.w, this.h) * 0.013 * this.shakeScale, t = F.t;
     o[0] = a * (0.7 * Math.sin(t * 29.3 + F.ph[0]) + 0.3 * Math.sin(t * 47.9 + F.ph[1]));
     o[1] = a * (0.7 * Math.sin(t * 33.1 + F.ph[1]) + 0.3 * Math.sin(t * 51.7 + F.ph[0]));
+    if (this._lk != null) {                                         // locker clunk: one half-sine dip
+      const Z = TUNING.render, u = this._lk / Z.lockKickS;
+      if (u >= 1) this._lk = null; else { o[1] += Math.sin(Math.PI * u) * Z.lockKickPx * (this.dpr || 1) * (this.shakeScale ?? 1); this._lk += dt; }
+    }
     return o;
   }
 
@@ -3465,6 +3610,10 @@ export class Renderer {
       this._burst(cc.x, cc.y, d3 ? v.z || 0 : 0, cc.nx, cc.ny, cc.surface, cv, /rock|stone|boulder|gravel/.test(cc.surface || '') || cv > 4);
     }
     v.wheels.forEach((o, i) => {
+      if (this._impDust[i] > 0) {                                    // impact event dust puff at the tyre's contact (or under the hub)
+        const c = o.contacts[0], n = this._impDust[i]; this._impDust[i] = 0;
+        if (c) this._burst(c.x, c.y, zOf(o), c.nx, c.ny, c.surface, n / 2.2, false); else this._burst(o.x, o.y - o.radius, zOf(o), 0, 1, o.surface, n / 2.2, false);
+      }
       // tyre landing / rock strike: vn > 2.4 m/s
       let wv = 0, wc = null;
       for (const c of o.contacts) if (c.vn > wv) { wv = c.vn; wc = c; }
@@ -3659,10 +3808,10 @@ export class Renderer {
       `RPM ${pad(f0(v.rpm), 4)} Te ${pad(f0(v.engineTorque), 3)} Tw ${pad(f0(v.wheelTorque), 5)} N·m ${v.gear} ${v.fourWD ? '4WD' : '2WD'}${v.lockF ? ' FL' : ''}${v.lockR ? ' RL' : ''}`,
       `v ${pad(f1(v.speed), 5)} m/s pitch ${pad(f0(v.angle * 57.2958), 4)}° CoM ${f1(v.com.x)},${f1(v.com.y)}`,
       `z ${pad((v.z || 0).toFixed(2), 5)} m yaw ${pad(f0((v.yaw || 0) * 57.2958), 3)}° steer ${pad(f0((v.steer || 0) * 57.2958), 3)}°`,
-      'whl  w r/s   T Nm  N kN slip susp surf',
+      'whl  w r/s   T Nm  N kN slip susp sink sq% surf',
     ];
     for (const o of v.wheels) {
-      lines.push(`${o.name.replace('front', 'F').replace('rear', 'R').padEnd(3)} ${pad(f1(o.omega), 6)} ${pad(f0(o.driveTorque), 6)} ${pad(f1(o.load / 1000), 5)} ${pad(f1(o.slip), 4)} ${pad(f0(o.compression * 100), 3)}% ${o.surface || 'air'} z${(o.z || 0).toFixed(2)}`);
+      lines.push(`${o.name.replace('front', 'F').replace('rear', 'R').padEnd(3)} ${pad(f1(o.omega), 6)} ${pad(f0(o.driveTorque), 6)} ${pad(f1(o.load / 1000), 5)} ${pad(f1(o.slip), 4)} ${pad(f0(o.compression * 100), 3)}% ${pad(f0((o.sink || 0) * 100), 3)}cm ${pad(f1((o.sq || 0) * 100), 3)} ${o.surface || 'air'} z${(o.z || 0).toFixed(2)}`);
     }
     const h = v.hardcore;
     if (h) lines.push(`AX F ${f0(h.axleStress[0] * 100)}%${h.axleBroken[0] ? ' SNAP' : ''} R ${f0(h.axleStress[1] * 100)}%${h.axleBroken[1] ? ' SNAP' : ''} XF ${f0(h.xferHeat * 100)}%${h.xferHot ? ' HOT' : ''} ENG ${f0(h.engineHeat * 100)}%${h.engineHot ? ' HOT' : ''}${h.stalled ? ' STALL' : ''} lug ${f0(h.lug * 100)}%`,
@@ -3671,7 +3820,9 @@ export class Renderer {
     lines.push(wn.attached
       ? `WINCH ${f1(wn.length)}m T ${f1(wn.tension / 1000)} pk ${f1(wn.peakTension / 1000)} stall ${f0(wn.maxPull / 1000)} brk ${f0(wn.breakTension / 1000)} kN`
       : `WINCH ${wn.broken ? 'ROPE BROKEN' : 'free'} (max ${f0(wn.maxLength)}m)`);
+    if (this._impLast) lines.push(`impact ${this._impLast.kind} k ${f1(this._impLast.k * 10) / 10} shake ${f1(this._impLast.trauma * 10) / 10} dust ${this._impLast.dust}`);
     lines.push(`fps ${f0(info.fps || 0)} fx ${this.fx.n}/${FX_MAX} steps ${info.steps ?? 0} t ${f1(info.time || 0)}s`);
+    if (info.physMs != null) lines.push(`phys ${info.physMs.toFixed(2)} ms/frame (peak ${(info.physPeak || 0).toFixed(1)}, budget 4)`);
     ctx.font = `${fs}px ui-monospace, Menlo, Consolas, monospace`;
     ctx.textBaseline = 'top';
     let wmax = 0;

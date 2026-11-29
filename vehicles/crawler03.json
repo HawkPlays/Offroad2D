@@ -221,7 +221,7 @@
   "lowRatio": 57,
   "highRatio": 20,
   "highTorque": 0.55,
-  "lowMult": 2.2,
+  "lowMult": 2.2, "torqueScale": 0.92,
   "lowSpeed": 0.35,
   "lowBrake": 1.0,
   "efficiency": 0.9

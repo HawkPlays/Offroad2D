@@ -5,16 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#101216">
+  <link rel="manifest" href="manifest.webmanifest">
   <!-- the game is already dark: browser "dark sites" modes (Samsung Internet, Brave / Chrome auto-dark) must not recolour it -->
   <meta name="color-scheme" content="dark">
   <meta name="darkreader-lock">
-  <title>Offroad2D</title>
+  <title>LOCK THE DIFF</title>
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <canvas id="game"></canvas>
   <div id="hud"></div>
-  <div id="start" class="overlay"><h1>OFFROAD2D</h1><p>Loading…</p></div>
+  <div id="start" class="overlay"><h1>LOCK THE DIFF</h1><p>Loading…</p></div>
   <div id="rotate" class="overlay"><h1>↻</h1><p>Rotate your phone to landscape.</p></div>
 
   <script>
@@ -37,12 +38,15 @@
     // Glue only: menu -> content JSON -> input -> vehicle.controls -> physics.step -> renderer.draw. Logic lives in ./engine/.
     window.o2dBooted = true;   // imports below resolved (they are hoisted)
     import { PhysicsWorld } from './engine/physics.js';
+    import { TUNING } from './engine/tuning.js';
     import { Vehicle } from './engine/vehicle.js';
     import { Renderer } from './engine/renderer.js';
     import { createHud, createMenu } from './engine/hud.js';
     import { createAudio } from './engine/audio.js';
     import { mergeManifest } from './engine/manifest.js';
+    import { createImpactFx } from './engine/fx.js';
 
+    const impactFx = createImpactFx();
     const $ = id => document.getElementById(id);
     const q = new URLSearchParams(location.search);
     const cache = new Map();
@@ -101,6 +105,7 @@
     function build() {                                              // fresh world + truck + renderer scene (run start and the start-screen preview)
       if (car) car.destroy();
       phys = new PhysicsWorld(level);
+      impactFx.reset();
       car = new Vehicle(phys, cfg, level.spawn);
       dyn = phys.getDynamic();
       renderer.setAtmosphere(q.get('atmo'));                         // day / dusk / overcast / night: random each playthrough (?atmo= pins)
@@ -207,6 +212,15 @@
       'damage': e => e.stalled ? ['crashStall'] : e.body + e.shock > 0.08 ? ['crash', Math.min(1, (e.body + e.shock) * 4)] : null,
       'axle-snap': () => ['snap'], 'winch-break': () => ['rope'], 'bridge-break': () => ['bridge'],
       'stall': () => ['stall'], 'crank-cough': () => ['cough'], 'start': () => ['catch'], 'restart': () => ['catch'],
+      'lock-engage': () => ['commit'], 'shift-blocked': () => ['toggle'],
+    };
+    // drivetrain cues (Part 1): a locker engaging = 2 px / 80 ms camera kick + clunk + HUD icon pulse; a shift refused at speed
+    // = the H-gate knob springs back to the engaged slot with a red flash + grind
+    const CUE = {
+      'lock-engage': e => { renderer.lockKick?.(); hud.lockEngaged?.(e); },   // clunk: audio shifts() on the engaged-state edge
+      'shift-blocked': e => { hud.shiftBlocked?.(e); audio.shift?.('blocked', e); },
+      // Part 2 impact events (bump stop / droop strap / rock hit) -> camera shake + dust puff + thud + short vibrate; one per kind per 80 ms
+      'impact': e => { const f = impactFx.handle(e, phys.time); if (f && running && !paused) { renderer.impact(f); audio.impact?.(f); hud.haptic(f.vib, f.vibK); } },
     };
     renderer.onKick = k => { if (running && !paused && k >= 0.12) hud.haptic('thump', Math.min(1, k / 0.6)); };   // hard landings / strikes
 
@@ -215,6 +229,10 @@
       sel => launch(sel), sel => preview(sel, true),
       { onMenu: () => hud.pause(), blocked: () => hud.paused });   // MENU pill / Esc: settings panel (steering, cam, sizes, mute)
     // START (menu) and NEXT (finish panel: same truck, next manifest level) -> load JSON, fresh run world
+    // one-time fallback: first touch/click enters fullscreen if START hasn't already (passive, never blocks taps)
+    { const fs = () => { document.removeEventListener('pointerdown', fs, true); document.removeEventListener('touchstart', fs, true);
+        try { if (!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (_) {} };
+      document.addEventListener('pointerdown', fs, { capture: true, passive: true }); document.addEventListener('touchstart', fs, { capture: true, passive: true }); }
     async function launch(sel) {
       audio.unlock();                                               // the START tap is the gesture that may start audio
       try { document.fullscreenElement || document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (_) {}
@@ -248,15 +266,26 @@
     addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 250));
 
     let last = performance.now(), fps = 60;
+    // physics cost per drawn frame (Part 2: budget 4 ms on a mid-range phone): EMA + worst of the last 2 s, logged to the console
+    // every 10 s (and whenever a 2 s window's mean is over budget); window.offroad.physMs; drawn in the DEBUG overlay
+    const PHYS_BUDGET = 4, pm = { ema: 0, max: 0, sum: 0, n: 0, t0: performance.now(), log: 0 };
+    function physLog(ms) {
+      pm.ema += (ms - pm.ema) * 0.05; pm.sum += ms; pm.n++; if (ms > pm.max) pm.max = ms;
+      const t = performance.now();
+      if (t - pm.t0 < 2000) return;
+      const avg = pm.sum / pm.n;
+      if (avg > PHYS_BUDGET || t - pm.log > 10000) { console.log(`[physics] ${avg.toFixed(2)} ms/frame avg, ${pm.max.toFixed(2)} max (budget ${PHYS_BUDGET} ms)${avg > PHYS_BUDGET ? ' OVER BUDGET' : ''}`); pm.log = t; }
+      pm.avg = avg; pm.peak = pm.max; pm.sum = 0; pm.n = 0; pm.max = 0; pm.t0 = t;
+    }
     function frame(now) {
       requestAnimationFrame(frame);
       // frame pacing: never draw faster than 60 (physics is fixed 1/60 s with no render interpolation, so 90/120 Hz
       // screens only alternated 0 / 1 steps = judder); AUTO last resort caps 30 (skip callbacks; dt spans the skipped ones)
       const cap = renderer.frameCap || 60;
       if (now - last < 1000 / cap - 6) return;                      // -6 ms: 120 Hz -> every 2nd vsync, 90 Hz still draws each one
-      let dt = Math.min(0.25, (now - last) / 1000); last = now;
-      // vsync snap: rAF timestamps wobble around 16.7 ms; unsnapped the step accumulator sometimes ran 0 then 2 steps =
-      // a visible hitch at speed. Within ±2.5 ms per frame of a whole number of 1/60 s frames -> exactly that many steps
+      let dt = Math.min(TUNING.sim.maxFrameDt, (now - last) / 1000); last = now;   // frame dt clamp (0.05 s): a hitch slows the sim, never explodes it
+      // vsync snap: rAF timestamps wobble around 16.7 ms; unsnapped the step accumulator sometimes ran 1 then 3 steps =
+      // a visible hitch at speed. Within ±2.5 ms per frame of a whole number of 1/60 s frames -> exactly 2 base steps (120 Hz) each
       const nf = Math.round(dt * 60);
       if (nf >= 1 && nf <= 4 && Math.abs(dt - nf / 60) < 0.0025 * nf) { dt = nf / 60; phys && (phys.accumulator = Math.min(phys.accumulator, 0.004)); }
       if (!car) return;
@@ -301,17 +330,20 @@
     }
     function tick(dt) {
       const s = hud.state, c = car.controls;
-      throttle = s.gas > throttle ? Math.min(s.gas, throttle + dt * 3.5) : s.gas;   // ramp up to the analog pedal (~0.3 s to full), drop instantly
+      throttle = s.gas;                                            // raw pedal: the vehicle ramps it per gear (TUNING.gears ramp)
       c.throttle = throttle; c.brake = s.brake; c.winch = s.winch; c.steer = s.steer;
       c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.gate = s.gate;   // H-gate slot (H L+ L L- N R): the vehicle commits it at a stop
       c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
 
-      const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/60 s steps, frame dt clamped (frozen behind LEVEL FAILED)
+      const pt0 = performance.now();
+      const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/120 s steps (2 world sub-steps each), frame dt clamped (frozen behind LEVEL FAILED)
+      physLog(performance.now() - pt0);                            // physics ms per frame (budget PHYS_BUDGET 4 ms)
       for (const e of phys.events.splice(0)) {
         if (e.type === 'fell-off' && !failed && !finished) failed = { at: phys.time, x: e.x, side: e.side, shown: false };
         if (e.type === 'bridge-break') broke = { y: e.y, x: e.x };
         const t = TOAST[e.type] && TOAST[e.type](e); if (t) hud.toast(t);
         const hp = HAPTIC[e.type] && HAPTIC[e.type](e); if (hp) hud.haptic(...hp);
+        if (CUE[e.type]) CUE[e.type](e);
       }
 
       const v = car.getState();
@@ -374,15 +406,17 @@
         }
       }
       if (dt > 0) fps += (1 / dt - fps) * 0.05;
-      renderer.draw({ vehicle: v, dyn: phys.getDynamic(dyn), debug: false, cam: s.cam, dt, spot: finished ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge } });
+      renderer.draw({ vehicle: v, dyn: phys.getDynamic(dyn), debug: false, cam: s.cam, dt, spot: finished ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge, physMs: pm.ema, physPeak: pm.peak } });
       hud.update(v, cfg.engine.redlineRpm);
       audio.setMuted(s.mute);
       audio.update(v, dt, cfg.engine);
     }
     requestAnimationFrame(frame);
+    // hidden tab: rAF stops; on return restart the frame clock (no catch-up burst) and drop any partial step
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); if (phys) phys.accumulator = 0; } });
 
     for (const type of ['pointerup', 'keydown']) addEventListener(type, () => { if (running) audio.unlock(); });   // re-resume after interruptions
-    window.offroad = { get phys() { return phys; }, get car() { return car; }, renderer, hud, audio, menu, manifest };   // console debugging
+    window.offroad = { get phys() { return phys; }, get car() { return car; }, get physMs() { return { ema: pm.ema, avg: pm.avg, peak: pm.peak }; }, renderer, hud, audio, menu, manifest };   // console debugging
   </script>
 </body>
 </html>

@@ -1,0 +1,11 @@
+{
+  "name": "LOCK THE DIFF",
+  "short_name": "LOCK THE DIFF",
+  "id": "./index.html",
+  "scope": "./",
+  "start_url": "./index.html",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#101216",
+  "theme_color": "#101216"
+}

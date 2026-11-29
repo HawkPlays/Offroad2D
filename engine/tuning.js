@@ -1,0 +1,203 @@
+// engine/tuning.js — the ONE tuning object for the drivetrain / gearing / traction spec (Part 1) + sim timing + render scale.
+// Pure data (no DOM, no planck): physics.js, vehicle.js, renderer.js, audio.js, hud.js and index.html read it.
+// SI units everywhere (m, kg, s, N, rad); km/h only in the human-facing gear table (converted by kmh()).
+// Every number here is a starting value to tune (spec: "Off-Road Drivetrain and Suspension Spec", part 1).
+export const kmh = v => v / 3.6;
+
+export const TUNING = {
+  // -- simulation timing: fixed base step + accumulator, independent of display refresh (60 / 90 / 120 Hz) ----------------
+  sim: {
+    hz: 120,            // base fixed step (vehicle logic, lanes, winch, logs, ruts, bridges, events)
+    substeps: 2,        // planck world solve (tyre contacts + suspension joints + driveline) runs 2 × per base step = 240 Hz
+    maxFrameDt: 0.05,   // s: a frame's dt is clamped to this (tab hidden / hitch: the sim slows instead of exploding)
+  },
+
+  // -- render scale ----------------------------------------------------------------------------------------------------
+  render: {
+    PX_PER_M: 40,       // CSS px per metre at zoom 1.0 on the reference view height below (drawing is the only px conversion)
+    refViewPx: 332,     // reference CSS view height: 332 / 40 = 8.3 m visible (scaled with the screen so every phone frames alike)
+    zoomMin: 0.75,      // camera zoom at zoomAtKmh (1.0 at a standstill): zooms out smoothly with speed to see ahead
+    zoomAtKmh: 55,
+    zoomTau: 0.6,       // s: zoom follows the (low-passed) speed — no pumping on bumps
+    pitchGain: 1.75,    // render only: body pitch relative to the axle line is drawn x this (physics angle unchanged)
+    lockKickPx: 2,      // lock engage: camera kick (CSS px) ...
+    lockKickS: 0.08,    // ... over this many seconds
+    treadBlurW: 15,     // rad/s: tread-blur band drawn over the lugs above this wheel speed (full at treadBlurW + treadBlurSpan)
+    treadBlurSpan: 10,
+    mudMax: 150,        // live mud particles (clumps / rooster tail) cap — inside the renderer's per-tier FX cap
+    mudSinkRef: 0.12,   // m of drag sink at which the mud spray is at full depth (rate ×(0.7 … 1.0) with the sink)
+    mudPerSlip: 8,      // mud spray spawn rate per tyre = mudPerSlip × slip speed (m/s) × mudDepth (surface dig) per second
+  },
+
+  // -- gearing: every gear = wheel-torque multiplier (× the truck's own H wheel torque) + a SURFACE-SPEED CAP -------------
+  //   vCap     no driven wheel spins faster than vCap / r (per wheel: an unloaded open-diff wheel flares up to it, no further)
+  //   ramp     s for the applied throttle to rise 0 -> 1 (release is instant)
+  //   brakeG   in-gear engine braking (g of the whole truck's weight, at the wheels) when off the gas / over the cap
+  //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to vCap (engine pitch per gear)
+  gears: {
+    'L-': { torque: 5.0, vCapKmh: 7,  ramp: 0.6,  brakeG: 0.25 },
+    L:    { torque: 3.0, vCapKmh: 16, ramp: 0.4,  brakeG: 0.18 },
+    'L+': { torque: 1.8, vCapKmh: 30, ramp: 0.25, brakeG: 0.10 },
+    H:    { torque: 1.0, vCapKmh: 55, ramp: 0.12, brakeG: 0.04 },
+    R:    { torque: 3.0, vCapKmh: 10, ramp: 0.4,  brakeG: 0.18, ratioOf: 'L' },
+    N:    { torque: 0,   vCapKmh: 0,  ramp: 0.12, brakeG: 0 },
+  },
+  // H lug penalty: below lugKmh of driven tread speed (engine rpm in H; a truck stuck with its wheels spinning fast is not lugging) the H torque is × lugMul (ramps back to 1 over lugBlendKmh above it: no 2.5× torque step);
+  // on a climb steeper than sputterDeg with > sputterGas throttle it also sputters (power × (1 − sputterCut) in ~0.1 s slots)
+  lug: { lugKmh: 15, lugMul: 0.4, lugBlendKmh: 2, sputterDeg: 15, sputterGas: 0.5, sputterChance: 0.45, sputterCut: 0.35 },
+
+  // -- shifting (H-gate slots and the legacy controls.range) ---------------------------------------------------------------
+  //   L- / L / L+ swap any time, at any speed. H <-> any L: |v| <= hiLoKmh AND gas <= offGas. Into / out of R: |v| <= revKmh.
+  //   A request above its gate waits as pendingRange (gate pulses) while |v| <= gate × pendBand; faster = BLOCKED
+  //   (event 'shift-blocked', the HUD knob springs back to the engaged slot) — re-request once slow enough.
+  shift: { hiLoKmh: 8, offGas: 0.05, revKmh: 3.5, pendBand: 1.5 },
+
+  // -- 4WD (part-time: the centre locks with it — there is no separate centre-lock control) --------------------------------
+  //   Off = rear-driven only, fronts free-roll. Toggle any time up to maxKmh, except while a wheel is airborne AND
+  //   spinning > airSpin m/s off ground speed (engagement waits). Hard ground: rolling drag × (1 + drag); fuel × fuel;
+  //   steering rack slew × rack and a firmer HUD steering feel (+steerLoad): 2WD steers lighter. Traction capacity
+  //   (~+40 %) is not a multiplier: it comes from driving the front axle too (tests measure it).
+  fourWD: { maxKmh: 72, airSpin: 6, drag: 0.05, fuel: 1.12, rack: 0.85, steerLoad: 0.2 },
+
+  // -- diff lockers (F, R). Open = equal split, torque limited by the weaker side (≈ 2·min C); locked = wL = wR (the grippy
+  //   side takes it, ≈ C_near + C_far) — both solved inside the planck velocity solver (DrivelineJoint).
+  //   F needs 4WD (undriven axle). Electronic-locker auto-out: above offKmh a requested lock disengages (HUD icon flashes)
+  //   and re-engages below onKmh. Hard ground only (not mud / snow): yaw rate × yawF / yawR / yawAll (F+R+4WD) and
+  //   rolling drag × (1 + scrub per engaged lock).
+  locks: { offKmh: 20, onKmh: 18, yawF: 0.85, yawR: 0.90, yawAll: 0.70, scrub: 0.08 },
+
+  // -- surfaces: soft = no 4WD / locker hard-ground penalties (mud, bog, clay, snow, sand, water) -------------------------
+  softSurface: /mud|bog|clay|snow|sand|swamp|silt|water|river|ford/,
+
+  // -- traction / slip (per tyre): Fx = N·μ·f(λ), λ = s / max(|v|, vMin), s = contact-patch slip speed ---------------------
+  //   planck friction is Coulomb, so the rising side (λ < peak) is the solver's stick; past the peak μ × f falls (smooth)
+  //   to the surface tail at λ >= tailAt. Tail by surface name (rock / mud class regexes), else dirt; level surfaces may
+  //   set `tail`. tau = low-pass on the patch slip (no stick/slip chatter).
+  slip: { peak: 0.2, tailAt: 0.6, vMin: 2, tau: 0.08, tail: { rock: 0.9, dirt: 0.75, mud: 0.55 },
+    rock: /rock|stone|boulder|slab|ledge|granite|concrete/, mud: /mud|bog|clay|swamp|silt|snow/ },
+
+  // -- mud digging: sink += kDig · max(0, s − slip0) · mudDepth · (load share) dt per rut cell under the tyre (physics RUT);
+  //   sink lowers the wheel (the rut is a real hole) and rolling resistance × (1 + rrSink · sink / r)
+  // kDig 0.1 -> 0.025 + maxRate 0.18 -> 0.3 m/s (2026-11-28): the old 0.18 m/s cap clipped H to ~1.6x L- (spec: ~10x); now ~10x
+  // Part 2: the drag sink of a tyre follows the rut under it up at once, but once the tread stops spinning (s < slip0) it only
+  // recovers at `recover` m/s (mud clinging to the carcass / suction): easing off right after a dig still drags (spinning: no recovery)
+  dig: { kDig: 0.025, slip0: 0.8, maxRate: 0.3, rrSink: 6, recover: 0.05 },
+
+  // ======================================== Part 2: terrain / suspension / weight / variance ===============================
+  // -- two-lane terrain: each axle has a near (+z) and a far (−z) contact patch on its own lane collider (physics addLane)
+  //   laneZ       nominal lane offset (m) the per-level cross-height laneOffset(x) is defined at: level `laneOffset`
+  //               [[x, h], ...] (piecewise linear, default 0 = existing levels unchanged) = near-lane height − far-lane height
+  //               at z = ±laneZ; applied as a linear cross-slope, held flat past |z| = camberEdge
+  //   polygons    rock polygons may set `lane: 'near' | 'far' | 'both'` (default both): only that half's tyres touch them
+  terrain: { laneZ: 0.8, camberEdge: 1.9 },
+
+  // -- corner suspension (vehicle.js _suspension): a rigid chassis on 4 corner springs (near / far per axle) -> heave, pitch
+  //   (planck chassis) and roll (vehicle DOF). Every number is DERIVED per truck from its chassis mass, COM and axle x:
+  //   m_corner = sprung corner mass (static axle load split / 2); k0 = m_corner (2π hz)²; the preload at full droop puts the
+  //   static load at `sag` of travel (if that would need a negative preload the corner frequency drops until it is 0)
+  //   minPreload  the spring still pushes >= this share of the corner weight at full droop (a lifted axle FALLS to the strap
+  //             and clunks; a long-travel truck that would need ~0 preload for its sag gets a slightly softer corner instead)
+  //   prog      progressive rate: k(x) = k0 (1 + prog (x / travel)²), x = compression from full droop
+  //   bumpAt / bumpK   bump stop: + bumpK·k0 from bumpAt of travel; the travel end itself is a hard stop
+  //   zetaBump / zetaRebound   damping c = ζ · 2 sqrt(k0 m_corner), bump (compressing) / rebound (extending)
+  //   digressV / digress  above digressV m/s the damper slope falls by `digress` (digressive valving)
+  //   unsprung  wheel + axle mass per corner as a share of m_corner (the wheel body)
+  //   tireK / tireZeta / tireMax  tyre spring = soft contact (planck patch): kt = tireK·k0, damping ζ on the unsprung mass,
+  //             soft up to tireMax·radius of deflection (then rigid: the carcass bottoms on the rim)
+  //   rollMax   roll angle clamp (rad, safety); rollI × the derived roll inertia (pitch inertia × (W² + H²)/(L² + H²))
+  suspension: { hz: 1.3, sag: 0.275, minPreload: 0.25, prog: 1.8, bumpAt: 0.9, bumpK: 8, zetaBump: 0.3, zetaRebound: 0.7, digressV: 0.5, digress: 0.5,
+    unsprung: 0.08, tireK: 8, tireZeta: 0.3, tireMax: 0.12, rollMax: 0.45, rollI: 1 },
+
+  // -- weight transfer (vehicle.js DrivelineJoint): tyre forces act at the contact patches below the COM (planck), plus the
+  //   drive-reaction torque on the sprung body tau = driveReaction × total wheel torque (the axle housings / links carry the
+  //   rest into the ground): nose lifts under drive (L- most, slowly with its ramp), dips under engine braking
+  //   gearMul   per-gear multiplier on that reaction (extra torque on top of driveReaction, applied to the chassis only):
+  //             Low gears lift the nose more (L- most), H unchanged; pitchTau = low-pass (s) of the extra torque per gear: L- builds slowly
+  //   engBrake  engine-braking dive (same path as the H brake dive, _brakeDive): nose-down torque = gain[gear] x mass x brakeG*g x COM height,
+  //             faded in with speed (smoothstep v0..v1 m/s, crawl speeds count), eased by `ease` s; gain = per-gear scale (L- strongest)
+  weight: { driveReaction: 0.35,
+    gearMul: { 'L-': 3.8, L: 1.3, 'L+': 1.1, H: 1.0, R: 1.3, N: 1 },
+    pitchFade: [0.07, 0.26],   // extra (gearMul) torque fades out as the nose is already up: 4° -> 15° chassis pitch (rad): steep faces keep the front loaded
+    pitchTau: { 'L-': 0.2, L: 0.12, 'L+': 0.08, H: 0.04, R: 0.12, N: 0.04 },
+    engBrake: { gain: { 'L-': 1.0, L: 0.8, 'L+': 0.6, H: 0.4, R: 0.8, N: 0 }, v0: 0.05, v1: 0.5, ease: 0.15 } },
+
+  // -- Part 3 feel / visuals / audio (render + sound only: nothing here feeds back into the physics) -----------------------
+  //   camera   spring follow: critically damped 2nd-order spring (zeta), lag = the steady-state trail behind a constant-speed
+  //            target (2·zeta/omega); look-ahead = lookBase + lookSpeed·speed (m, clamped ±lookMax) in the direction of travel;
+  //            shakeMax clamps the total trauma 0..1 (shake ∝ trauma²)
+  //   impact   per 'impact' event kind (Part 2: bump | droop | rock): strength k = clamp(½(speed/refV + impulse/refI), 0, 1);
+  //            events with k < minK are dropped; one effect per KIND per minGap s (no spam); trauma = camera shake added,
+  //            dust = puff count at the wheel, snd = audio.impact kind, vib = haptic kind (+ k)
+  //   squash   tyre squash 5-8 %: s = clamp(min·load/staticLoad, 0, max) smoothed over tau s (height × (1 − s), width × (1 + s/2))
+  //   sec      second-order springs (render): antenna whip, cargo crate bounce; chassis acceleration low-passed over accTau s, exaggerated
+  //            by antGain / cargoGain (a crawl's 1-3 m/s² must show); smokeLag = exhaust smoke carried-velocity lag (s)
+  fx: {
+    camera: { lag: 0.15, zeta: 1, lookBase: 1.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6 },
+    impact: { minGap: 0.08,
+      bump:  { refV: 3,   refI: 300, minK: 0.1, trauma: 0.42, dust: 7, snd: 'bump',  vib: 'thump', vibK: 0.9 },
+      droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },
+      rock:  { refV: 5,   refI: 100, minK: 0.1, trauma: 0.3,  dust: 5, snd: 'rock',  vib: 'thump', vibK: 0.6 } },
+    squash: { min: 0.09, max: 0.16, bulge: 0.8, tau: 0.05 },
+    //   body    render-only body motion applied to the drawn chassis (camera and physics untouched):
+    //           rev tilt = engine torque reaction: roll ×(−1: near side up) revRollDeg · f, nose lift revPitchDeg · f, body lift revLift · f m, where
+    //           f = clamp((Te / mass) / refNmPerKg, 0, fMax) (powerful light trucks rock more), 2nd-order spring at revHz / revZeta (a blip rocks it, ~1 overshoot);
+    //           NO idle chassis shake (user 2026-11-29: a ~30 Hz twitch at rest read as jitter): the chassis is exactly still at idle; the idle cue is
+    //           only an exhaust wobble `idleSmoke` m on the smoke puffs' spawn point (× engine size, fades with revs, ×idleMoving driving, ×crankMul cranking)
+    body: { revRollDeg: 2.5, revPitchDeg: 1.0, revLift: 0.014, refNmPerKg: 0.31, fMax: 1.25, revHz: 3.2, revZeta: 0.4,
+      idleSmoke: 0.014, refTorque: 400, sizeMin: 0.75, sizeMax: 1.35, idleFade: 1.6, idleMoving: 0.45, crankMul: 1.6 },
+    //   sound   impact voicing (fx.js createImpactVoicer -> audio.impact): `v[cls]` = 5 variants of layers [take, gain ×, rate, lowpass Hz (0 = by strength), start s, max s];
+    //           picked at random (never the same twice in a row), rate × (1 ± pitch); `under[mat]` = the ground layer by surface (rock / dirt / mud);
+    //           `cool` = per-class cooldown s; cluster: after `n` impacts inside `window` s the next ones play at `mul`; `gain` = [quiet, loud] peak per class;
+    //           `limiter` = impact-bus compressor (dB / ratio / s) so piled-up hits never spike over the mix
+    sound: { pitch: 0.10, cool: { bump: 0.14, strap: 0.12, rock: 0.13 }, cluster: { n: 2, window: 0.5, mul: 0.5 },
+      limiter: { thr: -14, knee: 6, ratio: 10, atk: 0.002, rel: 0.12 },
+      gain: { bump: [0.25, 0.95], strap: [0.2, 0.7], rock: [0.15, 0.9], under: [0.08, 0.45] },
+      v: {
+        bump: [[['metal1', 1, 0.82, 0, 0, 0]], [['metal2', 1, 0.78, 0, 0, 0]], [['metal1', 1, 0.95, 0, 0.01, 0], ['metal2', 0.55, 0.7, 0, 0.03, 0]],
+               [['metal2', 1, 0.9, 0, 0.02, 0.35]], [['metal1', 1, 0.7, 0, 0, 0], ['boulder', 0.4, 1.3, 900, 0, 0.3]]],
+        strap: [[['metal1', 1, 1.3, 0, 0, 0.2]], [['metal2', 1, 1.2, 0, 0.01, 0.18]], [['metal1', 1, 1.55, 0, 0, 0.15]],
+                [['metal2', 0.9, 1.45, 0, 0.02, 0.2], ['metal1', 0.4, 1.1, 0, 0, 0.12]], [['metal1', 1, 1.4, 0, 0.015, 0.22]]],
+        rock: [[['boulder', 1, 1, 0, 0, 0]], [['boulder', 1, 0.85, 0, 0.02, 0]], [['boulder', 1, 1.15, 0, 0, 0.5], ['metal1', 0.35, 1.2, 0, 0, 0.15]],
+               [['boulder', 1, 0.92, 0, 0.04, 0]], [['boulder', 1, 1.05, 0, 0.01, 0.6], ['metal2', 0.3, 1.3, 0, 0, 0.12]]] },
+      under: {
+        rock: [[['boulder', 1, 1.15, 700, 0, 0.35]], [['boulder', 0.9, 1.3, 900, 0.02, 0.3]], [['boulder', 1, 1.05, 600, 0, 0.4]]],
+        dirt: [[['boulder', 1, 0.62, 380, 0, 0.45]], [['boulder', 0.9, 0.7, 450, 0.03, 0.4]], [['boulder', 1, 0.55, 330, 0, 0.5]], [['boulder', 0.8, 0.75, 520, 0.05, 0.35]], [['boulder', 1, 0.66, 420, 0.02, 0.45]]],
+        mud: [[['mud', 1, 1.0, 700, 0, 0.5], ['boulder', 0.5, 0.6, 300, 0, 0.4]], [['mud', 1, 0.85, 600, 0.05, 0.5]], [['mud', 0.9, 1.15, 800, 0.1, 0.45], ['boulder', 0.4, 0.55, 280, 0, 0.4]]] } },
+    sec: { antGain: 8, cargoGain: 2.5, accTau: 0.09, antHz: 3.4, antZeta: 0.14, antMax: 0.5, cargoHz: 2.6, cargoZeta: 0.25, cargoMax: 0.08, smokeLag: 0.6 },
+  },
+
+  // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)
+  //   noiseAmp / noiseWave / noiseZ / noiseRes  terrain micro-noise on the tyre lanes (physics only): ~1-3 cm, two octaves of
+  //             smooth value noise along x (wavelengths m) and across z (noiseZ m); hard-ground lane vertices resampled to <= noiseRes
+  //   muJitter / muWave  per-wheel tyre grip x (1 ± muJitter), varying smoothly over muWave m of travel
+  //   shakeRoll / shakeFade  idle engine shake: roll rock of ~shakeRoll rad at the crank frequency (rpm / 60) at idle, fading
+  //             out by shakeFade x idle rpm above idle and with throttle (body roll DOF only)
+  //   bumpV     'impact' {kind 'bump'} when a corner hits its bump stop closing faster than this (m/s) (1.5 -> 1.0, 2026-11-29)
+  //   bumpEvAt  event-only trigger depth (fraction of travel, <= suspension.bumpAt; physics unchanged): drops of 0.9 m fired only for the Jeep at bumpAt 0.9 (closing speed is 3-5 m/s: bumpV was never the limit)
+  //   droopV    'impact' {kind 'droop'} when a wheel clunks onto its droop strap extending faster than this (m/s)
+  //   rockV / rockCool  'impact' {kind 'rock'} when a tyre hits rock (surface / boulder) faster than rockV m/s (per wheel cooldown s)
+  variance: { noiseAmp: 0.025, noiseWave: [1.6, 0.55], noiseZ: 0.8, noiseRes: 0.5, muJitter: 0.05, muWave: 0.9,
+    shakeRoll: 0, shakeFade: 0.8, bumpV: 1.0, bumpEvAt: 0.78, droopV: 0.25, rockV: 1.0, rockCool: 0.15 },
+
+  // -- audio --------------------------------------------------------------------------------------------------------------
+  //   gear whine: a straight-cut gear tone ∝ shaft speed, louder in the low gears (gain per gear), off in H / N
+  whine: { 'L-': 0.09, L: 0.065, 'L+': 0.04, R: 0.07, H: 0, N: 0, order: 31, maxHz: 2400 },
+};
+
+/** Gear config for a committed range + direction (reverse -> 'R', neutral -> 'N'). */
+export const gearOf = (range, reverse, neutral) => TUNING.gears[neutral ? 'N' : reverse ? 'R' : range] || TUNING.gears.H;
+/** Surface tail of f(λ) for a surface name / def. */
+export function slipTail(name, def) {
+  const S = TUNING.slip;
+  if (def && def.tail != null) return def.tail;
+  return S.mud.test(name) ? S.tail.mud : S.rock.test(name) ? S.tail.rock : S.tail.dirt;
+}
+/** f(λ) / f(peak): 1 up to the peak, smooth fall to the tail at tailAt and beyond. */
+export function slipCurve(lam, tail) {
+  const S = TUNING.slip;
+  if (lam <= S.peak) return 1;
+  const k = Math.min(1, (lam - S.peak) / (S.tailAt - S.peak));
+  return 1 - (1 - tail) * k * k * (3 - 2 * k);
+}
+/** Hard ground (4WD / locker penalties apply)? */
+export const hardGround = name => !!name && !TUNING.softSurface.test(name);
