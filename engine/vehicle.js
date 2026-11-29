@@ -1454,6 +1454,8 @@ export class Vehicle {
     st.vx = v.x; st.vy = v.y; st.omega = b.getAngularVelocity();
     st.speed = this.forwardSpeed();
     st.com.x = cm.x; st.com.y = cm.y;
+    st.engineTorqueMax = this._teMax ?? (this._teMax = Math.max(...(Array.isArray(this.cfg.engine.torqueCurve[0]) ? this.cfg.engine.torqueCurve.map(p => p[1]) : this.cfg.engine.torqueCurve)));   // read-only (Part 3 idle-shake size)
+    st.idleRpm = this.cfg.engine.idleRpm;
     st.weightN = this.weight;                                        // read-only (Part 3: renderer tyre squash vs the static load share)
     st.rpm = this.rpm; st.engineTorque = this.engineTorque; st.wheelTorque = this.wheelTorque;
     const rng = this.range();

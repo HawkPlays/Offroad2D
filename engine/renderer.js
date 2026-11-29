@@ -6,7 +6,7 @@ import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ } from './trail.js';
 import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
-import { springStep, omegaForLag, lookAhead, squashTarget } from './fx.js';
+import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx } from './fx.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -565,13 +565,29 @@ export class Renderer {
 
   // -- frame -------------------------------------------------------------------------------------
   /** frame = { vehicle, dyn, debug, dt, cam?: '2D' | '2.5D' (default 2D), anchor?: [fx, fy] truck screen spot (default 0.46, 0.5), info: {fps, steps, time} } */
-  /** Body pitch relative to the axle line is drawn x TUNING.render.pitchGain (render only: the physics angle is untouched). */
+  /** Render-only body motion: pitch relative to the axle line × TUNING.render.pitchGain, plus fx.body (torque-reaction tilt + idle shake,
+   *  `_bodyFx` inside `_draw` AFTER the camera is placed). Every field touched is restored afterwards (physics state untouched). */
   draw(frame) {
     const v = frame.vehicle, g = TUNING.render.pitchGain;
-    if (!v || !v.pitchDyn || !(g > 1) || (this.showroom && frame.showroom)) return this._draw(frame);
-    const a = v.angle;
-    v.angle = a + (g - 1) * clamp(v.pitchDyn, -0.5, 0.5);
-    try { return this._draw(frame); } finally { v.angle = a; }
+    if (!v || (this.showroom && frame.showroom)) return this._draw(frame);
+    const sv = this._sv || (this._sv = new Float64Array(11)), W = v.wheels;
+    sv[0] = v.angle; sv[1] = v.y; sv[2] = v.bodyRoll || 0;
+    for (let i = 0; i < 2 && i < W.length; i++) { sv[3 + 4 * i] = W[i].mountY; sv[4 + 4 * i] = W[i].linkY; sv[5 + 4 * i] = W[i + 2] ? W[i + 2].mountY : 0; sv[6 + 4 * i] = W[i + 2] ? W[i + 2].linkY : 0; }
+    if (v.pitchDyn && g > 1) v.angle = sv[0] + (g - 1) * clamp(v.pitchDyn, -0.5, 0.5);
+    try { return this._draw(frame); } finally {
+      v.angle = sv[0]; v.y = sv[1]; v.bodyRoll = sv[2];
+      for (let i = 0; i < 2 && i < W.length; i++) { W[i].mountY = sv[3 + 4 * i]; W[i].linkY = sv[4 + 4 * i]; if (W[i + 2]) { W[i + 2].mountY = sv[5 + 4 * i]; W[i + 2].linkY = sv[6 + 4 * i]; } }
+    }
+  }
+
+  /** fx.body: torque-reaction tilt + idle engine shake on the DRAWN chassis (and its shock / link mounts), after the camera: no screen shake. */
+  _bodyFx(v, dt) {
+    const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {}), hc = v.hardcore || {};
+    I.on = !!v.engineOn; I.cranking = !!hc.cranking; I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torque = v.engineTorque || 0;
+    I.torqueMax = v.engineTorqueMax; I.mass = (v.weightN || 0) / 9.81; I.speed = Math.abs(v.speed || 0);
+    const o = bf.step(I, dt);
+    v.y += o.dy; v.angle += o.pitch; v.bodyRoll = (v.bodyRoll || 0) + o.roll;
+    for (const w of v.wheels) { w.mountY += o.dy; w.linkY += o.dy; }
   }
 
   _draw(frame) {
@@ -619,7 +635,7 @@ export class Renderer {
       const w = TAU * 1.6, z = 0.42;
       hv.v += (-w * w * hv.y - 2 * z * w * hv.v) * fdt; hv.y = clamp(hv.y + hv.v * fdt, -0.35, 0.2);
     }
-    this._sqUpdate(v, fdt); this._secUpdate(v, fdt);
+    this._sqUpdate(v, fdt); this._secUpdate(v, fdt); this._bodyFx(v, fdt);
     if (this.level) { this._feel(v, fdt, d3); this._dirtTick(v, fdt); }   // impact / snap detection -> camera trauma + bursts; dirt
     const sk = this._shakeOff(fdt);
     const an = frame.anchor, ox = w * (an ? an[0] : 0.46) - cam.x * ppm + sk[0], oy = h * (an ? an[1] : 0.5) + (cam.y + hv.y) * ppm + sk[1];
@@ -2706,7 +2722,7 @@ export class Renderer {
     const sq = o.sq;
     if (!(sq > 0.002)) return false;
     const ctx = this.ctx, by = y - o.radius;
-    ctx.save(); ctx.translate(x, by); ctx.scale(1 + 0.5 * sq, 1 - sq); ctx.translate(-x, -by);
+    ctx.save(); ctx.translate(x, by); ctx.scale(1 + TUNING.fx.squash.bulge * sq, 1 - sq); ctx.translate(-x, -by);
     return true;
   }
 

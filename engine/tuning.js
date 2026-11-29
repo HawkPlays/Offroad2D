@@ -137,8 +137,16 @@ export const TUNING = {
       bump:  { refV: 3,   refI: 300, minK: 0.1, trauma: 0.42, dust: 7, snd: 'bump',  vib: 'thump', vibK: 0.9 },
       droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },
       rock:  { refV: 5,   refI: 100, minK: 0.1, trauma: 0.3,  dust: 5, snd: 'rock',  vib: 'thump', vibK: 0.6 } },
-    squash: { min: 0.05, max: 0.08, tau: 0.05 },
-    sec: { antGain: 10, cargoGain: 2.5, accTau: 0.05, antHz: 3.4, antZeta: 0.14, antMax: 0.5, cargoHz: 2.6, cargoZeta: 0.25, cargoMax: 0.08, smokeLag: 0.6 },
+    squash: { min: 0.09, max: 0.16, bulge: 0.8, tau: 0.05 },
+    //   body    render-only body motion applied to the drawn chassis (camera and physics untouched):
+    //           rev tilt = engine torque reaction: roll ×(−1: near side up) revRollDeg · f, nose lift revPitchDeg · f, body lift revLift · f m, where
+    //           f = clamp((Te / mass) / refNmPerKg, 0, fMax) (powerful light trucks rock more), 2nd-order spring at revHz / revZeta (a blip rocks it, ~1 overshoot);
+    //           idle shake = engine on its mounts: vertical idleLift m + roll idleRollDeg at the crank's rpm/60 Hz (half-order roll), lumpy (random-ish
+    //           amplitude), × the engine size (torque peak / refTorque, clamped), strongest at idle (gone by idle × idleFade), 0 when off,
+    //           × idleMoving while driving, × crankMul while cranking
+    body: { revRollDeg: 2.5, revPitchDeg: 1.0, revLift: 0.014, refNmPerKg: 0.31, fMax: 1.25, revHz: 3.2, revZeta: 0.4,
+      idleLift: 0.022, idleRollDeg: 0.4, refTorque: 400, sizeMin: 0.75, sizeMax: 1.35, idleFade: 1.6, idleMoving: 0.45, crankMul: 1.6 },
+    sec: { antGain: 8, cargoGain: 2.5, accTau: 0.09, antHz: 3.4, antZeta: 0.14, antMax: 0.5, cargoHz: 2.6, cargoZeta: 0.25, cargoMax: 0.08, smokeLag: 0.6 },
   },
 
   // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)

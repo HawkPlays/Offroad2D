@@ -1494,7 +1494,20 @@ export function createAudio(opts = {}) {
      *  Already throttled by fx.js (one per kind per 80 ms); this just voices it. */
     impact(f) {
       if (!g || muted || !f || !(injected || ctx.state === 'running')) return false;
-      if (f.snd === 'bump') bumpThud(f.k); else if (f.snd === 'droop') strapClunk(f.k); else tyreHit(f.k, 'rock');
+      // recorded takes first (rugged, not a synth drum): per-hit rate / lowpass jitter via hitShot; synth only when the samples are missing
+      let ok = false;
+      if (f.snd === 'bump') {                                  // bump stop: chassis / axle metal slam over a dull body thump
+        ok = !!hitShot(metalTake(f.k), 0.35 + 0.65 * f.k, 0.25, 0.95, { rate: 0.82 * jitter(0.07) });
+        hitShot('boulder', f.k * 0.8, 0.08, 0.4, { rate: 1.15 * jitter(0.06), lp: 600 + 500 * f.k });
+        if (!ok) bumpThud(f.k);
+      } else if (f.snd === 'droop') {                          // strap: short, higher, tighter metal snap (the 0.2 s metal take pitched up)
+        ok = !!hitShot('metal1', 0.3 + 0.6 * f.k, 0.2, 0.7, { rate: (1.3 + 0.25 * f.k) * jitter(0.06), dur: 0.2 });
+        if (!ok) strapClunk(f.k);
+      } else {                                                 // rock: heavy boulder take, a metal tick on hard hits
+        ok = !!hitShot('boulder', 0.25 + 0.75 * f.k, 0.15, 0.9, { rate: jitter(0.08) });
+        if (f.k > 0.55) hitShot('metal1', f.k * 0.6, 0.1, 0.5, { rate: 1.1 * jitter(0.06) });
+        if (!ok) tyreHit(f.k, 'rock');
+      }
       return true;
     },
     shift(kind = 'tick', info = {}) {
