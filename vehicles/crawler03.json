@@ -224,7 +224,7 @@
   "lowMult": 2.2, "torqueScale": 0.92,
   "lowSpeed": 0.35,
   "lowBrake": 1.0,
-  "efficiency": 0.9
+  "efficiency": 0.9, "ranges": { "L": { "speed": 1.14, "torque": 0.92 }, "L-": { "speed": 1.36, "torque": 0.84 } }
  },
  "brakes": {
   "torque": 2200
