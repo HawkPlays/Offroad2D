@@ -580,12 +580,12 @@ export class Renderer {
     }
   }
 
-  /** fx.body: torque-reaction tilt + idle engine shake on the DRAWN chassis (and its shock / link mounts), after the camera: no screen shake. */
+  /** fx.body: torque-reaction tilt (rev) on the DRAWN chassis (idle = still; exhaust wobble only) (and its shock / link mounts), after the camera: no screen shake. */
   _bodyFx(v, dt) {
     const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {}), hc = v.hardcore || {};
     I.on = !!v.engineOn; I.cranking = !!hc.cranking; I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torque = v.engineTorque || 0;
     I.torqueMax = v.engineTorqueMax; I.mass = (v.weightN || 0) / 9.81; I.speed = Math.abs(v.speed || 0);
-    const o = bf.step(I, dt);
+    const o = bf.step(I, dt); this._idleW = o.idle;               // exhaust wobble signal (smoke emit)
     v.y += o.dy; v.angle += o.pitch; v.bodyRoll = (v.bodyRoll || 0) + o.roll;
     for (const w of v.wheels) { w.mountY += o.dy; w.linkY += o.dy; }
   }
@@ -3416,7 +3416,7 @@ export class Renderer {
       const thr = v.throttle || 0, lug = Math.min(1, Number.isFinite(hc.lug) ? hc.lug : 0);
       const rate = 0.8 + thr * 7 + lug * 12 + (hc.engineHot ? 5 : 0) + (hc.cranking ? 20 : 0);
       f.acc[4] += dt * rate;
-      const tx = v.x + ca * st.x - sa * st.y1, ty = v.y + sa * st.x + ca * st.y1;
+      const iw = (this._idleW || 0) * TUNING.fx.body.idleSmoke, tx = v.x + ca * st.x - sa * st.y1 + iw, ty = v.y + sa * st.x + ca * st.y1 + iw * 0.5;   // idle: the pipe's puffs wobble a few mm
       const dark = thr > 0.6 || lug > 0.2 || hc.cranking;
       while (f.acc[4] >= 1) {
         f.acc[4] -= 1;

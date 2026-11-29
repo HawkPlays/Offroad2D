@@ -1292,20 +1292,27 @@ export class Vehicle {
     this._impacts(dt);
   }
 
+  /** Surface name under a wheel (strongest current contact; '' in the air): read-only, for impact sound voicing. */
+  _wheelSurf(w) {
+    const recs = w.body.getUserData().contacts; let best = '', ip = -1;
+    for (let i = 0; i < recs.length; i++) if (recs[i].impulse > ip && recs[i].surface) { ip = recs[i].impulse; best = recs[i].surface; }
+    return best;
+  }
+
   /** Part 2 impact events ('impact' {kind, wheel, name, speed, impulse}; Part 3 turns them into camera / dust / audio):
-   *  bump    a corner hits its bump stop (TUNING.suspension.bumpAt of travel) closing faster than variance.bumpV m/s;
+   *  bump    a corner reaches variance.bumpEvAt of its travel (event-only depth; the stop engages at suspension.bumpAt) closing faster than variance.bumpV m/s;
    *          impulse = bump-stop spring + hard-stop impulse over the hit (emitted when it lets go, or after 0.3 s)
    *  droop   a wheel extends onto its droop strap faster than variance.droopV m/s (the clunk); impulse = strap impulse, 0.1 s
    *  rock    a tyre's contact on rock (rock surface, boulder) closes faster than variance.rockV m/s (per-wheel cooldown) */
   _impacts(dt) {
     const V = TUNING.variance, S = TUNING.suspension, SUB = FIXED_DT / TUNING.sim.substeps, rockRe = TUNING.slip.rock;
     for (let wi = 0; wi < 4; wi++) {
-      const w = this.wheels[wi], T = w.info.travel, xb = S.bumpAt * T, im = w.imp || (w.imp = { b: 0, bv: 0, bi: 0, bt: 0, d: 0, dv: 0, di: 0, dt: 0, rc: 0, pv: 0 });
+      const w = this.wheels[wi], T = w.info.travel, xb = S.bumpAt * T, xe = Math.min(xb, V.bumpEvAt * T), im = w.imp || (w.imp = { b: 0, bv: 0, bi: 0, bt: 0, d: 0, dv: 0, di: 0, dt: 0, rc: 0, pv: 0 });
       // bump stop
-      if (!im.b && w.comp > xb && w.compV > V.bumpV) { im.b = 1; im.bv = w.compV; im.bi = 0; im.bt = 0; }
+      if (!im.b && w.comp > xe && w.compV > V.bumpV) { im.b = 1; im.bv = w.compV; im.bi = 0; im.bt = 0; }
       if (im.b) {
         im.bi += (S.bumpK * w.info.k0 * Math.max(0, w.comp - xb) + Math.max(0, w.bump.m_impulse) / SUB) * dt; im.bt += dt;
-        if (w.comp < xb - 0.01 || im.bt > 0.3) { this._event('impact', { kind: 'bump', wheel: wi, name: w.name, speed: im.bv, impulse: im.bi }); im.b = 0; }
+        if (w.comp < xe - 0.01 || im.bt > 0.3) { this._event('impact', { kind: 'bump', wheel: wi, name: w.name, speed: im.bv, impulse: im.bi, surf: this._wheelSurf(w) }); im.b = 0; }
       }
       // droop strap: armed once the wheel is clearly off it (> 5 % travel); fires when it reaches it extending fast (one clunk)
       const fd = Math.max(0, -w.droop.m_impulse / SUB);
@@ -1313,7 +1320,7 @@ export class Vehicle {
       else if (im.d === 3 && w.comp < 0.01 * T) { if (im.pv > V.droopV) { im.d = 1; im.dv = im.pv; im.di = 0; im.dt = 0; } else im.d = 0; }
       if (im.d === 1) {
         im.di += fd * dt; im.dt += dt;
-        if (im.dt >= 0.1) { this._event('impact', { kind: 'droop', wheel: wi, name: w.name, speed: im.dv, impulse: im.di }); im.d = 0; }
+        if (im.dt >= 0.1) { this._event('impact', { kind: 'droop', wheel: wi, name: w.name, speed: im.dv, impulse: im.di, surf: this._wheelSurf(w) }); im.d = 0; }
       }
       im.pv = Math.max(im.pv * 0.5, -w.compV);                        // recent extension speed (peak-held a few steps: the strap stops it in one)
       // rock hits
@@ -1322,7 +1329,7 @@ export class Vehicle {
         const recs = w.body.getUserData().contacts;
         let vn = 0, ip = 0;
         for (let i = 0; i < recs.length; i++) { const r = recs[i]; if (r.vn > vn && rockRe.test(r.surface)) { vn = r.vn; ip = r.impulse; } }
-        if (vn > V.rockV) { this._event('impact', { kind: 'rock', wheel: wi, name: w.name, speed: vn, impulse: ip }); im.rc = V.rockCool; }
+        if (vn > V.rockV) { this._event('impact', { kind: 'rock', wheel: wi, name: w.name, speed: vn, impulse: ip, surf: this._wheelSurf(w) }); im.rc = V.rockCool; }
       }
     }
   }

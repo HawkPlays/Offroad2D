@@ -25,6 +25,7 @@
 //            metallic_groan on heavy bottom-outs / chassis slams, metal_spring on fast worn-shock rebound. All cooled down.
 // Water = any surface named /water|river|ford|stream|wade|puddle/ (deep: /deep/ in the name, or the chassis touching it).
 import { TUNING } from './tuning.js';
+import { createImpactVoicer } from './fx.js';
 
 const ENGINE_ORDER = 3;       // engine note = crank Hz * order  (800 rpm -> 40 Hz, 5000 rpm -> 250 Hz)
 const LP_MIN = 110, LP_MAX = 360;
@@ -444,6 +445,7 @@ export function createAudio(opts = {}) {
   const buf = {}, vox = {}, smp = { loaded: [], failed: [], total: Object.keys(SFX).length };
   const cool = { metal: 0, boulder: 0, splash: 0, thud: 0, misfire: 0, notch: 0, grind: 0, tick2: 0, squeak: 0, groan: 0, spring: 0, rev: 0, tick: 0, clink: 0, pop: 0 };
   let gear = null;                                         // last {fourWD, lockF, lockR, rev, range, pend}; null = prime silently
+  const voicer = createImpactVoicer();                     // impact sound planner (variants / cooldown / cluster)
   const hitFx = { busy: 0, metal: '' };                    // recent-hit density, last metal clip (alternate takes)
   const acc = {};                                          // per-category {n, drive, slip} scratch
   for (const c of [...SURF_CATS, 'water']) acc[c] = { n: 0, drive: 0, slip: 0 };
@@ -484,6 +486,10 @@ export function createAudio(opts = {}) {
     // MENU -> SOUND volume groups (setVolumes): engine (engine voices, starter, pops / coughs), world (terrain, water, impacts,
     // chassis, winch: the default route), ui (shifter, button ticks). One-shots go to g.bus = whichever group via() selected.
     const busEng = gain(vol.engine, bus), busWorld = gain(vol.world, bus), busUi = gain(vol.ui, bus);
+    // impact bus: its own fast limiter (TUNING.fx.sound.limiter) ahead of the world bus, so a rock garden's piled-up hits never spike over the mix
+    const impBus = ctx.createDynamicsCompressor(), IL = TUNING.fx.sound.limiter;
+    impBus.threshold.value = IL.thr; impBus.knee.value = IL.knee; impBus.ratio.value = IL.ratio; impBus.attack.value = IL.atk; impBus.release.value = IL.rel;
+    impBus.connect(busWorld);
     const pink = noiseBuffer(ctx, 'pink'), brown = noiseBuffer(ctx, 'brown');
 
     // engine: both oscillators go through the lowpass (never straight to the bus); every voice starts silent
@@ -521,7 +527,7 @@ export function createAudio(opts = {}) {
     const whineBP = filter('bandpass', 700, 6, whineGain);
     const whineOsc = osc('triangle', 700, 0, whineBP);
 
-    g = { master, limiter, stage, mix: bus, bus: busWorld, busEng, busWorld, busUi, pink, brown, engDuck, engDie, engGain, engSmp, engLP, oscA, oscB, sub, subGain, slipGain, slipBP, pinkMix, brownMix, creakGain, creakBP, creakOsc,
+    g = { master, limiter, stage, impBus, mix: bus, bus: busWorld, busEng, busWorld, busUi, pink, brown, engDuck, engDie, engGain, engSmp, engLP, oscA, oscB, sub, subGain, slipGain, slipBP, pinkMix, brownMix, creakGain, creakBP, creakOsc,
           crankGain, crankOsc, whineGain, whineBP, whineOsc, sources: [oscA, oscB, sub, creakOsc, crankOsc, crankLfo, whineOsc, ...noiseSrc] };
   }
 
@@ -642,7 +648,7 @@ export function createAudio(opts = {}) {
     v.f.frequency.setTargetAtTime(lerp(c.f0, c.f1, clamp01(0.75 * k + 0.45 * extra)), t, 0.08);
   }
   /** One-shot sample; returns the source or null (missing / too many playing). dur = play only a faded slice. */
-  function shot(name, peak, { rate = 1, offset = 0, dur = 0, loop = false, lp = 0, delay = 0, sl = null, attack = 0, release = 0.12 } = {}) {
+  function shot(name, peak, { rate = 1, offset = 0, dur = 0, loop = false, lp = 0, delay = 0, sl = null, attack = 0, release = 0.12, bus = null } = {}) {
     const b = typeof name !== 'string' ? name : ENGINE_SFX.includes(name) ? engBuf(name) : buf[name];
     if (!b || shots >= MAX_SHOTS) return null;
     const t = ctx.currentTime + delay, src = ctx.createBufferSource(), gn = ctx.createGain();
@@ -658,7 +664,7 @@ export function createAudio(opts = {}) {
     let f = null;                                          // lp = lowpass Hz: soft hits sound duller, not just quieter
     if (lp > 0) { f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.5; src.connect(f); f.connect(gn); }
     else src.connect(gn);
-    gn.connect(g.bus);
+    gn.connect(bus || g.bus);
     shots++;
     src.onended = () => { shots--; gn.disconnect(); if (f) f.disconnect(); };
     src.start(t, offset, dur > 0 ? dur * rate : undefined);
@@ -1494,20 +1500,16 @@ export function createAudio(opts = {}) {
      *  Already throttled by fx.js (one per kind per 80 ms); this just voices it. */
     impact(f) {
       if (!g || muted || !f || !(injected || ctx.state === 'running')) return false;
-      // recorded takes first (rugged, not a synth drum): per-hit rate / lowpass jitter via hitShot; synth only when the samples are missing
+      // recorded takes only (rugged, not a synth drum): 4-5 variants per class, pitch ±10 %, per-class cooldown, cluster suppression (fx.js voicer);
+      // the synth versions play only when the samples are missing
+      const p = voicer.plan(f, ctx.currentTime);
+      if (!p) return true;                                       // cooling down: the hit is felt (shake / haptic), not heard twice
       let ok = false;
-      if (f.snd === 'bump') {                                  // bump stop: chassis / axle metal slam over a dull body thump
-        ok = !!hitShot(metalTake(f.k), 0.35 + 0.65 * f.k, 0.25, 0.95, { rate: 0.82 * jitter(0.07) });
-        hitShot('boulder', f.k * 0.8, 0.08, 0.4, { rate: 1.15 * jitter(0.06), lp: 600 + 500 * f.k });
-        if (!ok) bumpThud(f.k);
-      } else if (f.snd === 'droop') {                          // strap: short, higher, tighter metal snap (the 0.2 s metal take pitched up)
-        ok = !!hitShot('metal1', 0.3 + 0.6 * f.k, 0.2, 0.7, { rate: (1.3 + 0.25 * f.k) * jitter(0.06), dur: 0.2 });
-        if (!ok) strapClunk(f.k);
-      } else {                                                 // rock: heavy boulder take, a metal tick on hard hits
-        ok = !!hitShot('boulder', 0.25 + 0.75 * f.k, 0.15, 0.9, { rate: jitter(0.08) });
-        if (f.k > 0.55) hitShot('metal1', f.k * 0.6, 0.1, 0.5, { rate: 1.1 * jitter(0.06) });
-        if (!ok) tyreHit(f.k, 'rock');
+      for (const l of p.layers) {
+        const k = clamp01(f.k), lp = l.lp > 0 ? l.lp : lerp(900, 9000, k * k);
+        if (shot(l.take, l.g, { rate: l.rate, lp, offset: l.off, dur: l.dur, bus: g.impBus })) ok = true;
       }
+      if (!ok) { if (p.cls === 'bump') bumpThud(f.k); else if (p.cls === 'strap') strapClunk(f.k); else tyreHit(f.k, 'rock'); }
       return true;
     },
     shift(kind = 'tick', info = {}) {
@@ -1585,7 +1587,7 @@ export function createAudio(opts = {}) {
     },
     reset() {
       for (const s of st.wheels) { s.c = null; s.peak = 0; s.vn = 0; s.cool = 0.15; }
-      hitFx.busy = 0;
+      hitFx.busy = 0; voicer.reset();
       st.len = null; st.pay = 0; st.bodyHit = true; st.bodyCool = 0.15;
       st.body = null; st.stalled = false; st.misfire = false; st.axle = [false, false];
       sx.wet.length = 0; sx.bodyWet = false; sx.hot = false; // a teleport into water is not an entry splash

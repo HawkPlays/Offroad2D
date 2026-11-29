@@ -141,11 +141,28 @@ export const TUNING = {
     //   body    render-only body motion applied to the drawn chassis (camera and physics untouched):
     //           rev tilt = engine torque reaction: roll ×(−1: near side up) revRollDeg · f, nose lift revPitchDeg · f, body lift revLift · f m, where
     //           f = clamp((Te / mass) / refNmPerKg, 0, fMax) (powerful light trucks rock more), 2nd-order spring at revHz / revZeta (a blip rocks it, ~1 overshoot);
-    //           idle shake = engine on its mounts: vertical idleLift m + roll idleRollDeg at the crank's rpm/60 Hz (half-order roll), lumpy (random-ish
-    //           amplitude), × the engine size (torque peak / refTorque, clamped), strongest at idle (gone by idle × idleFade), 0 when off,
-    //           × idleMoving while driving, × crankMul while cranking
+    //           NO idle chassis shake (user 2026-11-29: a ~30 Hz twitch at rest read as jitter): the chassis is exactly still at idle; the idle cue is
+    //           only an exhaust wobble `idleSmoke` m on the smoke puffs' spawn point (× engine size, fades with revs, ×idleMoving driving, ×crankMul cranking)
     body: { revRollDeg: 2.5, revPitchDeg: 1.0, revLift: 0.014, refNmPerKg: 0.31, fMax: 1.25, revHz: 3.2, revZeta: 0.4,
-      idleLift: 0.022, idleRollDeg: 0.4, refTorque: 400, sizeMin: 0.75, sizeMax: 1.35, idleFade: 1.6, idleMoving: 0.45, crankMul: 1.6 },
+      idleSmoke: 0.014, refTorque: 400, sizeMin: 0.75, sizeMax: 1.35, idleFade: 1.6, idleMoving: 0.45, crankMul: 1.6 },
+    //   sound   impact voicing (fx.js createImpactVoicer -> audio.impact): `v[cls]` = 5 variants of layers [take, gain ×, rate, lowpass Hz (0 = by strength), start s, max s];
+    //           picked at random (never the same twice in a row), rate × (1 ± pitch); `under[mat]` = the ground layer by surface (rock / dirt / mud);
+    //           `cool` = per-class cooldown s; cluster: after `n` impacts inside `window` s the next ones play at `mul`; `gain` = [quiet, loud] peak per class;
+    //           `limiter` = impact-bus compressor (dB / ratio / s) so piled-up hits never spike over the mix
+    sound: { pitch: 0.10, cool: { bump: 0.14, strap: 0.12, rock: 0.13 }, cluster: { n: 2, window: 0.5, mul: 0.5 },
+      limiter: { thr: -14, knee: 6, ratio: 10, atk: 0.002, rel: 0.12 },
+      gain: { bump: [0.25, 0.95], strap: [0.2, 0.7], rock: [0.15, 0.9], under: [0.08, 0.45] },
+      v: {
+        bump: [[['metal1', 1, 0.82, 0, 0, 0]], [['metal2', 1, 0.78, 0, 0, 0]], [['metal1', 1, 0.95, 0, 0.01, 0], ['metal2', 0.55, 0.7, 0, 0.03, 0]],
+               [['metal2', 1, 0.9, 0, 0.02, 0.35]], [['metal1', 1, 0.7, 0, 0, 0], ['boulder', 0.4, 1.3, 900, 0, 0.3]]],
+        strap: [[['metal1', 1, 1.3, 0, 0, 0.2]], [['metal2', 1, 1.2, 0, 0.01, 0.18]], [['metal1', 1, 1.55, 0, 0, 0.15]],
+                [['metal2', 0.9, 1.45, 0, 0.02, 0.2], ['metal1', 0.4, 1.1, 0, 0, 0.12]], [['metal1', 1, 1.4, 0, 0.015, 0.22]]],
+        rock: [[['boulder', 1, 1, 0, 0, 0]], [['boulder', 1, 0.85, 0, 0.02, 0]], [['boulder', 1, 1.15, 0, 0, 0.5], ['metal1', 0.35, 1.2, 0, 0, 0.15]],
+               [['boulder', 1, 0.92, 0, 0.04, 0]], [['boulder', 1, 1.05, 0, 0.01, 0.6], ['metal2', 0.3, 1.3, 0, 0, 0.12]]] },
+      under: {
+        rock: [[['boulder', 1, 1.15, 700, 0, 0.35]], [['boulder', 0.9, 1.3, 900, 0.02, 0.3]], [['boulder', 1, 1.05, 600, 0, 0.4]]],
+        dirt: [[['boulder', 1, 0.62, 380, 0, 0.45]], [['boulder', 0.9, 0.7, 450, 0.03, 0.4]], [['boulder', 1, 0.55, 330, 0, 0.5]], [['boulder', 0.8, 0.75, 520, 0.05, 0.35]], [['boulder', 1, 0.66, 420, 0.02, 0.45]]],
+        mud: [[['mud', 1, 1.0, 700, 0, 0.5], ['boulder', 0.5, 0.6, 300, 0, 0.4]], [['mud', 1, 0.85, 600, 0.05, 0.5]], [['mud', 0.9, 1.15, 800, 0.1, 0.45], ['boulder', 0.4, 0.55, 280, 0, 0.4]]] } },
     sec: { antGain: 8, cargoGain: 2.5, accTau: 0.09, antHz: 3.4, antZeta: 0.14, antMax: 0.5, cargoHz: 2.6, cargoZeta: 0.25, cargoMax: 0.08, smokeLag: 0.6 },
   },
 
@@ -155,11 +172,12 @@ export const TUNING = {
   //   muJitter / muWave  per-wheel tyre grip x (1 ± muJitter), varying smoothly over muWave m of travel
   //   shakeRoll / shakeFade  idle engine shake: roll rock of ~shakeRoll rad at the crank frequency (rpm / 60) at idle, fading
   //             out by shakeFade x idle rpm above idle and with throttle (body roll DOF only)
-  //   bumpV     'impact' {kind 'bump'} when a corner hits its bump stop closing faster than this (m/s)
+  //   bumpV     'impact' {kind 'bump'} when a corner hits its bump stop closing faster than this (m/s) (1.5 -> 1.0, 2026-11-29)
+  //   bumpEvAt  event-only trigger depth (fraction of travel, <= suspension.bumpAt; physics unchanged): drops of 0.9 m fired only for the Jeep at bumpAt 0.9 (closing speed is 3-5 m/s: bumpV was never the limit)
   //   droopV    'impact' {kind 'droop'} when a wheel clunks onto its droop strap extending faster than this (m/s)
   //   rockV / rockCool  'impact' {kind 'rock'} when a tyre hits rock (surface / boulder) faster than rockV m/s (per wheel cooldown s)
   variance: { noiseAmp: 0.025, noiseWave: [1.6, 0.55], noiseZ: 0.8, noiseRes: 0.5, muJitter: 0.05, muWave: 0.9,
-    shakeRoll: 0.002, shakeFade: 0.8, bumpV: 1.5, droopV: 0.25, rockV: 1.0, rockCool: 0.15 },
+    shakeRoll: 0, shakeFade: 0.8, bumpV: 1.0, bumpEvAt: 0.78, droopV: 0.25, rockV: 1.0, rockCool: 0.15 },
 
   // -- audio --------------------------------------------------------------------------------------------------------------
   //   gear whine: a straight-cut gear tone ∝ shaft speed, louder in the low gears (gain per gear), off in H / N

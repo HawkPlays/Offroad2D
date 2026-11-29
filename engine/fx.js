@@ -38,12 +38,51 @@ export function squashTarget(load, staticLoad, grounded, Q = TUNING.fx.squash) {
   return clamp(Q.min * load / staticLoad, 0, Q.max);
 }
 
+const MAT_ROCK = /rock|stone|boulder|granite|slab|scree/, MAT_MUD = /mud|bog|clay|silt|ford|water|river/;
+/** Ground material class of a surface name for impact voicing: 'rock' | 'mud' | 'dirt' (dirt / gravel / anything else; unknown = dirt). */
+export const matOf = surf => (surf ? (MAT_ROCK.test(surf) ? 'rock' : MAT_MUD.test(surf) ? 'mud' : 'dirt') : 'dirt');
+
+/**
+ * Impact sound planner (pure; audio.js plays the plan): 4-5 recorded-take variants per class (never the same twice running), pitch ± `pitch`,
+ * per-class cooldown, cluster suppression (after `n` impacts within `window` s the next play at `mul`), gain scaled by strength k (and so by speed + impulse).
+ * plan(f, now, rand) -> shared {cls, mul, k, layers: [{take, g, rate, lp, off, dur}]} or null (cooling down). `under` layers = ground layer by surface class.
+ */
+export function createImpactVoicer(T = TUNING.fx.sound) {
+  const lastV = {}, lastU = {}, cool = {}, times = [], layers = [], plan = { cls: '', mul: 1, k: 0, layers }, pool = [];
+  const pick = (list, last, key, rand) => { let i = Math.floor(rand() * list.length) % list.length; if (list.length > 1 && i === last[key]) i = (i + 1) % list.length; last[key] = i; return list[i]; };
+  const add = (set, gain, pr, rand, rateMul = 1) => {
+    for (const l of set) {
+      const o = pool[layers.length] || (pool[layers.length] = { take: '', g: 0, rate: 1, lp: 0, off: 0, dur: 0 });
+      o.take = l[0]; o.g = gain * l[1]; o.rate = l[2] * rateMul * (1 + (rand() * 2 - 1) * pr); o.lp = l[3]; o.off = l[4]; o.dur = l[5]; layers.push(o);
+    }
+  };
+  return {
+    plan(f, now, rand = Math.random) {
+      const cls = f.snd === 'bump' ? 'bump' : f.snd === 'droop' ? 'strap' : 'rock';
+      if (now < (cool[cls] ?? -1e9)) return null;
+      cool[cls] = now + T.cool[cls];
+      let n = 0; for (let i = times.length - 1; i >= 0; i--) { if (now - times[i] <= T.cluster.window) n++; else times.splice(i, 1); }
+      const mul = n >= T.cluster.n ? T.cluster.mul : 1;
+      times.push(now); if (times.length > 12) times.shift();
+      const k = clamp(f.k ?? 0, 0, 1), kk = Math.pow(k, 1.5), G = T.gain, g = (r) => (r[0] + (r[1] - r[0]) * kk) * mul;
+      layers.length = 0; plan.cls = cls; plan.mul = mul; plan.k = k;
+      add(pick(T.v[cls], lastV, cls, rand), g(G[cls]), T.pitch, rand);
+      if (cls !== 'rock' || f.mat === 'mud') {                                   // ground layer under metal hits (a rock hit already is the ground)
+        const m = f.mat === 'rock' || f.mat === 'mud' ? f.mat : 'dirt';
+        add(pick(T.under[m], lastU, m, rand), g(G.under) * (cls === 'strap' ? 0.5 : 1) * k, T.pitch, rand);
+      }
+      return plan;
+    },
+    reset() { times.length = 0; for (const k in cool) delete cool[k]; },
+  };
+}
+
 /**
  * Impact events -> effects, one per kind per minGap. handle(e, t) returns the (shared, reused) effect record or null:
  * { kind, wheel, k, trauma, dust, snd, vib, vibK }. t = any monotonic clock in seconds (physics time).
  */
 export function createImpactFx(T = TUNING.fx.impact) {
-  const last = {}, out = { kind: '', wheel: 0, k: 0, trauma: 0, dust: 0, snd: '', vib: '', vibK: 0 };
+  const last = {}, out = { kind: '', wheel: 0, k: 0, trauma: 0, dust: 0, snd: '', vib: '', vibK: 0, mat: 'dirt' };
   return {
     handle(e, t) {
       const C = T[e.kind];
@@ -55,7 +94,7 @@ export function createImpactFx(T = TUNING.fx.impact) {
       out.kind = e.kind; out.wheel = e.wheel | 0; out.k = k;
       out.trauma = Math.min(TUNING.fx.camera.shakeMax, C.trauma * k);
       out.dust = Math.round(C.dust * k);
-      out.snd = C.snd; out.vib = C.vib; out.vibK = C.vibK * k;
+      out.snd = C.snd; out.vib = C.vib; out.vibK = C.vibK * k; out.mat = matOf(e.surf);
       return out;
     },
     reset() { for (const k in last) delete last[k]; },
@@ -63,16 +102,16 @@ export function createImpactFx(T = TUNING.fx.impact) {
 }
 
 /**
- * Render-only body motion (TUNING.fx.body): engine torque-reaction tilt + idle engine shake. One instance per renderer; step() fills the
- * shared `out` {dy (m), roll (rad, − = near side up), pitch (rad, + = nose up)}; no allocation. Deterministic (time-based, no Math.random).
+ * Render-only body motion (TUNING.fx.body): engine torque-reaction tilt (chassis) + idle cue (`idle`, exhaust only). One instance per renderer; step() fills the
+ * shared `out` {dy (m), roll (rad, − = near side up), pitch (rad, + = nose up), idle (exhaust wobble signal)}; no allocation. Deterministic (time-based, no Math.random).
  * in: {on, cranking, rpm, idleRpm, torque (Te N·m), torqueMax, mass (kg), speed (m/s)}.
  */
 export function createBodyFx(T = TUNING.fx.body) {
-  const D = Math.PI / 180, s = { x: 0, v: 0 }, out = { dy: 0, roll: 0, pitch: 0, f: 0 };
+  const D = Math.PI / 180, s = { x: 0, v: 0 }, out = { dy: 0, roll: 0, pitch: 0, f: 0, idle: 0 };
   let t = 0, amp = 0;
   return {
     out,
-    reset() { s.x = s.v = 0; t = 0; amp = 0; out.dy = out.roll = out.pitch = 0; },
+    reset() { s.x = s.v = 0; t = 0; amp = 0; out.dy = out.roll = out.pitch = out.idle = 0; },
     step(I, dt) {
       if (!(dt > 0)) return out;
       t += dt;
@@ -90,9 +129,10 @@ export function createBodyFx(T = TUNING.fx.body) {
       const lump = 0.62 + 0.38 * Math.sin(t * 5.1 + 1.6 * Math.sin(t * 1.7)) * Math.sin(t * 2.3 + 0.7);
       const n1 = Math.sin(ph) * 0.7 + Math.sin(ph * 1.93 + 1.1) * 0.3, n2 = Math.sin(ph * 0.5 + 0.4) * 0.8 + Math.sin(ph * 0.97 + 2.0) * 0.2;
       out.f = r;
-      out.dy = T.revLift * r + amp * lump * T.idleLift * n1;
-      out.roll = -T.revRollDeg * D * r + amp * lump * T.idleRollDeg * D * n2;
-      out.pitch = T.revPitchDeg * D * r * 0.5 + amp * lump * 0.15 * D * n1;
+      out.dy = T.revLift * r;                                   // chassis: rev tilt only (idle = exactly still: a 12-30 Hz bob aliased into per-frame jitter)
+      out.roll = -T.revRollDeg * D * r;
+      out.pitch = T.revPitchDeg * D * r * 0.5;
+      out.idle = amp * lump * n1;                               // idle cue for the exhaust only (smoke / pipe wobble), -1.4..1.4
       return out;
     },
   };
