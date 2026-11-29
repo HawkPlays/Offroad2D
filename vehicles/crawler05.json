@@ -14,7 +14,7 @@
     {"name": "rear", "mount": [-1.38, -0.52], "axis": [0, 1], "brakeBias": 0.8, "shockTop": [-1.0, 0.45], "linkPivot": [-0.35, -0.05], "suspension": {"stiffness": 17000, "damping": 1850, "reboundDamping": 2600, "travel": 0.45, "preload": 0.02, "bumpStopStiffness": 160000, "bumpStopLength": 0.08}}
   ],
   "engine": {"idleRpm": 900, "launchRpm": 2600, "redlineRpm": 8000, "inertia": 0.2, "engineBrake": 38, "torqueCurve": [[700, 200], [1500, 270], [2500, 340], [3500, 400], [4500, 450], [5500, 470], [6500, 455], [7300, 420], [8000, 360]]},
-  "drivetrain": {"lowRatio": 50, "highRatio": 17, "highTorque": 0.75, "lowMult": 1.9, "torqueScale": 1.1, "lowSpeed": 0.35, "lowBrake": 0.9, "efficiency": 0.9},
+  "drivetrain": {"lowRatio": 50, "highRatio": 17, "highTorque": 0.75, "lowMult": 1.9, "torqueScale": 1.1, "lowSpeed": 0.35, "ranges": {"L+": {"speed": 0.8, "torque": 1.0}, "L-": {"speed": 0.91, "torque": 1.06}}, "lowBrake": 0.9, "efficiency": 0.9},
   "brakes": {"torque": 2600},
   "winch": {"mount": [2.3, 0.12], "maxLength": 18, "minLength": 0.8, "reelSpeed": 1.8, "maxPull": 20000, "breakTension": 32000, "stiffness": 200000, "damping": 12000},
   "hardcore": {"bogAngle": 15, "tcStallRpm": 2700, "lockSpeed": 6.5, "transGain": 0.32, "transSteepGain": 1.6},

@@ -103,6 +103,18 @@ export const GATES = ['H', 'L+', 'L', 'L-', 'N', 'R'];
 // Low gears + R: the pedal is an rpm request (part throttle = part revs): shaft ceiling rpm = idle + (redline - idle) x a^LOW_PEDAL
 // (redline = the gear's vCap). H: the pedal is torque, the cap is the gear's vCap.
 export const LOW_PEDAL = 0.6;
+/** Per-truck crawl ranges: TUNING.gears with drivetrain.ranges applied to L+ / L / L- as multipliers, per range and per key
+ *  (speed x vCapKmh, torque x torque, brake x brakeG; e.g. "ranges": { "L-": { "speed": 0.76, "torque": 1.16 } } leaves
+ *  L+ / L and the L- brake at the defaults). H, R and N always use TUNING.gears (R still borrows this truck's L ratio). */
+export function gearsFor(drivetrain) {
+  const o = (drivetrain && drivetrain.ranges) || {}, out = { ...TUNING.gears };
+  for (const r of ['L+', 'L', 'L-']) {
+    const m = o[r]; if (!m) continue;
+    const g = TUNING.gears[r];
+    out[r] = { ...g, vCapKmh: g.vCapKmh * (m.speed ?? 1), torque: g.torque * (m.torque ?? 1), brakeG: g.brakeG * (m.brake ?? 1) };
+  }
+  return out;
+}
 // Fuel (per truck `fuel {}`): burn/s = idle + rev * (rpm/redline)^2 * throttle + spin * min(wheelspin / spinRef, 1) * throttle
 //   tank      capacity multiplier: burn per fraction scales by 1 / tank (light buggy / thirsty V8 = smaller effective tank)
 // Start fill = level `tank` (default 1); `cans` pickups add fuel (see _cans); reset() refills to the level's start fill.
@@ -256,6 +268,7 @@ export class Vehicle {
   constructor(phys, cfg, spawn = { x: 0, y: 0 }) {
     this.phys = phys;
     this.cfg = cfg;
+    this.gears = gearsFor(cfg.drivetrain);   // per-truck L+ / L / L- (drivetrain.ranges over TUNING.gears)
     this.resetControls();
     this.rpm = 0;               // engine OFF on spawn (key ignition cranks it)
     this.engineTorque = 0;      // N*m at the crank (requested)
@@ -880,11 +893,11 @@ export class Vehicle {
     return DIR * (m / n - this.chassis.getAngularVelocity());
   }
 
-  /** Wheel torque per engine N*m in a gear (no converter / lug cap): H = highRatio * eff * highTorque, others = TUNING.gears torque x H. */
+  /** Wheel torque per engine N*m in a gear (no converter / lug cap): H = highRatio * eff * highTorque, others = this.gears torque (per-truck ranges) x H. */
   gearScale(low = this.range()) {
     const d = this.cfg.drivetrain, hi = d.highRatio * d.efficiency * (d.highTorque ?? 1);
-    const g = TUNING.gears[low === true ? 'L' : low || 'H'] || TUNING.gears.H;
-    return g.torque * hi * (g === TUNING.gears.H ? 1 : (d.torqueScale ?? 1));   // per-truck torqueScale: Low gears + R only
+    const g = this.gears[low === true ? 'L' : low || 'H'] || this.gears.H;
+    return g.torque * hi * (g === this.gears.H ? 1 : (d.torqueScale ?? 1));   // per-truck torqueScale: Low gears + R only
   }
 
   /** Committed range 'H' | 'L+' | 'L' | 'L-' (R runs on 'L'; a request outside its shift gate sits in pendingRange). */
@@ -942,7 +955,7 @@ export class Vehicle {
   /** rpm mapping (engine shaft rad/s per wheel rad/s) of a gear: low gears / R map redline to their vCap (R borrows L's);
    *  H = the truck's highRatio, raised if that would pass the H cap. N -> the committed range. */
   _ratio(key = this.gearKey()) {
-    const d = this.cfg.drivetrain, e = this.cfg.engine, G = TUNING.gears;
+    const d = this.cfg.drivetrain, e = this.cfg.engine, G = this.gears;
     if (key === 'N') key = this._range;
     const g = G[key] || G.H, src = g.ratioOf ? G[g.ratioOf] : g;
     const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.vCapKmh);
@@ -966,7 +979,7 @@ export class Vehicle {
     this._shift(pedal);
     this.neutral = c.gate != null && this._gate === 'N';
     this.reverse = c.gate != null ? this._gRev : !!c.reverse;
-    const key = this.gearKey(), gear = T.gears[key] || T.gears.H;
+    const key = this.gearKey(), gear = this.gears[key] || this.gears.H;
     // throttle ramp per gear (L- 0.6 s ... H 0.12 s for 0 -> 1); lifting off is instant
     this._thr = pedal > this._thr ? Math.min(pedal, this._thr + dt / Math.max(1e-3, gear.ramp)) : pedal;
     const thr = this._thr;
@@ -1472,7 +1485,7 @@ export class Vehicle {
     st.fourWD = !!c.fourWD; st.lockF = !!c.lockF; st.lockR = !!c.lockR; st.low = rng !== 'H';   // requested
     const dl = this.driveline;                                       // engaged: 4WD (gate / xfer heat), lockers (F needs 4WD, auto-out)
     st.fourWDOn = dl.fourWD; st.fourWDPending = this.fourWDPending; st.lockFOn = dl.lockF; st.lockROn = dl.lockR; st.lockAuto = this.lockAuto;
-    const gk = this.gearKey(), gc = TUNING.gears[gk] || TUNING.gears.H;
+    const gk = this.gearKey(), gc = this.gears[gk] || this.gears.H;
     st.gearKey = gk; st.vCap = kmh(gc.vCapKmh); st.sputter = !!this.sputter;
     st.throttle = this._thr; st.pedal = c.throttle; st.brake = c.brake;
     st.upsideDown = Math.cos(st.angle) < 0;

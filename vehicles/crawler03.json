@@ -222,7 +222,7 @@
   "highRatio": 20,
   "highTorque": 0.55,
   "lowMult": 2.2, "torqueScale": 0.92,
-  "lowSpeed": 0.35,
+  "lowSpeed": 0.35, "ranges": {"L": {"speed": 1.14, "torque": 0.92}, "L-": {"speed": 1.36, "torque": 0.84}},
   "lowBrake": 1.0,
   "efficiency": 0.9
  },
