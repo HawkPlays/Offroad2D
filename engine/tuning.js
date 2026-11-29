@@ -25,6 +25,7 @@ export const TUNING = {
     treadBlurW: 15,     // rad/s: tread-blur band drawn over the lugs above this wheel speed (full at treadBlurW + treadBlurSpan)
     treadBlurSpan: 10,
     mudMax: 150,        // live mud particles (clumps / rooster tail) cap — inside the renderer's per-tier FX cap
+    mudSinkRef: 0.12,   // m of drag sink at which the mud spray is at full depth (rate ×(0.7 … 1.0) with the sink)
     mudPerSlip: 8,      // mud spray spawn rate per tyre = mudPerSlip × slip speed (m/s) × mudDepth (surface dig) per second
   },
 
@@ -128,7 +129,8 @@ export const TUNING = {
   //            events with k < minK are dropped; one effect per KIND per minGap s (no spam); trauma = camera shake added,
   //            dust = puff count at the wheel, snd = audio.impact kind, vib = haptic kind (+ k)
   //   squash   tyre squash 5-8 %: s = clamp(min·load/staticLoad, 0, max) smoothed over tau s (height × (1 − s), width × (1 + s/2))
-  //   sec      second-order springs (render): antenna whip, cargo crate bounce; chassis acceleration low-passed over accTau s
+  //   sec      second-order springs (render): antenna whip, cargo crate bounce; chassis acceleration low-passed over accTau s, exaggerated
+  //            by antGain / cargoGain (a crawl's 1-3 m/s² must show); smokeLag = exhaust smoke carried-velocity lag (s)
   fx: {
     camera: { lag: 0.15, zeta: 1, lookBase: 1.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6 },
     impact: { minGap: 0.08,
@@ -136,7 +138,7 @@ export const TUNING = {
       droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },
       rock:  { refV: 5,   refI: 100, minK: 0.1, trauma: 0.3,  dust: 5, snd: 'rock',  vib: 'thump', vibK: 0.6 } },
     squash: { min: 0.05, max: 0.08, tau: 0.05 },
-    sec: { accTau: 0.05, antHz: 3.4, antZeta: 0.14, antMax: 0.5, cargoHz: 2.6, cargoZeta: 0.25, cargoMax: 0.08, smokeLag: 0.6 },
+    sec: { antGain: 10, cargoGain: 2.5, accTau: 0.05, antHz: 3.4, antZeta: 0.14, antMax: 0.5, cargoHz: 2.6, cargoZeta: 0.25, cargoMax: 0.08, smokeLag: 0.6 },
   },
 
   // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)

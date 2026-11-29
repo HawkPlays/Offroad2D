@@ -1447,9 +1447,10 @@ export function createAudio(opts = {}) {
     },
     unlock(resume = true) {
       if (!ctx) {
-        const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
-        if (!AC) return false;
-        try { ctx = new AC({ latencyHint: 'interactive' }); } catch (_) { return false; }
+        // native wrapper hook (Play Store / iOS shell): window.OffroadNativeAudio = { createContext() -> AudioContext-compatible } (like OffroadNativeHaptics)
+        const NA = globalThis.OffroadNativeAudio, AC = globalThis.AudioContext || globalThis.webkitAudioContext;
+        if (!AC && !(NA && NA.createContext)) return false;
+        try { ctx = NA && NA.createContext ? NA.createContext() : new AC({ latencyHint: 'interactive' }); } catch (_) { return false; }
         if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
       }
       if (!g) build();
