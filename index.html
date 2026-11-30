@@ -45,7 +45,7 @@
     import { createAudio } from './engine/audio.js';
     import { mergeManifest } from './engine/manifest.js';
     import { createImpactFx } from './engine/fx.js';
-    import { ControlLocks, UNLOCKS_KEY } from './engine/levelx.js';
+    import { ControlLocks, UNLOCKS_KEY, allowedRigs, pickRig, startSelection } from './engine/levelx.js';
 
     const impactFx = createImpactFx();
     const $ = id => document.getElementById(id);
@@ -252,12 +252,20 @@
     };
     renderer.onKick = k => { if (running && !paused && k >= 0.12) hud.haptic('thump', Math.min(1, k / 0.6)); };   // hard landings / strikes
 
+    // start screen: ?level= else level01 (not the last played one: dev levels stay unlisted and never become the default)
+    const vIds = manifest.vehicles.map(v => v.id);
     const menu = createMenu($('start'), manifest,
-      { level: q.get('level') || store.get('o2d.level') || 'level01', vehicle: q.get('vehicle') || store.get('o2d.vehicle') || 'crawler01' },
-      sel => launch(sel), sel => preview(sel, true),
+      startSelection({ qLevel: q.get('level'), qVehicle: q.get('vehicle'), storedVehicle: store.get('o2d.vehicle') }),
+      sel => launch(sel), sel => { applyRigs(sel.level); preview(sel, true); },
       { onMenu: () => hud.pause(), blocked: () => hud.paused });   // MENU pill / Esc: settings panel (steering, cam, sizes, mute)
     // dev / test levels that are not in the manifest (e.g. levels/dev_prep.json): ?level=<id> still loads them by the conventional path
     { const ql = q.get('level'); if (ql && /^[\w-]+$/.test(ql) && !manifest.levels.some(l => l.id === ql) && menu.selection) menu.selection.level = ql; }
+    // level `rigs` (levelx): the menu dims the rigs a level does not allow (a disallowed pick moves to the first allowed one)
+    async function applyRigs(id) {
+      let lv = null; try { lv = await loadEntry(manifest.levels, id, 'levels'); } catch (_) {}
+      if (menu.selection.level === id) menu.setRigs?.(allowedRigs(lv, vIds));
+    }
+    applyRigs(menu.selection.level);
     // START (menu) and NEXT (finish panel: same truck, next manifest level) -> load JSON, fresh run world
     // one-time fallback: first touch/click enters fullscreen if START hasn't already (passive, never blocks taps)
     { const fs = () => { document.removeEventListener('pointerdown', fs, true); document.removeEventListener('touchstart', fs, true);
@@ -271,10 +279,12 @@
       let lv, c;
       try {
         [lv, c] = await Promise.all([loadEntry(manifest.levels, sel.level, 'levels'), loadEntry(manifest.vehicles, sel.vehicle, 'vehicles')]);
+        const rig = pickRig(lv, sel.vehicle, vIds);                 // level rigs (NEXT / ?vehicle= can ask for a disallowed one)
+        if (rig !== sel.vehicle) { sel = { ...sel, vehicle: rig }; c = await loadEntry(manifest.vehicles, rig, 'vehicles'); }
       } catch (e) { menu.setStatus('Load failed: ' + e.message); if (!running) return; hud.toast('Load failed: ' + e.message); return; }
       level = lv; cfg = c; parade = null; audio.stageFade(1, 0.01);   // a run never inherits a parade distance fade
       store.set('o2d.level', sel.level); store.set('o2d.vehicle', sel.vehicle);
-      menu.select?.('level', sel.level);
+      menu.select?.('level', sel.level); menu.select?.('vehicle', sel.vehicle); applyRigs(sel.level);
       cur = { level: sel.level, vehicle: sel.vehicle, vehicleName: (manifest.vehicles.find(x => x.id === sel.vehicle) || {}).name || cfg.name || sel.vehicle,
         levelName: (manifest.levels.find(x => x.id === sel.level) || {}).name || level.name || sel.level };
       menu.setStatus('');

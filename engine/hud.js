@@ -1457,6 +1457,7 @@ export function createMenu(root, manifest, initial, onStart, onSelect, opts = {}
   const title = mk('menu-title', '', root, 'h1');            // glass title: LOCK THE (white / silver) + DIFF (amber-gold)
   for (const [cls, t] of [['t-main', 'LOCK THE'], ['t-acc', 'DIFF']]) mk(cls, t, title, 'span').dataset.t = t;   // data-t: dark outline layer (CSS ::before)
   const bestEls = {}, starEls = {};
+  const vCards = [];                                          // [card, vehicle id]: level `rigs` dims the ones not allowed (setRigs)
   const section = (title, list, key, slots, icon) => {
     const col = mk('menu-col ' + key, '', root);
     const tag = key === 'vehicle' ? 'PICK YOUR SHITBOX' : 'PICK YOUR POISON';
@@ -1482,8 +1483,9 @@ export function createMenu(root, manifest, initial, onStart, onSelect, opts = {}
       if (key === 'level') {                                  // best-stars strip at the card's right edge (empty until cleared)
         const st = mk('card-stars', '', c); starEls[it.id] = [0, 1, 2].map(() => mk('cs', '☆', st, 'span'));
       }
-      on(c, 'pointerup', e => { e.preventDefault(); if (selection[key] === it.id) return; selection[key] = it.id; sync(); if (key === 'vehicle') repaintStars(); onSelect?.({ ...selection }); });
+      on(c, 'pointerup', e => { e.preventDefault(); if (selection[key] === it.id || c.classList.contains('off')) return; selection[key] = it.id; sync(); if (key === 'vehicle') repaintStars(); onSelect?.({ ...selection }); });
       cards.push([c, it.id]);
+      if (key === 'vehicle') vCards.push([c, it.id]);
     }
     for (let i = list.length; i < slots; i++) { const c = mk('card empty', '', row); mk('card-name', 'EMPTY SLOT', c); }
     return () => cards.forEach(([c, id]) => c.classList.toggle('sel', selection[key] === id));
@@ -1536,6 +1538,13 @@ export function createMenu(root, manifest, initial, onStart, onSelect, opts = {}
   on(window, 'keydown', key);
   return {
     selection,
+    /** Level `rigs` (levelx allowedRigs: ids, or null = all): dims + disables the other vehicle cards; a disallowed current pick
+     *  moves to the first allowed rig (onSelect fires: the showroom swaps trucks). */
+    setRigs(ids) {
+      const ok = id => !ids || ids.includes(id);
+      for (const [c, id] of vCards) { c.classList.toggle('off', !ok(id)); c.setAttribute('aria-disabled', String(!ok(id))); }
+      if (ids && ids.length && !ok(selection.vehicle)) { selection.vehicle = ids[0]; sync(); repaintStars(); onSelect?.({ ...selection }); }
+    },
     /** Programmatic pick (e.g. NEXT level): highlights the card, no onSelect. */
     select(key, id) { if (key in selection) { selection[key] = id; sync(); } },
     show() { root.classList.remove('hidden'); requestAnimationFrame(repaint); },

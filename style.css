@@ -395,6 +395,7 @@ body.menu-open #hud.paused { z-index: 11; }
 .card:active { transform: scale(0.98); }
 .card.sel { border: 2px solid var(--rim); box-shadow: 0 0 0 1px rgba(255, 190, 90, 0.5), 0 0 14px var(--rim-glow), inset 0 0 12px rgba(255, 140, 30, 0.35), inset 0 1px 0 rgba(255, 220, 170, 0.3); }
 .card.empty { cursor: default; border-style: dashed; opacity: 0.35; }
+.card.off { cursor: default; opacity: 0.32; filter: grayscale(0.85); }   /* level rigs: not allowed on the selected level */
 .card.empty .card-name { font-size: 10px; letter-spacing: 0.1em; opacity: 0.8; }
 .card-thumb { flex: none; height: clamp(44px, 13vmin, 124px); width: auto; aspect-ratio: 16 / 15; max-width: 36%; object-fit: cover; border-radius: clamp(6px, 1.4vmin, 12px);
   border: 1px solid rgba(255, 255, 255, 0.35); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); background: #2a2420; pointer-events: none; }

@@ -3,6 +3,8 @@
 //
 //   controls  { locked: [id...], unlocks: [{x, ctrl: id | [id...]}] }   per-level control locks, unlocked by truck x
 //             ids: 4wd lockR lockF winch L- L L+ (H, N, R can never be locked). No key = everything unlocked.
+//   rigs      ["c01", ...]  rigs allowed on the level (vehicle ids, or the short form cNN = crawlerNN); the start screen dims the
+//             others and a run on the level always uses an allowed rig. No key / no known id = every rig.
 
 /** Lockable control ids (level `controls`). H / N / R are never lockable. */
 export const LOCKABLE = ['4wd', 'lockR', 'lockF', 'winch', 'L-', 'L', 'L+'];
@@ -10,6 +12,25 @@ export const LOCKABLE = ['4wd', 'lockR', 'lockF', 'winch', 'L-', 'L', 'L+'];
 export const GATE_LOCKS = ['L-', 'L', 'L+'];
 
 const arr = v => (v == null ? [] : Array.isArray(v) ? v : [v]);
+
+/** Rig id as written in a level (`c01` short form = `crawler01`; anything else as is). */
+export const rigId = s => { const m = /^c(\d+)$/i.exec(String(s).trim()); return m ? 'crawler' + m[1].padStart(2, '0') : String(s).trim(); };
+/** Vehicle ids allowed by level `rigs` (in manifest order), or null = all (no key, or none of its ids is a known vehicle). */
+export function allowedRigs(level, vehicleIds) {
+  if (!level || level.rigs == null) return null;
+  const want = new Set(arr(level.rigs).map(rigId)), ok = vehicleIds.filter(id => want.has(id));
+  return ok.length ? ok : null;
+}
+/** The rig a run on `level` uses when `want` is picked: want if allowed, else the first allowed one. */
+export function pickRig(level, want, vehicleIds) {
+  const ok = allowedRigs(level, vehicleIds);
+  return !ok || ok.includes(want) ? want : ok[0];
+}
+/** Start-screen selection: ?level= (manifest or unlisted dev id) else level01 (never the last played level); ?vehicle= else
+ *  the last picked truck (stored) else crawler01. */
+export function startSelection({ qLevel, qVehicle, storedVehicle } = {}) {
+  return { level: qLevel && /^[\w-]+$/.test(qLevel) ? qLevel : 'level01', vehicle: qVehicle || storedVehicle || 'crawler01' };
+}
 
 /**
  * Per-run control locks. `def` = level.controls; `done` = the level's unlocksDone flag (completed once: controls ignored).
