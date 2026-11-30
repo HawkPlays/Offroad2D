@@ -69,8 +69,9 @@
 
     const renderer = new Renderer($('game'));
     // AUTO graphics result per device (resolution step + ceiling, lite scenery, 30 fps cap): next launch starts there
-    try { renderer.autoMemory = JSON.parse(store.get('o2d.gfx') || 'null'); } catch (_) {}
-    renderer.onAutoMemory = m => store.set('o2d.gfx', JSON.stringify(m));
+    try { localStorage.removeItem('o2d.gfx'); } catch (_) {}   // r17: old AUTO results came from the 90/120 Hz detection bug (stuck on LOW): forgotten
+    try { renderer.autoMemory = JSON.parse(store.get('o2d.gfx2') || 'null'); } catch (_) {}
+    renderer.onAutoMemory = m => store.set('o2d.gfx2', JSON.stringify(m));
     const audio = createAudio();
     let bridgeTip = false, tipped = new Set(), stageIdx = -1, prog = -1e9, stuckT = 0, phys = null, car = null, level = null, cfg = null, dyn, finished, throttle = 0, running = false, paused = false, cur = {};
     let failed = null;                                              // fell off the edge: { at (phys s), x, side, shown } -> LEVEL FAILED panel
@@ -80,7 +81,8 @@
     const BEST_KEY = 'o2d.bests';
     const loadBests = () => { try { const b = JSON.parse(store.get(BEST_KEY) || '{}'); return b && typeof b === 'object' ? b : {}; } catch (_) { return {}; } };
     const hud = createHud($('hud'), {
-      onRecover: () => { if (!car) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); } recoverRun(); },
+      onRecover: () => { if (!car) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
+        if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); } recoverRun(); },
       onFailReset: () => { if (!car) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } failed = null; recoverRun(); },
       onRestart: () => { if (!car) return; start(); hud.toast(T.restart); },
       onPlayAgain: () => start(),

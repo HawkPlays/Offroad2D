@@ -21,7 +21,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.35, grace: 1
 
 // Steering (2.5D, controls.steer -1 left .. +1 right; a vehicle JSON may tune any key via `steer {}`):
 //   maxYaw    heading limit (rad)        maxSteer  front-wheel angle at full lock (rad)     rack  wheel-angle slew (rad/s)
-//   center    released: front wheels counter-steer at -center·yaw while rolling (heading self-centres); parked = wheels hold their angle
+//   center    released: heading self-centres at center·|vx|·yaw/wheelbase while rolling (wheels just ease to straight); parked = wheels hold their angle
 //   berm      nose easing toward straight while held by the edge lip or sliding along a side wall (rad/s per m/s)
 //   lipTime / lipPop  edge lip (TRAIL.lipZ): a tyre can't roll outward over the lip crest -- the truck slides along it --
 //             unless steering is held (>= 90 %) into that edge for lipTime s while rolling, or it arrives with lateral speed
@@ -29,7 +29,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.35, grace: 1
 //   tipH      centre-of-mass height for the edge tip-over (m): one side's tyres past the rim -> roll about the other side's
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, maxSteer: 32 * DEG, rack: 3, center: 0.8, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, lipTime: 1.0, lipPop: 1.6, tipH: 0.85, wallStep: 0.25 };
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, maxSteer: 32 * DEG, rack: 3, center: 1.3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, lipTime: 1.0, lipPop: 1.6, tipH: 0.85, wallStep: 0.25 };
 // committed fall: commit = share of the static tip angle atan(halfTrack / tipH) past which it can't come back; vz = minimum
 // drift away from the trail (m/s, decays vzDrag /s); spin0 = minimum roll rate at commit, spinUp = roll acceleration while falling
 // up to spinMax (rad/s), the roll easing to a stop at rollMax (a heavy truck drops nearly straight down, tilted onto its
@@ -505,11 +505,12 @@ export class Vehicle {
     const roll = Math.min(1, Math.abs(vx) / 2);
     // released: the wheels ease back (caster: exponential, time constant 1/caster s at speed, capped at release·rack rad/s), a
     // heavy truck's heading straightens gently (center) instead of snapping back to the trail axis
-    const tgt = st ? st * S.maxSteer : clamp(-dir * S.center * this.yaw, -S.maxSteer, S.maxSteer);
+    const tgt = st * S.maxSteer;   // released: wheels ease to straight (never past it: no counter-steer overshoot)
     const rate = S.rack * (this.driveline && this.driveline.fourWD ? TUNING.fourWD.rack : 1) * (st ? 1 : roll * S.release), dS = tgt - this.steerAngle;   // 4WD steers heavier
     this.steerAngle += clamp(st ? dS : dS * (1 - Math.exp(-S.caster * roll * dt)), -rate * dt, rate * dt);
     // heading inertia: the yaw rate builds toward the bicycle-model rate over yawLag s (a heavy truck doesn't pivot instantly)
-    const yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase * this._yawMul, yaw0 = this.yaw;   // lockers on hard ground turn wider
+    let yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase * this._yawMul, yaw0 = this.yaw;
+    if (!st) yr0 -= Math.abs(vx) * S.center * this.yaw / this.wheelbase * roll;   // released: the heading straightens by itself (was a counter-steer past zero)   // lockers on hard ground turn wider
     this.yawRate = (this.yawRate || 0) + (yr0 - (this.yawRate || 0)) * (1 - Math.exp(-dt / Math.max(1e-3, S.yawLag)));
     let yaw = clamp(this.yaw + this.yawRate * dt, -S.maxYaw, S.maxYaw);
     const yawFree = yaw;
