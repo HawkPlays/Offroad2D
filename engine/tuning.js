@@ -105,8 +105,8 @@ export const TUNING = {
   //   tireK / tireZeta / tireMax  tyre spring = soft contact (planck patch): kt = tireK·k0, damping ζ on the unsprung mass,
   //             soft up to tireMax·radius of deflection (then rigid: the carcass bottoms on the rim)
   //   rollMax   roll angle clamp (rad, safety); rollI × the derived roll inertia (pitch inertia × (W² + H²)/(L² + H²))
-  suspension: { hz: 1.3, sag: 0.275, minPreload: 0.25, prog: 1.8, bumpAt: 0.9, bumpK: 8, zetaBump: 0.3, zetaRebound: 0.7, digressV: 0.5, digress: 0.5,
-    unsprung: 0.08, tireK: 8, tireZeta: 0.3, tireMax: 0.12, rollMax: 0.45, rollI: 1 },
+  suspension: { hz: 0.95, sag: 0.275, minPreload: 0.25, prog: 1.8, bumpAt: 0.9, bumpK: 8, zetaBump: 0.45, zetaRebound: 0.75, digressV: 0.5, digress: 0.5,
+    unsprung: 0.08, tireK: 6, tireZeta: 0.3, tireMax: 0.16, rollMax: 0.45, rollI: 1 },
 
   // -- weight transfer (vehicle.js DrivelineJoint): tyre forces act at the contact patches below the COM (planck), plus the
   //   drive-reaction torque on the sprung body tau = driveReaction × total wheel torque (the axle housings / links carry the
