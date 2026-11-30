@@ -1171,7 +1171,7 @@ export class Vehicle {
    *  the intake (cfg.intakeY above the chassis origin) under the surface stalls a running engine (stall {cause 'water'}, hc.water). */
   _water(dt) {
     const P = this.phys, Wt = TUNING.water, R = this.cfg.wheels.radius, wet = this.wet || (this.wet = { depth: [0, 0, 0, 0], sub: 0, intake: false, y: null });
-    let any = false;
+    let any = false, fx = 0, fy = 0, cx = 0, cy = 0, cw = 0;           // summed drag + its drag-weighted submerged centroid
     for (let wi = 0; wi < 4; wi++) {
       const w = this.wheels[wi], b = w.body, p = b.getPosition(), y = P.waterAt(p.x);
       const d = y == null ? 0 : clamp(y - (p.y - R), 0, 2 * R), f = d / (2 * R);
@@ -1180,7 +1180,7 @@ export class Vehicle {
       any = true;
       w.tire.grip *= 1 - Wt.grip * f;
       const v = b.getLinearVelocity(), sp = Math.hypot(v.x, v.y);
-      if (sp > 1e-4) b.applyForceToCenter(Vec2(-Wt.cdW * f * v.x * sp, -Wt.cdW * f * v.y * sp), true);
+      if (sp > 1e-4) { const k = Wt.cdW * f * sp, m = k * sp; fx -= k * v.x; fy -= k * v.y; cx += p.x * m; cy += (p.y - R + d / 2) * m; cw += m; }
     }
     const A = this.chassis, bx = this._box(), c = A.getWorldCenter(), wy = P.waterAt(c.x);
     wet.y = wy; wet.sub = 0; wet.intake = false;
@@ -1199,7 +1199,7 @@ export class Vehicle {
         const frac = area / (H * (bx.x1 - bx.x0)), v = A.getLinearVelocity(), sp = Math.hypot(v.x, v.y);
         wet.sub = frac;
         A.applyForce(Vec2(0, Wt.buoy * this.weight * frac), Vec2(mx / area, my / area), true);
-        if (sp > 1e-4) A.applyForceToCenter(Vec2(-Wt.cd * frac * v.x * sp, -Wt.cd * frac * v.y * sp), true);
+        if (sp > 1e-4) { const k = Wt.cd * frac * sp, m = k * sp; fx -= k * v.x; fy -= k * v.y; cx += mx / area * m; cy += my / area * m; cw += m; }
       }
       const ip = A.getWorldPoint(Vec2(0, bx.intakeY)), yi = P.waterAt(ip.x);
       if (yi != null && yi > ip.y) {
@@ -1208,6 +1208,12 @@ export class Vehicle {
         else if (this.hc.crank > 0) { this.hc.crank = 0; this.hc.off = true; this.hc.water = true; this.hc.noStart = true; this._event('no-start', { cause: 'water' }); }
       }
     }
+    // all water drag (wheels + body) as ONE force on the chassis at the drag-weighted submerged centroid, capped at maxG x the
+    // rig's weight: a fast entry slows hard (bow wave) instead of stopping dead / standing on its nose (front-wheel drag alone
+    // reached 2-3 g and lifted the rear wheels up to 1.3 s)
+    const fm = Math.hypot(fx, fy), cap = Wt.maxG * this.weight;
+    wet.drag = fm > cap ? cap : fm;
+    if (cw > 0 && fm > 1e-6) { const q = fm > cap ? cap / fm : 1; A.applyForce(Vec2(fx * q, fy * q), Vec2(cx / cw, cy / cw), true); }
     wet.any = any;
   }
 

@@ -141,6 +141,8 @@ const GRAVEL_DOTS = [['rgba(0,0,0,0.24)', 0], ['rgba(255,250,235,0.24)', 50]];
 const SKY_LAYERS = [[0.03, 0.47, 0.12, 0], [0.07, 0.55, 0.09, 1], [0.13, 0.63, 0.07, 2], [0.22, 0.71, 0.05, 3]], SKY_BASES = SKY_LAYERS.map(l => l[1]);
 const TRACK_LIFE = 30;              // s until a mark has faded out
 const K = { BLOB: 0, DUST: 1, CHIP: 2, DROP: 3, SMOKE: 4, SPARK: 5 };
+// level water fx (renderer _emit, state-only): tyre entry splash (m/s, count range), bow wave off the leading tyres
+const WATER_FX = { wetD: 0.03, splashV: 0.8, splashRef: 8, splashMin: 4, splashMax: 34, bowV: 1.5, bowRate: 9, bowMax: 60 };
 // roost particle kind per surface, matched by surface name (first regex hit wins)
 const ROOST = [
   [K.BLOB, /mud|clay|bog|swamp/],
@@ -203,7 +205,7 @@ export class Renderer {
     const F = n => new Float32Array(n);
     this.fx = { n: 0, x: F(FX_MAX), y: F(FX_MAX), vx: F(FX_MAX), vy: F(FX_MAX), life: F(FX_MAX), max: F(FX_MAX),
       z: F(FX_MAX), vz: F(FX_MAX), size: F(FX_MAX), grow: F(FX_MAX), alpha: F(FX_MAX), kind: new Uint8Array(FX_MAX), layer: new Uint8Array(FX_MAX),
-      col: new Uint8Array(FX_MAX), stuck: new Uint8Array(FX_MAX), acc: new Float32Array(8) };
+      col: new Uint8Array(FX_MAX), stuck: new Uint8Array(FX_MAX), acc: new Float32Array(12) };   // acc: 0-3 tyre roost, 4 exhaust, 5 sparks, 6-9 bow wave
     this.palette = [];
     this.tracks = { head: 0, x0: F(TRACK_MAX), y0: F(TRACK_MAX), x1: F(TRACK_MAX), y1: F(TRACK_MAX), z: F(TRACK_MAX), born: F(TRACK_MAX).fill(-1e9),
       a: F(TRACK_MAX), w: F(TRACK_MAX), s: new Uint8Array(TRACK_MAX), last: [] };
@@ -423,7 +425,7 @@ export class Renderer {
 
   /** Drop all particles and tyre tracks (new level / restart). */
   clearFx() {
-    this.fx.n = 0; this.fx.mud = 0; this.fx.acc.fill(0);
+    this.fx.n = 0; this.fx.mud = 0; this.fx.acc.fill(0); this._wetW = null;
     this.tracks.born.fill(-1e9); this.tracks.last.length = 0;
     const F = this.feel; F.trauma = F.flash = 0; F.whip = F.wPrev = null; F.dmg = -1; F.wBroken = F.upside = false; F.axle = [false, false]; F.cool.fill(0); F.comp.fill(0);
   }
@@ -3609,6 +3611,35 @@ export class Renderer {
         }
       }
     });
+    // level water (spec-00): a SPLASH burst per tyre entering (dry -> wet, sized by entry speed) + a BOW WAVE off the front tyres
+    // while pushing through faster than WATER_FX.bowV (rate ∝ speed x immersion); DROP particles (water colour), pool caps apply
+    const wd = v.wade, wet = this._wetW || (this._wetW = [0, 0, 0, 0]);
+    if (wd || wet[0] || wet[1] || wet[2] || wet[3]) {
+      const W = WATER_FX, D = this.dims, sp = Math.hypot(v.vx || 0, v.vy || 0), fwd = (v.vx || 0) >= 0 ? 1 : -1;
+      v.wheels.forEach((o, i) => {
+        const d = wd ? wd.depth[i] : 0, inW = d > W.wetD, zl = o.z ?? (D ? (o.side === 'R' ? D.h : -D.h) : 0), zo = o.side === 'R' ? 1 : -1;
+        const layer = o.side === 'L' ? 1 : 0, yw = wd && wd.y != null ? wd.y : o.y - o.radius + d;
+        if (inW && !wet[i] && sp > W.splashV) {                     // entry splash: fan of drops up + forward + out, count / size ∝ speed
+          const k = clamp((sp - W.splashV) / W.splashRef, 0, 1), n = Math.round(W.splashMin + (W.splashMax - W.splashMin) * k);
+          for (let j = 0; j < n && f.n < this.q.fx * 0.9; j++) {
+            const up = 1 + R() * (1.5 + 4 * k), out = (R() - 0.3) * (0.8 + 2.2 * k);
+            this._spawn(K.DROP, layer, 4, o.x + (R() - 0.5) * o.radius, yw + R() * 0.05, (v.vx || 0) * (0.15 + 0.35 * R()) + out * fwd * 0.6, up,
+              0.5 + R() * (0.4 + 0.5 * k), (0.025 + R() * 0.03) * (1 + 1.2 * k), 0, 0.85, zl + (R() - 0.5) * (D ? D.tw : 0.3), zo * (0.3 + R() * (0.8 + 1.6 * k)));
+          }
+        }
+        wet[i] = inW ? 1 : 0;
+        f.acc[6 + i] = f.acc[6 + i] || 0;
+        const ahead = o.axle === 0 ? fwd > 0 : fwd < 0, vx = Math.abs(v.vx || 0);
+        if (!inW || !ahead || vx < W.bowV) { f.acc[6 + i] = 0; return; }   // bow wave: the leading axle pushes water ahead + aside
+        f.acc[6 + i] += dt * Math.min(W.bowMax, W.bowRate * (vx - W.bowV) * Math.min(1, d / o.radius));
+        while (f.acc[6 + i] >= 1) {
+          f.acc[6 + i] -= 1;
+          if (f.n >= this.q.fx * 0.83) continue;
+          this._spawn(K.DROP, layer, 4, o.x + fwd * o.radius * (0.7 + 0.4 * R()), yw + R() * 0.04, (v.vx || 0) * (0.9 + 0.3 * R()), 0.4 + R() * (0.4 + 0.12 * vx),
+            0.35 + R() * 0.35, 0.03 + R() * 0.035, 0, 0.75, zl + zo * R() * 0.15, zo * (0.4 + R() * 0.25 * vx));
+        }
+      });
+    }
     // exhaust: puffs from the stack tip with throttle, lugging, overheat or cranking
     const hc = v.hardcore || {}, st = this.stack, zs = (v.z || 0) + (this.dims ? (st && st.z != null ? st.z * this.dims.B : this.dims.zStack) : 0);
     if (st && (v.engineOn || hc.cranking)) {
