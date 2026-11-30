@@ -7,6 +7,7 @@ import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
 import { roughAt } from './rough.js';
+import { buildProps, PROP_KINDS } from './levelx.js';
 import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx } from './fx.js';
 
 const TAU = Math.PI * 2;
@@ -197,6 +198,7 @@ export class Renderer {
     this.segs = [];
     this.shape = null;
     this.t = 0;
+    this.props = []; this.water = []; this.rough = null; this.cps = []; this.signs = [];   // spec-00 level decor (setLevel)
     // particle pool: packed struct-of-arrays, swap-remove on death (no per-frame allocation)
     const F = n => new Float32Array(n);
     this.fx = { n: 0, x: F(FX_MAX), y: F(FX_MAX), vx: F(FX_MAX), vy: F(FX_MAX), life: F(FX_MAX), max: F(FX_MAX),
@@ -346,6 +348,8 @@ export class Renderer {
     this.cps = [];
     this.rough = level.rough || null;                                // spec-00 rough zones (rough.js), built by physics
     this.water = (level.water || []).map(q => ({ ...q }));          // spec-00 level water bands {x0, x1, y}
+    this.props = buildProps(level);                                   // spec-00 decorative props (visual only), sorted by x
+    for (const p of this.props) this._propInit(p);
     this.showroom = false; this._xfT = null;
     this.dirt = 0;                                                   // every run starts with a clean, glossy truck
     this._catch = null;                                              // headlight catch filter restarts
@@ -679,6 +683,9 @@ export class Renderer {
       this._profile2d(n ? zn / n : 0, cam.x - w / ppm, cam.x + w / ppm);
       const xl2 = cam.x - w / ppm, xr2 = cam.x + w / ppm;
       for (const f of this.flora) if (f.far && f.x > xl2 - 4 && f.x < xr2 + 4) this._plant(f, f.x + 0.3, this.groundY(f.x) + 0.25 + f.dz * 0.3, true);
+      if (this.props.length) for (let i = this._propFrom(xl2 - 4); i < this.props.length && this.props[i].x < xr2 + 4; i++) {   // 2D: far-side props only
+        const p = this.props[i]; if (p.layer === 'far' || p.layer === 'edgeFar') this._prop(p, p.x + 0.3, this.groundY(p.x) + (p.layer === 'far' ? 0.25 : 0.1), 1);
+      }
       for (const r of this.rivers) this._river2d(r);
       this._ground(L, xl2, xr2);
       this._zones(L);
@@ -890,13 +897,13 @@ export class Renderer {
     const pick = a => a[Math.floor(R() * a.length)];
     const S = { pine: 0.3, bush: 0.35, fern: 0.17, gap0: 0.9, gapR: 2.2, bright: 0.32, pal: 'forest', ...(level.scenery || {}) };
     const [DK, BR] = PALETTES[S.pal] || PALETTES.forest, kP = S.pine, kB = kP + S.bush, kF = kB + S.fern;
-    for (let x = x0 + 1; x < x1; x += S.gap0 + R() * S.gapR) {      // far edge: pines, bushes, ferns, grass (level mix)
+    if (S.auto !== false) for (let x = x0 + 1; x < x1; x += S.gap0 + R() * S.gapR) {      // far edge: pines, bushes, ferns, grass (level mix); scenery.auto false = none
       const k = R(), parrot = R() < S.bright;
       fl.push({ x, far: true, kind: k < kP ? 'pine' : k < kB ? 'bush' : k < kF ? 'fern' : 'grass', s: 0.7 + R() * 0.6,
         col: parrot && k >= kP ? pick(BR) : pick(DK), acc: pick(BR), seed: R() * 100, dz: R() * 0.5 });
       if (k < kP && R() < 0.5) fl.push({ x: x + 0.4, far: true, kind: R() < 0.5 ? 'fern' : 'grass', s: 0.6 + R() * 0.4, col: pick(BR), acc: pick(DK), seed: R() * 100, dz: 0.55 });
     }
-    for (let x = x0 + 2; x < x1; x += 1.6 + R() * 3.5 * (S.gapR / 2.2)) {   // near edge: low grass / ferns only (never hides the truck)
+    if (S.auto !== false) for (let x = x0 + 2; x < x1; x += 1.6 + R() * 3.5 * (S.gapR / 2.2)) {   // near edge: low grass / ferns only (never hides the truck)
       const parrot = R() < 0.55;
       fl.push({ x, far: false, kind: R() < (S.fern > 0.1 ? 0.6 : 0.85) ? 'grass' : 'fern', s: 0.45 + R() * 0.3, col: parrot ? pick(BR) : pick(DK), acc: pick(BR), seed: R() * 100, dz: 0 });
     }
@@ -1256,6 +1263,53 @@ export class Renderer {
   }
 
   /** One flora plant at ground (x, y), world units (y up), scale s; t = time (sway). */
+  /** First prop index with x >= x0 (props sorted by x): culling = only the visible window is visited. */
+  _propFrom(x0) { const P = this.props; let lo = 0, hi = P.length; while (lo < hi) { const m = (lo + hi) >> 1; if (P[m].x < x0) lo = m + 1; else hi = m; } return lo; }
+  /** Per-prop constants (once at setLevel): colours, half width, height, depth offset, fade alpha. */
+  _propInit(p) {
+    const K = PROP_KINDS[p.kind], h = (q => q - Math.floor(q))(Math.sin(p.seed * 91.7 + p.x * 12.9) * 43758.5);
+    const S = { pal: 'forest', ...(this.level.scenery || {}) }, [DK, BR] = PALETTES[S.pal] || PALETTES.forest;
+    p.H = K.h * p.s; p.w = Math.max(0.3, (p.kind === 'pine' ? 1.1 : p.kind === 'log' ? 1.2 : p.kind === 'branch' ? 0.7 : 0.6) * p.s); p.a = 1;
+    p.zo = p.layer === 'far' ? h * 0.45 : h * 0.3;
+    p.col = DK[Math.floor(h * DK.length) % DK.length]; p.acc = BR[Math.floor(h * 7 * BR.length) % BR.length];
+    p.lit = mix(p.col, '#ffffff', p.kind === 'pine' ? 0.12 : 0.22); p.base = mix(p.col, '#000000', 0.25);
+    p.rock = ['#7d776d', '#6b665d', '#8a8378'][Math.floor(h * 3) % 3];
+  }
+  /** One prop at its foot (x, y) in the current plane: flora kinds reuse _plant, rocks = lit low-poly stones, log / stump / branch
+   *  = bark shapes. a = alpha (near-layer fade). */
+  _prop(p, x, y, a = 1) {
+    const ctx = this.ctx, s = p.s, fl = p.flip ? -1 : 1;
+    if (a < 0.999) ctx.globalAlpha = a;
+    if (p.kind === 'pine' || p.kind === 'bush' || p.kind === 'fern' || p.kind === 'grass') this._plant(p, x, y, p.layer === 'far');
+    else if (p.kind.startsWith('rock')) {
+      const r = (p.kind === 'rock_s' ? 0.22 : p.kind === 'rock_m' ? 0.45 : 0.85) * s, hh = p.H;
+      ctx.fillStyle = p.rock; ctx.beginPath();
+      ctx.moveTo(x - r * fl, y); ctx.lineTo(x - 0.85 * r * fl, y + 0.55 * hh); ctx.lineTo(x - 0.3 * r * fl, y + hh); ctx.lineTo(x + 0.45 * r * fl, y + 0.9 * hh);
+      ctx.lineTo(x + r * fl, y + 0.35 * hh); ctx.lineTo(x + 0.95 * r * fl, y); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,248,232,0.18)'; ctx.beginPath(); ctx.moveTo(x - 0.85 * r * fl, y + 0.55 * hh); ctx.lineTo(x - 0.3 * r * fl, y + hh); ctx.lineTo(x + 0.45 * r * fl, y + 0.9 * hh); ctx.lineTo(x + 0.05 * r * fl, y + 0.5 * hh); ctx.closePath(); ctx.fill();
+      ctx.lineWidth = 0.025; ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.beginPath(); ctx.moveTo(x - r * fl, y); ctx.lineTo(x - 0.85 * r * fl, y + 0.55 * hh); ctx.lineTo(x - 0.3 * r * fl, y + hh); ctx.lineTo(x + 0.45 * r * fl, y + 0.9 * hh); ctx.lineTo(x + r * fl, y + 0.35 * hh); ctx.lineTo(x + 0.95 * r * fl, y); ctx.stroke();
+    } else if (p.kind === 'log') {
+      const L = 1.2 * s, r = p.H / 2;
+      ctx.lineCap = 'butt'; ctx.lineWidth = 2 * r; ctx.strokeStyle = '#6e5235'; ctx.beginPath(); ctx.moveTo(x - L, y + r); ctx.lineTo(x + L, y + r); ctx.stroke();
+      ctx.lineWidth = 0.45 * r; ctx.strokeStyle = '#856949'; ctx.beginPath(); ctx.moveTo(x - L, y + 1.55 * r); ctx.lineTo(x + L, y + 1.55 * r); ctx.stroke();
+      ctx.fillStyle = '#b89a6a'; ctx.beginPath(); ctx.ellipse(x + L * fl, y + r, 0.35 * r, r, 0, 0, TAU); ctx.fill();
+      ctx.lineWidth = 0.02; ctx.strokeStyle = '#6e5235'; ctx.beginPath(); ctx.ellipse(x + L * fl, y + r, 0.18 * r, 0.55 * r, 0, 0, TAU); ctx.stroke();
+    } else if (p.kind === 'stump') {
+      const r = 0.28 * s, hh = p.H;
+      ctx.fillStyle = '#5e4530'; ctx.fillRect(x - r, y, 2 * r, hh);
+      ctx.fillStyle = '#4a3420'; ctx.fillRect(x + 0.35 * r * fl, y, 0.5 * r * fl, hh);
+      ctx.fillStyle = '#c2a57a'; ctx.beginPath(); ctx.ellipse(x, y + hh, r, 0.32 * r, 0, 0, TAU); ctx.fill();
+      ctx.lineWidth = 0.015; ctx.strokeStyle = '#8a6c48'; ctx.beginPath(); ctx.ellipse(x, y + hh, 0.55 * r, 0.17 * r, 0, 0, TAU); ctx.stroke();
+    } else if (p.kind === 'branch') {
+      const L = 0.7 * s;
+      ctx.lineCap = 'round'; ctx.strokeStyle = '#5e4530'; ctx.lineWidth = 0.06 * s; ctx.beginPath();
+      ctx.moveTo(x - L, y + 0.04); ctx.lineTo(x + L, y + 0.07);
+      ctx.moveTo(x - 0.2 * L * fl, y + 0.05); ctx.lineTo(x + 0.15 * L * fl, y + 0.2 * s);
+      ctx.moveTo(x + 0.4 * L * fl, y + 0.06); ctx.lineTo(x + 0.7 * L * fl, y + 0.16 * s); ctx.stroke();
+    }
+    if (a < 0.999) ctx.globalAlpha = 1;
+  }
+
   _plant(f, x, y, far) {
     const ctx = this.ctx, s = f.s, sw = Math.sin(this.t * 1.3 + f.seed) * 0.04 * s;
     if (f.kind === 'pine') {
@@ -2633,6 +2687,25 @@ export class Renderer {
       const z = f.far ? -dm.D + 0.08 + f.dz * 0.5 : dm.D - 0.12, y = this._surfY(f.x, z);
       if (!Number.isFinite(y)) continue;
       add(z, z, f.x - 1.2, f.x + 1.2, y, () => { this._z(z); this._plant(f, f.x, y - 0.02, f.far); this._z(0); });
+    }
+    // spec-00 props (visual only): far beyond the far trail edge, edgeFar / edgeNear on the berms just outside the lanes, near in
+    // front of the near lane (a near prop taller than a wheel radius fades to 30 % while its screen box overlaps the truck's)
+    if (this.props.length) {
+      let tx0 = Infinity, tx1 = -Infinity, ty0 = Infinity, ty1 = -Infinity;
+      for (const o of v.wheels || []) { tx0 = Math.min(tx0, o.x - o.radius); tx1 = Math.max(tx1, o.x + o.radius); ty0 = Math.min(ty0, o.y - o.radius); }
+      ty1 = (v.y || 0) + 2.2; const tz = v.z || 0, sx0 = tx0 + (tz - dm.h) * C30, sx1 = tx1 + (tz + dm.h) * C30, sy0 = ty0 - (tz + dm.h) * S30, sy1 = ty1 - (tz - dm.h) * S30;
+      const k = 1 - Math.exp(-(this._fdt || 0) / 0.2 * 3);            // ~0.2 s ease
+      for (let i = this._propFrom(xl - 4); i < this.props.length && this.props[i].x < xr + 4; i++) {
+        const p = this.props[i], z = p.layer === 'far' ? -dm.D + 0.08 + p.zo : p.layer === 'edgeFar' ? -(T.edge + 0.12 + p.zo) : p.layer === 'edgeNear' ? T.edge + 0.12 + p.zo : dm.D - 0.1;
+        const y = this._surfY(p.x, z);
+        if (!Number.isFinite(y)) continue;
+        if (p.layer === 'near' && p.H > (v.wheels && v.wheels[0] ? v.wheels[0].radius : 0.46)) {
+          const px0 = p.x - p.w + z * C30, px1 = p.x + p.w + z * C30, py0 = y - z * S30, py1 = y + p.H - z * S30;
+          const over = px1 > sx0 && px0 < sx1 && py1 > sy0 && py0 < sy1;
+          p.a += ((over ? 0.3 : 1) - p.a) * k;
+        } else p.a = 1;
+        add(z, z, p.x - p.w, p.x + p.w, y, () => { this._z(z); this._prop(p, p.x, y - 0.02, p.a); this._z(0); });
+      }
     }
     // logs (cylinders across the trail) and loose boulders (extruded chunks)
     const LW = T.edge + T.bermW * 0.5;

@@ -930,6 +930,7 @@ export class PhysicsWorld {
       bottom: L.bottom ?? -30,
       rough: this.rough,                                               // built rough zones (rough.js; shared read-only tables)
       water: this.water.map(q => ({ ...q })),                          // level water bands (renderer)
+      props: L.props || null, propFill: L.propFill || null, propClear: L.propClear || null, signs: L.signs || null,   // visual only (renderer)
     };
   }
 

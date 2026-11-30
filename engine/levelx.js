@@ -104,3 +104,49 @@ export function checkCheckpoints(level, { maxDeg = 8, clear = 3 } = {}) {
   }
   return out;
 }
+
+//   props     [{x, layer, kind, s?, flip?}]  hand-placed decorative scenery (visual only: no physics, ever)
+//   propFill  [{x0, x1, layer, kinds[], density, seed}]  deterministic fill: density ~ props per metre, scaled by kind size
+//   propClear [{x0, x1, layers[]}]  no propFill items there for the listed layers (hand-placed props are kept)
+//   scenery.auto false  turns the renderer's generated flora off for the level (default true)
+//   layers: far (beyond the far trail edge, any size) | edgeFar / edgeNear (just outside each lane on the berm, height <= the
+//   smallest rig's wheel radius) | near (in front of the near lane, sparse; fades to 30 % over the truck)
+import { rng } from './rough.js';
+export const PROP_LAYERS = ['far', 'edgeFar', 'edgeNear', 'near'];
+/** Prop kinds: drawn height (m at s = 1) and fill footprint (m of trail per item at density 1). */
+export const PROP_KINDS = {
+  pine: { h: 3.0, size: 2.2, minH: 0.9 }, bush: { h: 0.65, size: 1.2 }, fern: { h: 0.8, size: 0.8 }, grass: { h: 0.5, size: 0.5 },
+  rock_s: { h: 0.18, size: 0.45 }, rock_m: { h: 0.4, size: 0.8 }, rock_l: { h: 0.85, size: 1.5 },
+  log: { h: 0.42, size: 1.8 }, stump: { h: 0.45, size: 0.8 }, branch: { h: 0.12, size: 0.9 },
+};
+/** Smallest stock rig wheel radius (crawler01 Grandpa's Goat, 0.46 m): edge-layer props are scaled down to stay under it. */
+export const EDGE_MAX_H = 0.46;
+
+/** Every prop of a level, placed + sorted by x: [{x, layer, kind, s, flip, seed, fill}] (deterministic, no Math.random). */
+export function buildProps(level) {
+  const out = [], clear = level.propClear || [];
+  const fit = p => {
+    const K = PROP_KINDS[p.kind];
+    if (!K || !PROP_LAYERS.includes(p.layer) || !Number.isFinite(p.x)) return null;
+    let s = Number.isFinite(+p.s) && +p.s > 0 ? +p.s : 1;
+    if (p.layer === 'edgeFar' || p.layer === 'edgeNear') {
+      if ((K.minH || 0) > EDGE_MAX_H) return null;                   // a pine can't be shrunk under a wheel radius: not on the berms
+      if (K.h * s > EDGE_MAX_H) s = EDGE_MAX_H / K.h;
+    }
+    return s;
+  };
+  (level.props || []).forEach((p, i) => { const s = fit(p); if (s != null) out.push({ x: +p.x, layer: p.layer, kind: p.kind, s, flip: !!p.flip, seed: i * 7.31 + 0.5, fill: false }); });
+  (level.propFill || []).forEach((f, fi) => {
+    const kinds = (f.kinds || []).filter(k => PROP_KINDS[k]), d = +f.density;
+    if (!kinds.length || !(d > 0) || !(f.x1 > f.x0) || !PROP_LAYERS.includes(f.layer)) return;
+    const R = rng(((f.seed | 0) * 2654435761 + fi * 40503 + 7) >>> 0);
+    for (let x = f.x0 + R() * 0.5; x < f.x1;) {
+      const kind = kinds[Math.floor(R() * kinds.length)], K = PROP_KINDS[kind];
+      const sv = 0.75 + 0.5 * R(), flip = R() < 0.5, seed = R() * 100;
+      const blocked = clear.some(c => x >= c.x0 && x <= c.x1 && (!c.layers || c.layers.includes(f.layer)));
+      if (!blocked) { const s = fit({ x, layer: f.layer, kind, s: sv }); if (s != null) out.push({ x, layer: f.layer, kind, s, flip, seed, fill: true }); }
+      x += K.size * sv / d * (0.55 + 0.9 * R());
+    }
+  });
+  return out.sort((a, b) => a.x - b.x);
+}

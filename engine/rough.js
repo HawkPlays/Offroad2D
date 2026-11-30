@@ -18,7 +18,7 @@ import { TUNING } from './tuning.js';
 export const ROUGH = { fade: 1.5, maxSlope: 0.9, res: 0.1, cell: 0.05, zFade: 0.3, crestMin: 0.35, styles: ['wave', 'lumps', 'roots'] };
 
 /** Deterministic 32-bit PRNG (mulberry32) -> [0, 1). */
-function rng(seed) {
+export function rng(seed) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6D2B79F5) >>> 0;
