@@ -18,6 +18,6 @@
   "brakes": {"torque": 2600},
   "winch": {"mount": [2.3, 0.12], "maxLength": 18, "minLength": 0.8, "reelSpeed": 1.8, "maxPull": 24000, "breakTension": 40000, "stiffness": 200000, "damping": 12000},
   "hardcore": {"bogAngle": 15, "tcStallRpm": 2700, "lockSpeed": 6.5, "transGain": 0.32, "transSteepGain": 1.6},
-  "fuel": {"tank": 0.7},
+  "fuel": {"tank": 0.77},
   "sound": {"profile": "rally", "rate": 1.12}
 }
