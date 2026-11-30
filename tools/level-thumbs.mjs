@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 const OUT = new URL('../levels/thumbs', import.meta.url).pathname;
-const PICK = { level01: { vh: 8.5, atmo: 'day' }, level02: { x: 108.5, y: 8.45, vh: 9.5, atmo: 'dusk', ay: 0.5 },
+const PICK = { level01: { x: 60, vh: 8.5, atmo: 'day' }, level02: { x: 108.5, y: 8.45, vh: 9.5, atmo: 'dusk', ay: 0.5 },
   level03: { x: 143, vh: 10, atmo: 'day', ax: 0.42 }, level05: { x: 61, vh: 8.5, atmo: 'dusk' } };
 fs.mkdirSync(OUT, { recursive: true });
 const port = 9333 + Math.floor(Math.random() * 500);
