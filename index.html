@@ -69,8 +69,9 @@
 
     const renderer = new Renderer($('game'));
     // AUTO graphics result per device (resolution step + ceiling, lite scenery, 30 fps cap): next launch starts there
-    try { renderer.autoMemory = JSON.parse(store.get('o2d.gfx') || 'null'); } catch (_) {}
-    renderer.onAutoMemory = m => store.set('o2d.gfx', JSON.stringify(m));
+    try { localStorage.removeItem('o2d.gfx'); } catch (_) {}   // r17: old AUTO results came from the 90/120 Hz detection bug (stuck on LOW): forgotten
+    try { renderer.autoMemory = JSON.parse(store.get('o2d.gfx2') || 'null'); } catch (_) {}
+    renderer.onAutoMemory = m => store.set('o2d.gfx2', JSON.stringify(m));
     const audio = createAudio();
     let bridgeTip = false, tipped = new Set(), stageIdx = -1, prog = -1e9, stuckT = 0, phys = null, car = null, level = null, cfg = null, dyn, finished, throttle = 0, running = false, paused = false, cur = {};
     let failed = null;                                              // fell off the edge: { at (phys s), x, side, shown } -> LEVEL FAILED panel

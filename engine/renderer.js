@@ -296,10 +296,16 @@ export class Renderer {
     A.ref = Math.min(A.ref, Math.max(4, m));
     // refresh reference: the lowest window median, but never slower than AUTO.minHz (a device lagging from its first frame would
     // otherwise learn its lag as "the refresh rate" and climb); capped: judge against the cap's interval
-    const ref = this.q.cap ? Math.max(Math.min(A.ref, 1000 / AUTO.minHz), 1000 / this.q.cap) : Math.min(A.ref, 1000 / AUTO.minHz);
+    // floor: never below the 60 fps draw interval (the glue draws <= 60 fps, skipping vsyncs on 90/120 Hz: there the lowest median is
+    // the vsync interval 8-11 ms, not what the loop draws at, so every window then read as 'lagging' = AUTO fell to LOW on a S23U)
+    const ref = this.q.cap ? Math.max(Math.min(A.ref, 1000 / AUTO.minHz), 1000 / this.q.cap) : Math.max(Math.min(A.ref, 1000 / AUTO.minHz), 1000 / 60);
     if (mean > ref * AUTO.lag) { A.bad++; A.good = 0; } else if (mean <= ref * AUTO.smooth) { A.good++; A.bad = 0; } else { A.bad = 0; A.good = 0; }
+    const lg = this.autoLog || (this.autoLog = []);                   // measured numbers, visible in the console + window.offroad.autoLog
+    lg.push({ t: +A.t.toFixed(1), med: +m.toFixed(2), mean: +mean.toFixed(2), ref: +ref.toFixed(2), bad: A.bad, good: A.good, dpr: this.q.dpr, hz: Math.round(1000 / A.ref) }); if (lg.length > 40) lg.shift();
+    if (typeof console !== 'undefined' && (lg.length <= 12 || A.bad)) console.log(`[auto] t ${A.t.toFixed(1)}s median ${m.toFixed(2)} ms mean ${mean.toFixed(2)} ms ref ${ref.toFixed(2)} ms (lowest median ${A.ref.toFixed(2)}) bad ${A.bad} good ${A.good} dpr ${this.q.dpr}`);
     if (A.t - A.since < AUTO.cool) return false;
     if (A.bad >= AUTO.downAfter) {
+      if (typeof console !== 'undefined') console.log(`[auto] STEP DOWN at ${A.t.toFixed(1)}s: mean ${mean.toFixed(2)} ms vs ref ${ref.toFixed(2)} ms (dpr ${this.q.dpr}, detail ${A.detail}, cap ${this.q.cap})`);
       A.bad = 0; A.since = A.t; A.age = 0;
       if (A.i > 0) { A.ceil = A.i - 1; A.i--; this.q.dpr = A.notches[A.i]; this._memOut(); return true; }
       // already 1x: shed detail + particles now, thin scenery from the next level load (lite), once; then a 30 fps cap
