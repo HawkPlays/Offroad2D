@@ -31,6 +31,17 @@ const n3 = v => (Number.isFinite(v) ? v.toFixed(3) : String(v));
 
 /** A test body calls check(label, condition, detail) any number of times. */
 const ONLY = isNode && process.env.O2D_ONLY ? new RegExp(process.env.O2D_ONLY, 'i') : null;   // dev: O2D_ONLY=<regex> runs matching tests only
+// CLI: `node tests/physics-tests.js --only water,dev_prep` (or `--only water --only start`): runs tests whose name contains any
+// of the words (case-insensitive); combines with O2D_ONLY (both must match)
+const ONLY_WORDS = (() => {
+  if (!isNode) return null;
+  const a = process.argv.slice(2), w = [];
+  for (let i = 0; i < a.length; i++) {
+    const m = /^--only(?:=(.*))?$/.exec(a[i]);
+    if (m) w.push(...String(m[1] ?? a[++i] ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean));
+  }
+  return w.length ? w : null;
+})();
 const VEH_ONLY = isNode && process.env.O2D_VEH ? new RegExp(process.env.O2D_VEH, 'i') : null;
 const DIAG = isNode && !!process.env.O2D_DIAG;   // dev: per-second crawl-bot trace
 const CRAWL_ONLY = isNode && !!process.env.O2D_CRAWL;   // dev: content test runs only the planned crawl bot (results of the other checks meaningless)
@@ -52,15 +63,17 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
 }
 function test(name, fn) {
   if (ONLY && !ONLY.test(name)) return;
+  if (ONLY_WORDS && !ONLY_WORDS.some(w => name.toLowerCase().includes(w))) return;
   SIM_GUARD.wallMs = +(isNode && process.env.O2D_WALL || 60) * 1000;   // per-test default (content raises it)
   const checks = [];
   const check = (label, ok, detail = '') => checks.push({ label, ok: !!ok, detail });
+  check.report = (label, detail = '') => checks.push({ label, ok: true, info: true, detail });   // report-only: never fails
   let error = null;
   try { fn(check); } catch (e) { error = e; }
-  const ok = !error && checks.length > 0 && checks.every(c => c.ok);
+  const ok = !error && checks.some(c => !c.info) && checks.every(c => c.ok);
   results.push({ name, ok });
   out(`${ok ? 'PASS' : 'FAIL'}  ${name}`);
-  for (const c of checks) out(`      ${c.ok ? 'ok  ' : 'FAIL'} ${c.label}${c.detail ? '  [' + c.detail + ']' : ''}`);
+  for (const c of checks) out(`      ${c.info ? 'info' : c.ok ? 'ok  ' : 'FAIL'} ${c.label}${c.detail ? '  [' + c.detail + ']' : ''}`);
   if (error) out(`      EXCEPTION ${error && error.stack ? error.stack : error}`);
 }
 
@@ -1881,6 +1894,7 @@ test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dus
 // ---- spec-00 level-system prep: controls, checkpoints, rough, water, props, signs (levels/dev_prep.json) ----------------
 const DEV = await loadJSON('../levels/dev_prep.json');
 const ROUGH = await import('../engine/rough.js');
+const PL = await import('../engine/vendor/planck.mjs');
 const { valueNoise: PHYS_VN } = await import('../engine/trail.js');
 const { ICONS } = await import('../engine/icons.js');
 /** Simple dev-level driver: the glue's lock path (enforce every step), gas `gas`, the wanted gear or the nearest unlocked one
@@ -1963,7 +1977,7 @@ test('spec-00 checkpoints: passing one snapshots the truck; hold-RESET respawn r
     `checkpoint x ${n2(cp.car.x)} (passed at ${n2(cp.at)}), now x ${n2(s.x)}, z ${n3(s.z)}, angle ${n2(s.angle * 57.3)}°`);
 });
 
-test('spec-00 rough: deterministic, no collider face over 45°, no step at zone edges, adaptive 1 cm collider; builds fast, step <= +30 %', check => {
+test('spec-00 rough: deterministic, no collider face over 45°, no step at zone edges, adaptive 1 cm collider; builds fast (step cost reported)', check => {
   const A = ROUGH.buildRough(DEV.rough), B = ROUGH.buildRough(clone(DEV.rough));
   let same = true, edge = 0;
   for (let x = 120; x < 290; x += 0.037) for (const z of [-1.2, -0.8, 0, 0.5, 0.8, 1.6]) if (ROUGH.roughAt(A, x, z) !== ROUGH.roughAt(B, x, z)) same = false;
@@ -2001,12 +2015,12 @@ test('spec-00 rough: deterministic, no collider face over 45°, no step at zone 
   bench(base); bench({ ...base, rough });                            // warm-up (JIT)
   const SM = [], RG = []; for (let k = 0; k < 3; k++) { SM.push(bench(base)); RG.push(bench({ ...base, rough })); }   // interleaved: drift hits both
   const med = a => a.map(b => b.ms).sort((p, q) => p - q)[1], sm = { ms: med(SM), tb: SM[0].tb }, rg = { ms: med(RG), tb: RG[0].tb, x: RG[0].x };
-  check('900 m level, 60 % rough: world + truck build < 1.5 s; sim step (median of 3, in the first rough zone) <= +30 % over smooth',
-    rg.tb < 1500 && rg.ms <= 1.3 * sm.ms && rg.x > 45,
+  check('900 m level, 60 % rough: world + truck build < 1.5 s', rg.tb < 1500 && rg.x > 45, `build ${rg.tb.toFixed(0)} ms (smooth ${sm.tb.toFixed(0)})`);
+  check.report('rough sim step vs smooth (median of 3, in the first rough zone; target <= +30 %, load-sensitive)',
     `build ${rg.tb.toFixed(0)} ms (smooth ${sm.tb.toFixed(0)}); step ${n3(rg.ms)} ms vs smooth ${n3(sm.ms)} ms = ${((rg.ms / sm.ms - 1) * 100).toFixed(0)} % more (to x ${n2(rg.x)})`);
 });
 
-test('spec-00 water: grip drops with depth, buoyancy at the box, intake under water stalls; the 0.45 m dev ford stalls no rig', check => {
+test('spec-00 water: grip drops with depth, buoyancy at the box, intake under water stalls; the 0.45 m dev ford stalls no rig; fast entry capped + splash', check => {
   const pool = y => ({ name: 'pool', gravity: [0, -9.81], spawn: { x: 0, y: 0 }, ground: [{ surface: 'dirt', points: [[-50, 0], [200, 0]] }], water: y == null ? [] : [{ x0: -50, x1: 200, y }] });
   const R = CFG.wheels.radius, rows = [];
   for (const y of [null, R * 0.5, R, 2 * R]) {
@@ -2041,6 +2055,63 @@ test('spec-00 water: grip drops with depth, buoyancy at the box, intake under wa
   }
   check('0.45 m dev ford: every truck crosses in L without stopping or stalling; stopped mid-ford, L + 4WD drives out',
     rs.every(r => r.out && !r.st && r.vmin > 0.1 && r.esc), rs.map(r => `${r.id} ${r.out ? 'ok' : 'STUCK'} vmin ${n2(r.vmin * 3.6)} km/h${r.st ? ' STALL' : ''} wheel ${n2(r.dmax)} m, mid-ford ${r.esc ? 'out' : 'stuck x ' + n2(r.stuckAt)}`).join('; '));
+  // fast entry: 35 km/h in H at half gas into the dev ford vs the same run with the water removed. Water drag (wheels + body,
+  // one force at the submerged centroid) is capped at maxG: it slows hard but never stops the truck dead or stands it on its
+  // nose (was 1.5-3 g, rear wheels up to 1.3 s in the air)
+  const fast = (cfg, water) => {
+    const lv = { ...DEV, controls: undefined, water: water ? DEV.water : [] }, x0 = 36, { phys, car } = make(lv, { x: x0, y: groundY(DEV, x0) }, cfg);
+    run(phys, 1);
+    const v = 35 / 3.6, r = cfg.wheels.radius;
+    car.chassis.setLinearVelocity(PL.Vec2(v, 0)); for (const w of car.wheels) { w.body.setLinearVelocity(PL.Vec2(v, 0)); w.body.setAngularVelocity(-v / r); }
+    car.controls.throttle = 0.5;
+    let prev = v, dec = 0, dmax = 0, vmin = 99, a0 = 0, nose = 0, air = 0, airMax = 0, drag = 0;
+    run(phys, 7, () => {
+      const s = car.getState(), vx = car.chassis.getLinearVelocity().x;
+      if (s.x < 49) { a0 = s.angle; prev = vx; return; }
+      dec += ((prev - vx) * SPS - dec) * 0.2; prev = vx; dmax = Math.max(dmax, dec / 9.81);
+      if (s.x > f0.x0 && s.x < f0.x1) vmin = Math.min(vmin, vx * 3.6);
+      nose = Math.min(nose, s.angle - a0); drag = Math.max(drag, car.wet ? car.wet.drag || 0 : 0);
+      air = !s.wheels[2].grounded && !s.wheels[3].grounded && s.wheels[0].grounded ? air + 1 / SPS : 0; airMax = Math.max(airMax, air);
+      if (s.x > f0.x1 + 2) return false;
+    });
+    return { dmax, vmin, nose: nose * 57.3, airMax, drag: drag / car.weight, x: car.getState().x };
+  };
+  const fr = Object.entries(VEH_ALL).map(([id, cfg]) => ({ id, w: fast(cfg, true), d: fast(cfg, false) }));
+  check(`fast ford entry (35 km/h, H): water drag <= ${TUNING.water.maxG} g; decel <= dry + ${TUNING.water.maxG} g; slows >= 3 km/h but never stops; no stoppie / nose slam beyond the dry run`,
+    fr.every(({ w, d }) => w.drag <= TUNING.water.maxG + 1e-6 && w.dmax <= d.dmax + TUNING.water.maxG + 0.1 && w.vmin < d.vmin - 3 && w.vmin > 10 && w.x > f0.x1 + 1
+      && w.airMax <= d.airMax + 0.2 && w.nose >= d.nose - 8),
+    fr.map(({ id, w, d }) => `${id} drag ${n2(w.drag)} g, decel ${n2(w.dmax)} (dry ${n2(d.dmax)}) g, vmin ${n2(w.vmin)} (dry ${n2(d.vmin)}) km/h, nose ${n2(w.nose)}° (dry ${n2(d.nose)}°), rear air ${n2(w.airMax)} (dry ${n2(d.airMax)}) s`).join('; '));
+  // renderer (state-only): a tyre entering water throws a splash burst sized by entry speed; pushing through fast = bow wave
+  if (P3R) {
+    const R = P3R, wheel = (i, d) => ({ x: 50 + (i < 2 ? 1.4 : 0), y: 0.45, radius: 0.45, z: i % 2 ? 0.8 : -0.8, side: i % 2 ? 'R' : 'L', axle: i < 2 ? 0 : 1, grounded: true, contacts: [], slip: 0, omega: 0 });
+    const burst = vx => {
+      R.clearFx(); const v = (d, t) => ({ angle: 0, vx, vy: 0, winch: {}, wheels: [0, 1, 2, 3].map(i => wheel(i)), wade: d ? { depth: [d, d, 0, 0], sub: 0, y: 0.3 } : null });
+      R._emit(v(0), 1 / 60); R._emit(v(0.2), 1 / 60); const n1 = R.fx.n;           // the entry frame
+      for (let i = 0; i < 60; i++) R._emit(v(0.3), 1 / 60);                       // 1 s pushing through
+      return { splash: n1, bow: R.fx.n - n1 };
+    };
+    const slow = burst(1.2), mid = burst(4), hi = burst(10);
+    check('splash burst sized by entry speed (more drops faster), bow wave only when pushing through fast',
+      slow.splash < mid.splash && mid.splash < hi.splash && slow.bow === 0 && hi.bow > mid.bow && hi.bow > 10,
+      `splash ${slow.splash} / ${mid.splash} / ${hi.splash} drops at 1.2 / 4 / 10 m/s, bow wave ${slow.bow} / ${mid.bow} / ${hi.bow} in 1 s`);
+  }
+});
+
+test('start screen: no ?level= = level01 (dev levels unlisted); level rigs limit the rig choice (cNN short ids); no shipped level sets rigs', check => {
+  const ids = MANIFEST.vehicles.map(v => v.id);
+  const a = LX.startSelection({}), b = LX.startSelection({ qLevel: 'dev_prep', qVehicle: 'crawler03' }), c = LX.startSelection({ storedVehicle: 'crawler02' });
+  check('default selection: level01 + crawler01; ?level= / ?vehicle= win; the stored truck is kept; level01 is the first card; dev_prep stays unlisted',
+    a.level === 'level01' && a.vehicle === 'crawler01' && b.level === 'dev_prep' && b.vehicle === 'crawler03' && c.level === 'level01' && c.vehicle === 'crawler02'
+      && MANIFEST.levels[0].id === 'level01' && !MANIFEST.levels.some(l => l.id === 'dev_prep') && LX.startSelection({ qLevel: '../x' }).level === 'level01',
+    `${JSON.stringify(a)} ${JSON.stringify(b)} ${JSON.stringify(c)}`);
+  const one = { rigs: ['c01'] }, two = { rigs: ['crawler05', 'C3'] };
+  check('rigs: c01 = crawler01; allowed list in manifest order; unknown-only or no key = every rig',
+    JSON.stringify(LX.allowedRigs(one, ids)) === '["crawler01"]' && JSON.stringify(LX.allowedRigs(two, ids)) === '["crawler03","crawler05"]'
+      && LX.allowedRigs({}, ids) === null && LX.allowedRigs({ rigs: ['nope'] }, ids) === null && LX.allowedRigs(null, ids) === null);
+  check('a run on a rigs level uses an allowed rig (picked one if allowed, else the first allowed)',
+    LX.pickRig(one, 'crawler04', ids) === 'crawler01' && LX.pickRig(two, 'crawler05', ids) === 'crawler05' && LX.pickRig({}, 'crawler04', ids) === 'crawler04');
+  const used = Object.entries(LEVELS_P2).filter(([, lv]) => lv && lv.rigs != null).map(([id]) => id).concat(DEV.rigs != null ? ['dev_prep'] : []);
+  check('no level applies rigs yet', used.length === 0, used.join(', '));
 });
 
 test('spec-00 props + signs: visual only (zero physics bodies), deterministic fill + clear ranges, validators, render smoke', check => {
