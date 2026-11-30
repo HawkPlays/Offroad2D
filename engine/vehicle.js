@@ -119,7 +119,7 @@ export const LOW_PEDAL = 0.6;
 //   tank      capacity multiplier: burn per fraction scales by 1 / tank (light buggy / thirsty V8 = smaller effective tank)
 // Start fill = level `tank` (default 1); `cans` pickups add fuel (see _cans); reset() refills to the level's start fill.
 export const DEFAULT_FUEL = { idle: 0.00012, rev: 0.0036, spin: 0.005, spinRef: 3, tank: 1 };   // 2026-11-23: careful crawl ~15-25 % per level, full gas ~4x faster
-// hardcore fields a checkpoint snapshot leaves alone: the engine's run / crank state (respawn keeps the engine as it is)
+// hardcore fields a checkpoint snapshot leaves alone: the engine's run / crank state (respawn always restarts it: startEngine)
 const CP_SKIP = new Set(['off', 'stalled', 'crank', 'crankLen', 'crankFail', 'crankFails', 'crankCough', 'crankDead', 'startFails', 'noStart', 'lug', 'rolled']);
 const freshDamage = () => ({
   axle: [0, 0], axleBroken: [false, false], xfer: 0, xferHot: false, engine: 0, engineHot: false,
@@ -828,11 +828,12 @@ export class Vehicle {
   }
 
   /** Respawn at x (default the snapshot's) with snapshot s restored exactly: on the ground, mid-lane (z 0), zero velocity, level
-   *  with the local grade; impact damage / crash stalls suppressed for RECOVER.grace s (as recover()). The engine keeps its state. */
+   *  with the local grade; impact damage / crash stalls suppressed for RECOVER.grace s (as recover()). The engine is always
+   *  running afterwards (startEngine: no crank, no hard-start rolls), unless the restored tank is dry. */
   respawn(s, x = s.x) {
     const hc = this.hc;
     for (const k in s.hc) hc[k] = Array.isArray(s.hc[k]) ? s.hc[k].slice() : s.hc[k];
-    if (hc.dry && !hc.off) this._stall('fuel');
+    if (!this.startEngine() && !hc.off) this._stall('fuel');          // always respawns RUNNING (no key turn); a dry tank stays dead
     const c = this.controls;
     c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.range = s.range; if (s.gate != null) c.gate = s.gate;
     c.throttle = 0; c.brake = 0; c.winch = 0; c.steer = 0;
