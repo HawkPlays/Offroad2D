@@ -1242,6 +1242,13 @@ export function createHud(root, handlers = {}) {
       syncLockUi();
     },
     get locked() { return [...locked]; },
+    /** Checkpoint respawn: set the drive selection exactly (4WD, lockers, H-gate slot), quietly (no sound / haptic). */
+    setDrive({ fourWD = false, lockF = false, lockR = false, gate = 'H' } = {}) {
+      state.fourWD = !!fourWD; els.fourWD.classList.toggle('on', state.fourWD);
+      state.lockF = !!lockF; state.lockR = !!lockR; syncLocks();
+      if (gate && gate !== state.gate) { const g = state.gate; state.gate = null; setGate(gate, true); if (state.gate == null) setGate(g, true); }
+      syncLockUi();
+    },
     /** Phone haptic cue (engine/haptics.js kinds; k 0..1 for thump / crash). */
     haptic: buzz,
     hideFinish,

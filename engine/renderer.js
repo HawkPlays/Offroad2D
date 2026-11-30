@@ -341,6 +341,7 @@ export class Renderer {
 
   setLevel(level) {
     this.level = level;
+    this.cps = [];
     this.showroom = false; this._xfT = null;
     this.dirt = 0;                                                   // every run starts with a clean, glossy truck
     this._catch = null;                                              // headlight catch filter restarts
@@ -626,6 +627,7 @@ export class Renderer {
     }
     const fdt = clamp(frame.dt || 0, 0, 0.05), d3 = frame.cam === '2.5D';
     this._fdt = fdt;
+    if (this.cps) for (const c of this.cps) if (c.flash > 0) c.flash = Math.max(0, c.flash - fdt * 1.4);   // checkpoint pass flash (~0.7 s)
     // weight: a landing / ledge drop (the chassis' fall stopped hard) throws the camera on down with the truck's momentum,
     // then a damped spring (~1.6 Hz) brings it back -- a heavy thump instead of a toy's dead stop
     const hv = this._heave || (this._heave = { y: 0, v: 0, py: v.y, vy: 0 });
@@ -1458,9 +1460,23 @@ export class Renderer {
     ctx.restore();
   }
 
+  /** Level checkpoints (spec-00): [{x}] -> small post + flag markers; checkpointPass(i) flashes one briefly (no text). */
+  setCheckpoints(cps) { this.cps = (cps || []).map(c => ({ x: c.x, flash: 0 })); }
+  checkpointPass(i) { const c = this.cps && this.cps[i]; if (c) { c.flash = 1; c.passed = true; } }
+  _cpPost(c, gy) {
+    const ctx = this.ctx, x = c.x, f = c.flash || 0, top = gy + 1.25;
+    ctx.lineWidth = 0.09; ctx.strokeStyle = '#4a3420';
+    ctx.beginPath(); ctx.moveTo(x, gy - 0.05); ctx.lineTo(x, top); ctx.stroke();
+    if (f > 0) { ctx.globalAlpha = 0.55 * f; ctx.fillStyle = '#ffe08a'; ctx.beginPath(); ctx.arc(x + 0.22, top - 0.15, 0.32 + 0.25 * (1 - f), 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+    ctx.fillStyle = f > 0 ? mix(c.passed ? '#3fbf6a' : '#e0b23a', '#fff6d0', f) : c.passed ? '#3fbf6a' : '#e0b23a';
+    ctx.beginPath(); ctx.moveTo(x + 0.03, top); ctx.lineTo(x + 0.5, top - 0.13); ctx.lineTo(x + 0.03, top - 0.28); ctx.closePath(); ctx.fill();
+    ctx.lineWidth = 0.025; ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.stroke();
+  }
+
   _props(L, v) {
     const ctx = this.ctx;
     for (const st of L.stages || []) this._stagePost(st.x, this.groundY(st.x), st.name);
+    for (const c of this.cps || []) this._cpPost(c, this.groundY(c.x));
     for (const a of L.anchors) {
       const gy = this.groundY(a.x);
       ctx.lineWidth = 0.22; ctx.strokeStyle = '#5b4026';
@@ -2603,6 +2619,11 @@ export class Renderer {
     for (const st of L.stages || []) add(dm.zA, dm.zA, st.x - 0.8, st.x + 0.8, this.groundY(st.x), () => {
       this._z(dm.zA);
       this._stagePost(st.x, this.groundY(st.x) + laneOffset(T, this.dyZones, st.x, this.groundY(st.x), dm.zA), st.name);
+    });
+    // checkpoint posts (flag; passed = green, flashes on pass) on the far edge, beside the stage posts' line
+    for (const c of this.cps || []) add(dm.zA + 0.2, dm.zA + 0.2, c.x - 0.1, c.x + 0.6, this.groundY(c.x), () => {
+      const z = dm.zA + 0.2, g = this.groundY(c.x);
+      this._z(z); this._cpPost(c, g + laneOffset(T, this.dyZones, c.x, g, z));
     });
     // finish gate: a pole on each edge
     if (L.finish) for (const z of [-dm.D + 0.25, dm.D - 0.25]) {

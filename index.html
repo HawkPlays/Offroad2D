@@ -83,13 +83,17 @@
     // level control locks (level `controls`, engine/levelx.js): locked at run start, unlocked by truck x; a completed level saves
     // o2d.unlocksDone {levelId: true} and later plays ignore its `controls`
     let locks = new ControlLocks(null);
+    // checkpoints (level `checkpoints` [{x}]): passing one snapshots the truck (x, unlocks, fuel, damage, 4WD / lockers, gear);
+    // HOLD RESET on such a level = respawn at the last one passed (or the spawn) with that snapshot; the level timer keeps running
+    let cps = [], cpIdx = -1, cpSnap = null;
+    const takeSnap = () => ({ car: car.checkpointState(), locked: locks.snapshot() });
     const loadDone = () => { try { const d = JSON.parse(store.get(UNLOCKS_KEY) || '{}'); return d && typeof d === 'object' ? d : {}; } catch (_) { return {}; } };
     const loadBests = () => { try { const b = JSON.parse(store.get(BEST_KEY) || '{}'); return b && typeof b === 'object' ? b : {}; } catch (_) { return {}; } };
     const hud = createHud($('hud'), {
       onRecover: () => { if (!car) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
         if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); } recoverRun(); },
       onFailReset: () => { if (!car) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } failed = null; recoverRun(); },
-      onRestart: () => { if (!car) return; start(); hud.toast(T.restart); },
+      onRestart: () => { if (!car) return; if (cps.length && !broke) { respawnCheckpoint(); return; } start(); hud.toast(T.restart); },
       onPlayAgain: () => start(),
       onNext: () => { const id = nextLevel(); if (id) launch({ level: id, vehicle: cur.vehicle }); },
       onMenu: () => openMenu(),
@@ -135,6 +139,16 @@
       hud.toast(fix ? { icon: 'wrench', badge: 'plus', val: `−${Math.round(REPAIR.heal * 100)}%`, tone: 'good', label: 'recovered · field repair' }
         : ready || !hurt ? T.recover : { icon: 'recover', badge: 'wait', val: `${Math.ceil(repairAt - phys.time)}s`, label: 'recovered · repair kit recharging' });
     }
+    function respawnCheckpoint() {                                  // hold RESET on a checkpoint level (timer keeps running)
+      const S = cpSnap;
+      if (failed) { failed = null; hud.hideFinish(); }
+      locks.restore(S.locked); hud.setLocked(locks.snapshot());     // unlocks survive the respawn
+      car.respawn(S.car, S.spawn ? level.spawn.x : S.car.x);
+      hud.setDrive(S.car);
+      prog = -1e9; stuckT = 0; audio.reset();
+      renderer.clearFx?.();
+      hud.toast({ icon: 'reset', badge: 'flag', label: 'back to checkpoint' });
+    }
     function start() {
       repairAt = 0;
       hud.resetControls();                                          // every run / truck change starts 2WD · H · lockers open (before the first tick syncs controls)
@@ -142,6 +156,9 @@
       hud.setLocked(locks.snapshot());                              // dims locked controls; forces any engaged one off (safety)
       build();
       locks.enforce(car.controls);
+      cps = (level.checkpoints || []).filter(c => Number.isFinite(c.x)).map(c => ({ x: c.x })).sort((a, b) => a.x - b.x);
+      cpIdx = -1; cpSnap = cps.length ? { ...takeSnap(), spawn: true } : null;   // nothing passed yet: back to the spawn
+      renderer.setCheckpoints?.(cps);
       finished = false; failed = null; broke = null; bridgeTip = false; tipped.clear(); throttle = 0; stageIdx = -1; prog = -1e9; stuckT = 0;
       hud.hint('');
       hud.hideFinish();
@@ -377,6 +394,7 @@
         return;
       }
       { const nu = locks.update(v.x); if (nu.length) hud.unlock(nu); }   // level control unlocks: the first frame the truck's centre passes x
+      while (cpIdx + 1 < cps.length && v.x >= cps[cpIdx + 1].x) { cpIdx++; cpSnap = takeSnap(); renderer.checkpointPass?.(cpIdx); }   // checkpoint passed: snapshot + flag flash
       // range shifts commit only when stopped: the HUD gate pulses slightly red while v.pendingRange is set (no toast)
       // stages: crossing a stage post = flag + number toast; tutorial (level01) stages glow the controls they need
       // (stage.glow; already-on toggles skipped); a legacy text hint still shows as a banner

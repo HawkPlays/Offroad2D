@@ -119,6 +119,8 @@ export const LOW_PEDAL = 0.6;
 //   tank      capacity multiplier: burn per fraction scales by 1 / tank (light buggy / thirsty V8 = smaller effective tank)
 // Start fill = level `tank` (default 1); `cans` pickups add fuel (see _cans); reset() refills to the level's start fill.
 export const DEFAULT_FUEL = { idle: 0.00012, rev: 0.0036, spin: 0.005, spinRef: 3, tank: 1 };   // 2026-11-23: careful crawl ~15-25 % per level, full gas ~4x faster
+// hardcore fields a checkpoint snapshot leaves alone: the engine's run / crank state (respawn keeps the engine as it is)
+const CP_SKIP = new Set(['off', 'stalled', 'crank', 'crankLen', 'crankFail', 'crankFails', 'crankCough', 'crankDead', 'startFails', 'noStart', 'lug', 'rolled']);
 const freshDamage = () => ({
   axle: [0, 0], axleBroken: [false, false], xfer: 0, xferHot: false, engine: 0, engineHot: false,
   off: true, stalled: false, lug: 0, bog: 0, trans: 0, transHot: false, crank: 0, body: 0, shock: [0, 0, 0, 0], rolled: false, misfire: false, fuel: 1, dry: false,
@@ -814,6 +816,41 @@ export class Vehicle {
     else this._teleport(p.x, down ? this.phys.groundAt(p.x) + lift : p.y - this.rideOffset + lift, 0);
     this._edgeClear();
     this._grace = RECOVER.grace;                                     // the drop back onto the trail never damages / stalls
+  }
+
+  /** Checkpoint snapshot (level `checkpoints`, spec-00): chassis x, every hardcore value except the engine's run state (fuel,
+   *  body / shock / axle damage, snapped shafts, heat), and the drive selection (4WD, lockers, gear: requested + committed). */
+  checkpointState() {
+    const hc = this.hc, c = this.controls, p = this.chassis.getWorldCenter(), keep = {};
+    for (const k in hc) if (!CP_SKIP.has(k)) keep[k] = Array.isArray(hc[k]) ? hc[k].slice() : hc[k];
+    return { x: p.x, hc: keep, fourWD: !!c.fourWD, lockF: !!c.lockF, lockR: !!c.lockR, gate: c.gate ?? null, range: c.range,
+      cRange: this._range, cGate: this._gate, gRev: this._gRev, fourWDOn: !!this._4wd };
+  }
+
+  /** Respawn at x (default the snapshot's) with snapshot s restored exactly: on the ground, mid-lane (z 0), zero velocity, level
+   *  with the local grade; impact damage / crash stalls suppressed for RECOVER.grace s (as recover()). The engine keeps its state. */
+  respawn(s, x = s.x) {
+    const hc = this.hc;
+    for (const k in s.hc) hc[k] = Array.isArray(s.hc[k]) ? s.hc[k].slice() : s.hc[k];
+    if (hc.dry && !hc.off) this._stall('fuel');
+    const c = this.controls;
+    c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.range = s.range; if (s.gate != null) c.gate = s.gate;
+    c.throttle = 0; c.brake = 0; c.winch = 0; c.steer = 0;
+    this._range = s.cRange; this._gate = s.cGate; this._gRev = s.gRev; this.pendingRange = null; this._blocked = null;
+    this.neutral = c.gate != null && this._gate === 'N'; this.reverse = c.gate != null ? this._gRev : !!c.reverse;
+    this._4wd = s.fourWDOn; this.fourWDPending = false; this._thr = 0;
+    const dl = this.driveline; dl.fourWD = this._4wd && !hc.xferHot; dl.lockF = this._4wd && c.lockF; dl.lockR = c.lockR;
+    this.z = 0; this.steerAngle = 0;
+    const P = this.phys, ga = P.groundAt(x - 1), gb = P.groundAt(x + 1), ang = Math.atan2(gb - ga, 2), t = Math.tan(ang);
+    const [e0, e1] = this._extent(), Z = P.dyZones, hw = this.halfTrack;
+    let y = -INF;                                                     // touch the highest surface point relative to the grade line
+    for (let i = 0; i <= 12; i++) {
+      const xs = x + e0 + (e1 - e0) * i / 12, g = P.groundAt(xs);
+      for (const zz of [-hw, 0, hw]) y = Math.max(y, g + laneOffset(TRAIL, Z, xs, g, zz) - t * (xs - x));
+    }
+    this._teleport(x, y + 0.03, ang);
+    this._edgeClear();
+    this._grace = RECOVER.grace;
   }
 
   /** Chassis-local x extent of the truck (body + tyres). */
