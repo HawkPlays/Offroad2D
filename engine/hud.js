@@ -88,6 +88,9 @@ export function scoreRun({ time, par, fuel, tank = 1, damage = 0 }) {
 export function createHud(root, handlers = {}) {
   const state = { gas: 0, brake: 0, winch: 0, left: 0, right: 0, steer: 0 };
   const els = {};
+  // LEVEL CONTROL LOCKS (level `controls`, engine/levelx.js; set by the glue via setLocked / unlock): a locked control is drawn
+  // dim and ignores taps + keys (no sound, no haptic, no text); locked H-gate slots (L- L L+) are dimmed and the knob can't enter them
+  const locked = new Set(), isLk = id => locked.has(id);
   const offs = [];
   const on = (target, type, fn, opts) => { target.addEventListener(type, fn, opts); offs.push(() => target.removeEventListener(type, fn, opts)); };
   const mk = (cls, text, parent, tag = 'div') => {
@@ -163,7 +166,7 @@ export function createHud(root, handlers = {}) {
     state[t.id] = false;
     const el = els[t.id] = mk(t.cls + (t.icon ? ' ico' : ''), t.icon ? '' : t.label, place[t.id]);
     if (t.icon) iconBtn(el, t.icon, t.label);
-    on(el, 'pointerdown', e => { e.preventDefault(); state[t.id] = !state[t.id]; el.classList.toggle('on', state[t.id]); buzz('toggle'); tutUsed(t.id); if (t.id === 'fourWD' && !state.fourWD && state.lockF) { state.lockF = false; syncLocks(); } });
+    on(el, 'pointerdown', e => { e.preventDefault(); if (t.id === 'fourWD' && isLk('4wd')) return; state[t.id] = !state[t.id]; el.classList.toggle('on', state[t.id]); buzz('toggle'); tutUsed(t.id); if (t.id === 'fourWD' && !state.fourWD && state.lockF) { state.lockF = false; syncLocks(); } });
   }
   // AXLE LOCKS: one slim vertical button = a top-down truck (front up, like the gauge rig); tap cycles open -> REAR -> FRONT -> FRONT
   // + REAR -> open, the locked axle's wheels + bar glow amber, padlock in the body lights once any axle is locked. The front locker
@@ -176,12 +179,22 @@ export function createHud(root, handlers = {}) {
   function syncLocks() { locks.classList.toggle('lf', !!state.lockF); locks.classList.toggle('lr', !!state.lockR); locks.classList.toggle('on', !!(state.lockF || state.lockR)); }
   let lockBlinkT = null;
   // cycle (r13: an F-only step): open -> R -> F -> F+R -> open; 2WD: open -> R -> (front blinks red) open
+  const nofBlink = () => { locks.classList.remove('nof'); void locks.offsetWidth; locks.classList.add('nof'); clearTimeout(lockBlinkT); lockBlinkT = setTimeout(() => locks.classList.remove('nof'), 700); };
   const lockStep = () => {
-    const F = !!state.lockF, R = !!state.lockR;
+    const F = !!state.lockF, R = !!state.lockR, lkF = isLk('lockF'), lkR = isLk('lockR');
+    if (lkF && lkR) return;                                         // both lockers locked: the tap does nothing
+    if (lkF || lkR) {                                               // one locker locked: the tap toggles the other one only
+      if (lkF) { state.lockR = !R; state.lockF = false; }
+      else if (state.fourWD || F) { state.lockF = !F; state.lockR = false; }
+      else { nofBlink(); return; }                                  // F needs 4WD (2WD: front wheels blink, as in the full cycle)
+      syncLocks(); buzz('toggle'); tutUsed('lockF'); tutUsed('lockR');
+      shiftHook('drive', { id: 'locks', on: !!(state.lockF || state.lockR) });
+      return;
+    }
     if (!F && !R) state.lockR = true;
     else if (R && !F) {
       if (state.fourWD) { state.lockF = true; state.lockR = false; }
-      else { locks.classList.remove('nof'); void locks.offsetWidth; locks.classList.add('nof'); clearTimeout(lockBlinkT); lockBlinkT = setTimeout(() => locks.classList.remove('nof'), 700); state.lockR = false; }
+      else { nofBlink(); state.lockR = false; }
     } else if (F && !R) state.lockR = true;
     else state.lockF = state.lockR = false;
     syncLocks(); buzz('toggle'); tutUsed('lockF'); tutUsed('lockR');
@@ -195,7 +208,7 @@ export function createHud(root, handlers = {}) {
   // one at a time; fast swipes stay silent), and the gear engaging / waiting / neutral clunks come from the vehicle state edges
   // (audio shifts()), once per change — never one per slot.
   const shiftHook = (kind, info) => { try { handlers.onShift?.(kind, info); } catch (_) { /* audio is optional */ } };
-  for (const t of TOGGLES) if (DRIVE.includes(t.id)) on(els[t.id], 'pointerdown', () => shiftHook('drive', { id: t.id, on: state[t.id] }));
+  for (const t of TOGGLES) if (DRIVE.includes(t.id)) on(els[t.id], 'pointerdown', () => { if (!(t.id === 'fourWD' && isLk('4wd'))) shiftHook('drive', { id: t.id, on: state[t.id] }); });
   state.gate = 'H'; state.range = 'H'; state.low = false; state.reverse = false;
   const shifter = els.low = mk('shifter hgate', '', zones.br);
   shifter.setAttribute('role', 'slider'); shifter.setAttribute('aria-label', 'gear: L+ L L- N H R');
@@ -229,6 +242,7 @@ export function createHud(root, handlers = {}) {
   let lastDrive = 'H', lastFwd = 'H';             // keys: N returns to the last drive slot, V from R to the last forward one
   const setGate = (g, quiet = false) => {
     if (!SLOTS.includes(g)) return;
+    if (isLk(g)) { if (!drag) knobTo(state.gate); return; }        // locked slot (level controls): the knob stays where it was
     state.gate = g; state.reverse = g === 'R';
     if (g !== 'N') lastDrive = g; if (RANGES.includes(g)) lastFwd = g;
     if (g !== 'N') state.range = g === 'R' ? TUNING.gears.R.ratioOf : g;   // R runs on L's ratio
@@ -239,9 +253,9 @@ export function createHud(root, handlers = {}) {
     for (const k of SLOTS) gateLbl[k].classList.toggle('req', k === g);
     if (!quiet) tutUsed('shifter');
   };
-  const stepRange = (d, wrap = false) => {
-    const i = RANGES.indexOf(state.gate) < 0 ? RANGES.indexOf(state.range) : RANGES.indexOf(state.gate), n = RANGES.length, j = i + d;
-    if (wrap || (j >= 0 && j < n)) setGate(RANGES[(j + n) % n]);
+  const stepRange = (d, wrap = false) => {                        // keys Q Z 4 L: locked slots are skipped
+    const i = RANGES.indexOf(state.gate) < 0 ? RANGES.indexOf(state.range) : RANGES.indexOf(state.gate), n = RANGES.length;
+    for (let j = i + d; wrap ? j !== i + d * n : j >= 0 && j < n; j += d) { const g = RANGES[((j % n) + n) % n]; if (!isLk(g)) { if (g !== state.gate) setGate(g); return; } }
   };
   const cycleRange = (d = 1) => stepRange(d, true);
   // drag along the gate graph: the knob sits on one segment (si, t 0..1); each finger sub-step projects onto that segment and,
@@ -268,6 +282,11 @@ export function createHud(root, handlers = {}) {
       if (D.t > 0.75) ends.push(seg[1]);
       let best = project(D.si, qx, qy);
       GATE_SEGS.forEach((sg, i) => { if (i !== D.si && ends.some(e => sg.includes(e))) { const p2 = project(i, qx, qy); if (p2.d < best.d - 0.5) best = p2; } });
+      { const sg = GATE_SEGS[best.i], a0 = isLk(sg[0]), a1 = isLk(sg[1]);   // locked slot: the knob stops short of it
+        if (a0 && a1) best = project(D.si, qx, qy);
+        if (isLk(GATE_SEGS[best.i][0])) best.t = Math.max(best.t, 0.55);
+        if (isLk(GATE_SEGS[best.i][1])) best.t = Math.min(best.t, 0.45);
+        const [[ax, ay], [bx, by]] = segXY(best.i); best.x = ax + (bx - ax) * best.t; best.y = ay + (by - ay) * best.t; }
       D.si = best.i; D.t = best.t;
       placeKnob(best.x, best.y, true);
       for (const sl of SLOTS) {                       // passing a slot: quiet tick + crisp haptic (slow, deliberate drags only)
@@ -280,7 +299,7 @@ export function createHud(root, handlers = {}) {
     }
     D.fx = x; D.fy = y; D.lt = now;
   };
-  const nearestSlot = (x, y) => { let b = null, bd = 1e9; for (const sl of SLOTS) { const [nx, ny] = nodeXY(sl), d = Math.hypot(x - nx, y - ny); if (d < bd) { bd = d; b = sl; } } return [b, bd]; };
+  const nearestSlot = (x, y, any = false) => { let b = null, bd = 1e9; for (const sl of SLOTS) { if (!any && isLk(sl)) continue; const [nx, ny] = nodeXY(sl), d = Math.hypot(x - nx, y - ny); if (d < bd) { bd = d; b = sl; } } return [b, bd]; };
   const local = e => { const r = shifter.getBoundingClientRect(); return [e.clientX - r.left - shifter.clientLeft, e.clientY - r.top - shifter.clientTop]; };
   on(shifter, 'pointerdown', e => {
     e.preventDefault();
@@ -308,7 +327,7 @@ export function createHud(root, handlers = {}) {
     shifter.classList.remove('grab', 'drag');
     if (e.type === 'pointercancel' || e.type === 'lostpointercapture') { knobTo(state.gate); return; }
     if (D.moved) { const [sl] = nearestSlot(...knobXY); setGate(sl); knobTo(sl); return; }
-    const [x, y] = local(e), [sl, d] = nearestSlot(x, y);   // tap: jump to the slot nearest the tap
+    const [x, y] = local(e), [sl, d] = nearestSlot(x, y, true);   // tap: jump to the slot nearest the tap (a locked one: nothing)
     if (d < Math.max(gW, gH) * 0.45 && sl !== state.gate) setGate(sl); else knobTo(state.gate);
   };
   on(shifter, 'pointerup', shUp); on(shifter, 'pointercancel', shUp); on(shifter, 'lostpointercapture', shUp);
@@ -334,6 +353,19 @@ export function createHud(root, handlers = {}) {
     buzz('toggle'); tutUsed('key');
   };
   on(keyBtn, 'pointerdown', e => { e.preventDefault(); turnKey(); });
+  // level control locks -> DOM (dim classes) + state (a locked control that is engaged is forced off: safety at load)
+  const lockEls = id => id === '4wd' ? [els.fourWD] : id === 'winch' ? [els.winch] : id === 'lockF' || id === 'lockR' ? [locks] : [shifter];
+  function syncLockUi() {
+    els.fourWD.classList.toggle('locked', isLk('4wd'));
+    els.winch.classList.toggle('locked', isLk('winch'));
+    locks.classList.toggle('locked', isLk('lockF') && isLk('lockR'));
+    locks.classList.toggle('lk-nf', isLk('lockF') && !isLk('lockR')); locks.classList.toggle('lk-nr', isLk('lockR') && !isLk('lockF'));
+    for (const k of SLOTS) gateLbl[k].classList.toggle('locked', isLk(k));
+    if (isLk('4wd') && state.fourWD) { state.fourWD = false; els.fourWD.classList.remove('on'); }
+    if ((isLk('lockF') && state.lockF) || (isLk('lockR') && state.lockR)) { if (isLk('lockF')) state.lockF = false; if (isLk('lockR')) state.lockR = false; syncLocks(); }
+    if (isLk('winch') && state.winch) press('winch', false, 'touch'), press('winch', false, 'key');
+    if (isLk(state.gate)) { const g = RANGES.find(r => !isLk(r)) || 'H'; state.gate = 'N'; setGate(g, true); }
+  }
   // fresh run / new truck: 2WD, lockers open, range H, engine-off key, pause panel closed; DOM classes synced immediately (sync ring cleared).
   // DEBUG / MUTE / CAM / sizes are settings and survive runs.
   const resetControls = () => {
@@ -385,6 +417,7 @@ export function createHud(root, handlers = {}) {
   // while the other still holds keeps the control down; the .on class follows the combined state
   const src = {};
   const press = (id, down, from = 'touch') => {
+    if (id === 'winch' && isLk('winch')) down = false;              // locked winch: no input at all
     const s = src[id] || (src[id] = { touch: false, key: false });
     s[from] = !!down;
     state[id] = (s.touch || s.key) && !paused ? 1 : 0;
@@ -428,7 +461,7 @@ export function createHud(root, handlers = {}) {
       slidePedal(el, m.id);
     } else {
       if (m.icon) iconBtn(el, m.icon, m.label);
-      holdButton(el, down => { press(m.id, down, 'touch'); if (down) { tutUsed(m.id); if (m.id === 'winch') buzz('toggle'); } });
+      holdButton(el, down => { if (down && m.id === 'winch' && isLk('winch')) { el.classList.remove('on'); return; } press(m.id, down, 'touch'); if (down) { tutUsed(m.id); if (m.id === 'winch') buzz('toggle'); } });
     }
   }
   // VIRTUAL STEERING WHEEL (MENU -> SETTINGS: wheel | ◄ ► buttons): grab anywhere on the rim and turn; angle accumulates across the
@@ -970,7 +1003,7 @@ export function createHud(root, handlers = {}) {
       if (e.code === 'Enter' || e.code === 'NumpadEnter') setPause(false);
       return;
     }
-    for (const t of TOGGLES) if (t.key === e.code) {
+    for (const t of TOGGLES) if (t.key === e.code && !(t.id === 'fourWD' && isLk('4wd'))) {
       state[t.id] = !state[t.id]; els[t.id].classList.toggle('on', state[t.id]); tutUsed(t.id);
       if (DRIVE.includes(t.id)) shiftHook('drive', { id: t.id, on: state[t.id] });
       if (t.id === 'fourWD' && !state.fourWD && state.lockF) { state.lockF = false; syncLocks(); }
@@ -1198,6 +1231,17 @@ export function createHud(root, handlers = {}) {
     },
     /** Tutorial glow on controls (ids: key fourWD lockF lockR winch shifter wheel gas brake); [] clears. */
     glow,
+    /** Level control locks (engine/levelx.js ids 4wd lockR lockF winch L- L L+): dims them, forces engaged ones off, ignores input. */
+    setLocked(ids = []) { locked.clear(); for (const id of ids) locked.add(id); syncLockUi(); },
+    /** Unlock ids (truck passed the level's unlock x): fade back to full + one glow pulse. */
+    unlock(ids = []) {
+      for (const id of ids) {
+        if (!locked.delete(id)) continue;
+        for (const el of lockEls(id)) { el.classList.remove('unlk'); void el.offsetWidth; el.classList.add('unlk'); clearTimeout(el._unlkT); el._unlkT = setTimeout(() => el.classList.remove('unlk'), 1500); }
+      }
+      syncLockUi();
+    },
+    get locked() { return [...locked]; },
     /** Phone haptic cue (engine/haptics.js kinds; k 0..1 for thump / crash). */
     haptic: buzz,
     hideFinish,

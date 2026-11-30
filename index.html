@@ -45,6 +45,7 @@
     import { createAudio } from './engine/audio.js';
     import { mergeManifest } from './engine/manifest.js';
     import { createImpactFx } from './engine/fx.js';
+    import { ControlLocks, UNLOCKS_KEY } from './engine/levelx.js';
 
     const impactFx = createImpactFx();
     const $ = id => document.getElementById(id);
@@ -79,6 +80,10 @@
     // per-level best times: localStorage 'o2d.bests' = { levelId: { time (s), vehicle (name) } }; corrupt / blocked storage -> {}
     const STUCK_S = 40;                                             // default seconds of TRYING (gas, engine on) without progress before a stage's stuck tip
     const BEST_KEY = 'o2d.bests';
+    // level control locks (level `controls`, engine/levelx.js): locked at run start, unlocked by truck x; a completed level saves
+    // o2d.unlocksDone {levelId: true} and later plays ignore its `controls`
+    let locks = new ControlLocks(null);
+    const loadDone = () => { try { const d = JSON.parse(store.get(UNLOCKS_KEY) || '{}'); return d && typeof d === 'object' ? d : {}; } catch (_) { return {}; } };
     const loadBests = () => { try { const b = JSON.parse(store.get(BEST_KEY) || '{}'); return b && typeof b === 'object' ? b : {}; } catch (_) { return {}; } };
     const hud = createHud($('hud'), {
       onRecover: () => { if (!car) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
@@ -133,7 +138,10 @@
     function start() {
       repairAt = 0;
       hud.resetControls();                                          // every run / truck change starts 2WD · H · lockers open (before the first tick syncs controls)
+      locks = new ControlLocks(level.controls, !!loadDone()[cur.level]);
+      hud.setLocked(locks.snapshot());                              // dims locked controls; forces any engaged one off (safety)
       build();
+      locks.enforce(car.controls);
       finished = false; failed = null; broke = null; bridgeTip = false; tipped.clear(); throttle = 0; stageIdx = -1; prog = -1e9; stuckT = 0;
       hud.hint('');
       hud.hideFinish();
@@ -336,6 +344,7 @@
       c.throttle = throttle; c.brake = s.brake; c.winch = s.winch; c.steer = s.steer;
       c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.gate = s.gate;   // H-gate slot (H L+ L L- N R): the vehicle commits it at a stop
       c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
+      locks.enforce(c);                                            // level control locks: a locked control never reaches the truck
 
       const pt0 = performance.now();
       const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/120 s steps (2 world sub-steps each), frame dt clamped (frozen behind LEVEL FAILED)
@@ -367,6 +376,7 @@
         audio.update(v, dt, cfg.engine);
         return;
       }
+      { const nu = locks.update(v.x); if (nu.length) hud.unlock(nu); }   // level control unlocks: the first frame the truck's centre passes x
       // range shifts commit only when stopped: the HUD gate pulses slightly red while v.pendingRange is set (no toast)
       // stages: crossing a stage post = flag + number toast; tutorial (level01) stages glow the controls they need
       // (stage.glow; already-on toggles skipped); a legacy text hint still shows as a banner
@@ -394,6 +404,7 @@
       if (!finished && level.finish && v.x > level.finish.x) {
         finished = true;
         audio.jingle?.('finish', s.mute);
+        if (level.controls) { const d = loadDone(); if (!d[cur.level]) { d[cur.level] = true; store.set(UNLOCKS_KEY, JSON.stringify(d)); } }   // replay: controls unlocked from the start
         const t = phys.time, bests = loadBests(), prev = bests[cur.level], isNew = !prev || t < prev.time;
         hud.hint('');
         const got = phys.cans.filter(c => c.taken), entry = manifest.levels.find(l => l.id === cur.level) || {};
