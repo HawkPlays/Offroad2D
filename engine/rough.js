@@ -10,12 +10,14 @@
 //               no trig)
 //   Edges fade in / out over ROUGH.fade (1.5 m): no steps. Every generated face is clamped to <= ROUGH.maxSlope (tan 45° minus a
 //   margin for the 1-3 cm micro-noise) along x; across z the lane blend is far gentler. Inside a zone the physics lane vertices
-//   are resampled to <= min(ROUGH.res, wave / 6) (rough.resOf).
+//   are placed ADAPTIVELY (fitKnots / roughBreaks / roughFitAt): a piecewise-linear fit with as few knots as it can, knot
+//   heights free (not on the curve), every point within ROUGH.tol (1 cm) of the true shape at every lane z; flat gaps and
+//   straight flanks get no vertices (a fixed 0.1 m grid cost ~2x sim step). The renderer draws the true shape (roughAt).
 //   Heights apply on the trail top only: full to |z| = edge - zFade, faded to 0 at edge + zFade (berms / lip untouched).
 import { TRAIL } from './trail.js';
 import { TUNING } from './tuning.js';
 
-export const ROUGH = { fade: 1.5, maxSlope: 0.9, res: 0.1, cell: 0.05, zFade: 0.3, crestMin: 0.35, styles: ['wave', 'lumps', 'roots'] };
+export const ROUGH = { fade: 1.5, maxSlope: 0.9, tol: 0.01, cell: 0.05, zFade: 0.3, crestMin: 0.35, styles: ['wave', 'lumps', 'roots'] };
 
 /** Deterministic 32-bit PRNG (mulberry32) -> [0, 1). */
 export function rng(seed) {
@@ -90,7 +92,7 @@ export function buildRough(defs) {
     const Z = { x0, x1, amp: clampNum(d.amp, 0, 0.3, 0.1), wave: clampNum(d.wave, 0.4, 3, 1.2), b: clampNum(d.laneBias, 0, 1, 0.5),
       style: ROUGH.styles.includes(d.style) ? d.style : 'wave', seed: (d.seed | 0) >>> 0 };
     const dx = Math.min(ROUGH.cell, Z.wave / 12), n = Math.max(2, Math.ceil((x1 - x0) / dx) + 1);
-    Z.dx = (x1 - x0) / (n - 1); Z.n = n; Z.res = Math.min(ROUGH.res, Z.wave / 6);
+    Z.dx = (x1 - x0) / (n - 1); Z.n = n;
     const F = ROUGH.fade, fadeAt = i => { const x = i * Z.dx; return smooth(Math.min(x, x1 - x0 - x) / F); };
     const seq = [0, 1, 2].map(k => {
       const h = profile(Z, n, Z.dx, k);
@@ -98,6 +100,7 @@ export function buildRough(defs) {
       return Float32Array.from(lipschitz(h, Z.dx, ROUGH.maxSlope));
     });
     [Z.C, Z.L, Z.R] = seq;
+    fitKnots(Z, ROUGH.tol);
     // crest marks (renderer stones / roots): local maxima above crestMin x amp at the far lane, centre and near lane
     Z.crests = [];
     if (Z.style !== 'wave') for (const zq of [-TUNING.terrain.laneZ, 0, TUNING.terrain.laneZ]) {
@@ -138,11 +141,66 @@ export function roughAt(R, x, z) {
   return 0;
 }
 
-/** Finest lane-vertex spacing any rough zone overlapping [a, b] needs (Infinity if none). */
-export function roughRes(R, a, b) {
-  let r = Infinity;
-  if (R) for (const Z of R) if (b >= Z.x0 && a <= Z.x1) r = Math.min(r, Z.res);
-  return r;
+/**
+ * Physics fit of a zone (Z.kx knot x, Z.kF / Z.kN knot heights of the far / near lane combos F = (1-b)C + bL, N = (1-b)C + bR):
+ * at any z the rough height is (1-w)F + wN (w = wNear(z)), so F and N each within tol = every lane z within tol. The table is
+ * linear between cells, so checking cell nodes is exact. Cone greedy (swing filter): from each knot keep the interval of
+ * slopes that pass within tol of every node so far (and |slope| <= maxSlope), for F and N together; extend while both stay
+ * non-empty, then end the segment at the last node with the mid slope (its height is within tol, not on the curve). Zone ends
+ * stay exactly on the curve (= 0: no step). O(n), deterministic.
+ */
+function fitKnots(Z, tol) {
+  const n = Z.n, b = Z.b, F = new Float64Array(n), N = new Float64Array(n), dx = Z.dx, S = ROUGH.maxSlope;
+  for (let i = 0; i < n; i++) { F[i] = (1 - b) * Z.C[i] + b * Z.L[i]; N[i] = (1 - b) * Z.C[i] + b * Z.R[i]; }
+  const K = [0], VF = [F[0]], VN = [N[0]];
+  let s = 0, vf = F[0], vn = N[0];
+  while (s < n - 1) {
+    let fl = -S, fh = S, nl = -S, nh = S, e = s, bf = 0, bn = 0;
+    for (let j = s + 1; j < n; j++) {
+      const d = (j - s) * dx, t = j === n - 1 ? 0 : tol;            // the zone end must land on the curve
+      const a1 = Math.max(fl, (F[j] - t - vf) / d), a2 = Math.min(fh, (F[j] + t - vf) / d);
+      const c1 = Math.max(nl, (N[j] - t - vn) / d), c2 = Math.min(nh, (N[j] + t - vn) / d);
+      if (a1 > a2 + 1e-12 || c1 > c2 + 1e-12) break;
+      fl = a1; fh = a2; nl = c1; nh = c2; e = j;
+      bf = j === n - 1 ? (F[j] - vf) / d : (fl + fh) / 2; bn = j === n - 1 ? (N[j] - vn) / d : (nl + nh) / 2;
+    }
+    if (e === s) { e = s + 1; bf = (F[e] - vf) / dx; bn = (N[e] - vn) / dx; }   // (cannot happen: the next node always fits)
+    vf += bf * (e - s) * dx; vn += bn * (e - s) * dx;
+    if (e === n - 1) { vf = F[e]; vn = N[e]; }
+    K.push(e); VF.push(vf); VN.push(vn); s = e;
+  }
+  Z.kx = Float64Array.from(K, i => (i === n - 1 ? Z.x1 : Z.x0 + i * dx));
+  Z.kF = Float64Array.from(VF); Z.kN = Float64Array.from(VN);
+}
+
+/** Knot x positions of every zone strictly inside (a, b): the extra physics lane vertices there ([] when none). */
+export function roughBreaks(R, a, b) {
+  const out = [];
+  if (R && b > a) for (const Z of R) {
+    if (Z.x1 <= a || Z.x0 >= b) continue;
+    for (let k = 0; k < Z.kx.length; k++) { const x = Z.kx[k]; if (x > a + 1e-9 && x < b - 1e-9) out.push(x); }
+  }
+  return out;
+}
+
+/** Physics rough height at (x, z): the knot fit (within ROUGH.tol of roughAt), same z fades as roughAt. */
+export function roughFitAt(R, x, z) {
+  if (!R) return 0;
+  const az = Math.abs(z), T = TRAIL, zf = ROUGH.zFade;
+  if (az >= T.edge + zf) return 0;
+  for (let q = 0; q < R.length; q++) {
+    const Z = R[q];
+    if (x < Z.x0) return 0;
+    if (x > Z.x1) continue;
+    const X = Z.kx;
+    let i = 0, hi = X.length - 1;
+    while (hi - i > 1) { const m = (i + hi) >> 1; if (X[m] <= x) i = m; else hi = m; }
+    const t = (x - X[i]) / (X[hi] - X[i]), w = wNear(z);
+    const f = Z.kF[i] + (Z.kF[hi] - Z.kF[i]) * t, nn = Z.kN[i] + (Z.kN[hi] - Z.kN[i]) * t;
+    const zk = az <= T.edge - zf ? 1 : 1 - smooth((az - (T.edge - zf)) / (2 * zf));
+    return ((1 - w) * f + w * nn) * zk;
+  }
+  return 0;
 }
 
 /** Zone at x (or null). */

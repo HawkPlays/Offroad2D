@@ -1,7 +1,7 @@
 // engine/physics.js — Offroad2D physics world. NO rendering / DOM code in this file.
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
-import { buildRough, roughAt, roughRes } from './rough.js';
+import { buildRough, roughFitAt, roughBreaks } from './rough.js';
 import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
@@ -212,6 +212,12 @@ export class Winch {
 // ---------------------------------------------------------------------------------------------
 // PhysicsWorld: fixed-step planck world built from a level description (see CLAUDE.md schema).
 // ---------------------------------------------------------------------------------------------
+// Broadphase margin (m) of the static tyre-lane edges (planck default aabbExtension 0.1 is for moving bodies): with 10 lane chains
+// stacked at the same x-y, every 0.1 m of fat box on each edge = more tree hits + idle contacts per wheel (rough zones: dense
+// vertices). The lanes only move by ruts / lane z drift; LANE_AABB re-fattens them when a vertex leaves it.
+const LANE_AABB = 0.02;
+const LANE_DZ = 0.002;   // lane z drift (m) before a vertex's cached micro-noise + rough height is recomputed (_laneFill)
+
 export class PhysicsWorld {
   constructor(level = {}) {
     this.level = level;
@@ -278,15 +284,23 @@ export class PhysicsWorld {
     const need = base => (a, b) => this.dyZones.some(q => b[0] >= q.x0 - T.ramp && a[0] <= q.x1 + T.ramp)
       || (grade(a, b) < RUT.bank && this._digAt(base, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2) > 0);
     // Part 2 micro-noise: every other non-face segment gets lane vertices every <= noiseRes m (the noise lives on them)
-    const NR = TUNING.variance.noiseRes, face = (a, b) => grade(a, b) > 1.5;
+    const NR = TUNING.variance.noiseRes, face = (a, b) => grade(a, b) > 1.5, RG = this.rough;
+    const inRough = (a, b) => RG && RG.some(Z => b[0] > Z.x0 && a[0] < Z.x1);
     const lay = this._lay = runs.map(r => (r.points && r.points.length >= 2
-      ? resample(resample(r.points, T.res, need(r.surface || 'dirt')), NR, (a, b) => !face(a, b) && b[0] - a[0] > NR + 1e-6) : r.points || []));
-    // rough zones (rough.js): lane vertices every <= min(0.1, wave / 6) m inside them (the bumps live on them)
-    if (this.rough) for (let i = 0; i < lay.length; i++) if (lay[i].length >= 2) {
-      const pts = lay[i], o = [pts[0]];
+      ? resample(resample(r.points, T.res, need(r.surface || 'dirt')), NR, (a, b) => !face(a, b) && !inRough(a, b) && b[0] - a[0] > NR + 1e-6) : r.points || []));
+    // rough zones (rough.js): ADAPTIVE lane vertices at the zones' fitted knots only (roughBreaks; heights roughFitAt: within
+    // ROUGH.tol 1 cm of the true shape at every lane z), then gaps left > noiseRes are split for the micro-noise; faces get none
+    if (RG) for (let i = 0; i < lay.length; i++) if (lay[i].length >= 2) {
+      const pts = lay[i], o = [pts[0]], at = (a, b, x) => [x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])];
       for (let j = 1; j < pts.length; j++) {
-        const a = pts[j - 1], b = pts[j], rs = face(a, b) ? Infinity : roughRes(this.rough, a[0], b[0]), m = rs < Infinity ? Math.max(1, Math.ceil((b[0] - a[0]) / rs - 1e-9)) : 1;
-        for (let k = 1; k < m; k++) o.push([a[0] + (b[0] - a[0]) * k / m, a[1] + (b[1] - a[1]) * k / m]);
+        const a = pts[j - 1], b = pts[j];
+        if (!face(a, b) && inRough(a, b)) {
+          for (const x of [...roughBreaks(RG, a[0], b[0]), b[0]]) {
+            const p = o[o.length - 1], m = Math.max(1, Math.ceil((x - p[0]) / NR - 1e-9));
+            for (let k = 1; k < m; k++) o.push(at(a, b, p[0] + (x - p[0]) * k / m));
+            if (x < b[0]) o.push(at(a, b, x));
+          }
+        }
         o.push(b);
       }
       lay[i] = o;
@@ -365,7 +379,8 @@ export class PhysicsWorld {
       const k = this.lanes.length;
       if (k >= 11) throw new Error('physics: out of lane colliders (11)');
       lane = { bit: CAT.LANE << k, z, w, x: 0, free: false, chains: [] };
-      const lay = this._lay;
+      const lay = this._lay, ext = planck.Settings.aabbExtension;
+      planck.Settings.aabbExtension = LANE_AABB;                     // tight broadphase boxes on the static lane edges (see LANE_AABB)
       for (let i = 0; i < lay.length; i++) {
         const pts = lay[i];
         if (!pts || pts.length < 2) continue;
@@ -376,8 +391,10 @@ export class PhysicsWorld {
         const surface = (this.level.ground[i].surface) || 'dirt', patch = this._patchOf[i] || null;
         const fixture = this.groundBody.createFixture({ shape, friction: 0.8, restitution: 0, filterCategoryBits: lane.bit,
           filterMaskBits: CAT.VEHICLE, userData: { surface, terrain: true, lane, patch } });
+        fixture.o2dNoToi = true;                                       // no TOI sweeps vs tyre lanes (vendor patch; see LANE_AABB)
         lane.chains[i] = { fixture, shape, x: pts.map(p => p[0]), y0: pts.map(p => p[1]), patch };
       }
+      planck.Settings.aabbExtension = ext;
       // ghost vertices reference the neighbouring chain's live vertices, so smoothing across run joints follows the lane
       for (let i = 0; i < lane.chains.length; i++) {
         const c = lane.chains[i];
@@ -417,7 +434,8 @@ export class PhysicsWorld {
     // a yawed / steered tyre meets a shelf or step with its footprint line: zones sampled at z + (x − hub x)·tan heading, |dx| ≤ R
     const th = lane.h ? Math.tan(lane.h) : 0, lx = lane.x, lr = lane.r || 0;
     const lipF = lane.foot === false ? 0 : lipUnder(T, z, w) - lipAt(T, z), R = this.rough;
-    const hwT = Math.max(0, w / 2 - T.treadIn);                      // tread edges sample raised zones (see laneOffset)                    // edge lip under the whole tread, not just its centre line
+    const hwT = Math.max(0, w / 2 - T.treadIn);
+    let ext = -1;                                                    // planck aabbExtension to restore (lane edges re-fatten by LANE_AABB only)                      // tread edges sample raised zones (see laneOffset)                    // edge lip under the whole tread, not just its centre line
     for (let r = 0; r < lane.chains.length; r++) {
       const c = lane.chains[r];
       if (!c) continue;
@@ -425,7 +443,7 @@ export class PhysicsWorld {
       if (x[n - 1] < xl || x[0] > xr) continue;
       let i = 0, hi = n;
       while (i < hi) { const m = (i + hi) >> 1; if (x[m] < xl) i = m + 1; else hi = m; }
-      const V = c.shape.m_vertices, P = c.patch;
+      const V = c.shape.m_vertices, P = c.patch, NZ = c.nz || (c.nz = new Float64Array(n)), NZz = c.nzZ || (c.nzZ = new Float64Array(n).fill(NaN));
       let lo = n, top = -1;
       for (i = Math.max(0, i - 1); i < n; i++) {   // + the vertex on each side: a long edge through the window moves whole
         const zq = th ? z + Math.max(-lr, Math.min(lr, x[i] - lx)) * th : z;
@@ -437,13 +455,15 @@ export class PhysicsWorld {
           if (x[i] > xr) break;
           continue;
         }
-        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + lipF - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0)
-          + (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0)          // 1-3 cm micro-noise (TUNING.variance), on the trail top only
-          + (R ? roughAt(R, x[i], z) : 0);                            // level rough zones (rough.js)
+        // 1-3 cm micro-noise (TUNING.variance, trail top only) + level rough zones (rough.js): pure functions of (x, z), cached
+        // per vertex while the lane z stays within LANE_DZ of where they were computed (< 0.3 mm height change)
+        if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0) + (R ? roughFitAt(R, x[i], z) : 0); NZz[i] = z; }
+        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + lipF - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }
       if (top < 0) continue;
+      if (ext < 0) { ext = planck.Settings.aabbExtension; planck.Settings.aabbExtension = LANE_AABB; }
       const px = c.fixture.m_proxies;
       for (let e = Math.max(0, lo - 1), e1 = Math.min(n - 2, top); e <= e1; e++) {
         const pr = px[e];
@@ -451,6 +471,7 @@ export class PhysicsWorld {
         bp.moveProxy(pr.proxyId, pr.aabb, this._zero);
       }
     }
+    if (ext >= 0) planck.Settings.aabbExtension = ext;
   }
 
   _buildPolygons(polys) {
