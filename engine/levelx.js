@@ -150,3 +150,18 @@ export function buildProps(level) {
   });
   return out.sort((a, b) => a.x - b.x);
 }
+
+//   signs [{x, layer edgeFar | far, icon, text?}]  in-world signposts (visual only; separate from the STAGE n `stages` posts):
+//   wooden post + board, icon from the paintIcon set (engine/icons.js ICONS), optional text <= 12 uppercase characters
+export const SIGN_LAYERS = ['edgeFar', 'far'];
+/** Content validator for level `signs`: [{x, ok, why[]}] (icons = the ICONS map). */
+export function checkSigns(level, icons) {
+  return (level.signs || []).map(g => {
+    const why = [];
+    if (!Number.isFinite(g.x)) why.push('x');
+    if (!icons || !icons[g.icon]) why.push(`icon ${g.icon}`);
+    if (g.text != null && (typeof g.text !== 'string' || g.text.length > 12 || g.text !== g.text.toUpperCase())) why.push(`text ${g.text}`);
+    if (!SIGN_LAYERS.includes(g.layer)) why.push(`layer ${g.layer}`);
+    return { x: g.x, ok: !why.length, why };
+  });
+}

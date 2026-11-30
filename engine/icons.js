@@ -40,6 +40,7 @@ const I = {
   oil: [['M3 11.5h3l2-2h7l5-2.5 1.5 1-6 6.5H7.5l-1.5-1.5H3z', 't'], ['M10 9.5v-2.5h3', 'd'], ['M21 15.5c0 1.2-.6 2-1.3 2s-1.2-.8-1.2-2c0-1 1.2-2.5 1.2-2.5s1.3 1.5 1.3 2.5z', 'f']],
   padlock: [['M6.5 11h11v9.5h-11z', 'fs'], ['M8.8 11V8a3.2 3.2 0 0 1 6.4 0v3']],
   // drivetrain pictograms: top-down truck (front = right), lit axle + padlock on it
+  fourWD: [['M7 7h10v10H7z', 'd'], ['M2.5 3.5h4v4h-4zM2.5 16.5h4v4h-4zM17.5 3.5h4v4h-4zM17.5 16.5h4v4h-4z', 'fs'], ['M4.5 7.5v9M19.5 7.5v9M6.5 12h11']],   // 4WD: all four wheels driven (signs)
   lockF: [['M7 7h10v10H7z', 'd'], ['M2.5 3.5h4v4h-4zM2.5 16.5h4v4h-4z', 'd'], ['M17.5 3.5h4v4h-4zM17.5 16.5h4v4h-4z', 'fs'], ['M19.5 7.5v9'], ['M9.5 11.8h5v4h-5z', 'f'], ['M10.5 11.8v-1.3a1.5 1.5 0 0 1 3 0v1.3']],
   lockR: [['M7 7h10v10H7z', 'd'], ['M17.5 3.5h4v4h-4zM17.5 16.5h4v4h-4z', 'd'], ['M2.5 3.5h4v4h-4zM2.5 16.5h4v4h-4z', 'fs'], ['M4.5 7.5v9'], ['M9.5 11.8h5v4h-5z', 'f'], ['M10.5 11.8v-1.3a1.5 1.5 0 0 1 3 0v1.3']],
   pedal: [['M8.5 3.5h7l1 13h-9z', 't'], ['M10 7h4M9.8 10h4.4M9.6 13h4.8'], ['M12 16.5v4']],

@@ -350,6 +350,7 @@ export class Renderer {
     this.water = (level.water || []).map(q => ({ ...q }));          // spec-00 level water bands {x0, x1, y}
     this.props = buildProps(level);                                   // spec-00 decorative props (visual only), sorted by x
     for (const p of this.props) this._propInit(p);
+    this.signs = (level.signs || []).filter(g => Number.isFinite(g.x)).map(g => ({ x: g.x, layer: g.layer === 'far' ? 'far' : 'edgeFar', icon: g.icon, text: g.text ? String(g.text).slice(0, 12).toUpperCase() : '' }));
     this.showroom = false; this._xfT = null;
     this.dirt = 0;                                                   // every run starts with a clean, glossy truck
     this._catch = null;                                              // headlight catch filter restarts
@@ -1532,8 +1533,23 @@ export class Renderer {
     ctx.lineWidth = 0.025; ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.stroke();
   }
 
+  /** spec-00 signpost: wooden post + board, painted icon (+ short text) facing the camera; foot at (x, gy). */
+  _sign(g, gy) {
+    const ctx = this.ctx, x = g.x, tw = g.text ? 0.155 * g.text.length + 0.12 : 0, W = 0.62 + tw, H = 0.56, top = gy + 1.55;
+    ctx.lineWidth = 0.13; ctx.strokeStyle = '#5b4026';
+    ctx.beginPath(); ctx.moveTo(x, gy - 0.1); ctx.lineTo(x, top); ctx.stroke();
+    ctx.fillStyle = '#9a7850'; ctx.strokeStyle = '#3d2a17'; ctx.lineWidth = 0.045;
+    ctx.fillRect(x - W / 2, top - H, W, H); ctx.strokeRect(x - W / 2, top - H, W, H);
+    ctx.fillStyle = 'rgba(0,0,0,0.12)'; ctx.fillRect(x - W / 2, top - H, W, 0.07);   // board edge shade
+    ctx.save(); ctx.translate(x - W / 2 + 0.06, top - 0.06); ctx.scale(0.01, -0.01);
+    paintIcon(ctx, g.icon, 0, 0, 44, { color: '#fff2d0', lw: 2.6 });
+    if (g.text) { ctx.fillStyle = '#fff2d0'; ctx.font = 'bold 24px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(g.text, 52, 22); }
+    ctx.restore();
+  }
+
   _props(L, v) {
     const ctx = this.ctx;
+    for (const g of this.signs) this._sign(g, this.groundY(g.x));
     for (const st of L.stages || []) this._stagePost(st.x, this.groundY(st.x), st.name);
     for (const c of this.cps || []) this._cpPost(c, this.groundY(c.x));
     for (const a of L.anchors) {
@@ -2769,6 +2785,12 @@ export class Renderer {
       this._z(dm.zA);
       this._stagePost(st.x, this.groundY(st.x) + laneOffset(T, this.dyZones, st.x, this.groundY(st.x), dm.zA), st.name);
     });
+    // signposts (spec-00): edgeFar = on the far berm just outside the lane, far = beyond the far trail edge
+    for (const g of this.signs) {
+      const z = g.layer === 'far' ? dm.zA - 0.1 : -(T.edge + 0.25), w = 0.4 + (g.text ? 0.08 * g.text.length : 0);
+      const y = this._surfY(g.x, z);
+      if (Number.isFinite(y)) add(z, z, g.x - w, g.x + w, y, () => { this._z(z); this._sign(g, y); this._z(0); });
+    }
     // checkpoint posts (flag; passed = green, flashes on pass) on the far edge, beside the stage posts' line
     for (const c of this.cps || []) add(dm.zA + 0.2, dm.zA + 0.2, c.x - 0.1, c.x + 0.6, this.groundY(c.x), () => {
       const z = dm.zA + 0.2, g = this.groundY(c.x);
