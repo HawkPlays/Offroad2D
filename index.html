@@ -256,6 +256,8 @@
       { level: q.get('level') || store.get('o2d.level') || 'level01', vehicle: q.get('vehicle') || store.get('o2d.vehicle') || 'crawler01' },
       sel => launch(sel), sel => preview(sel, true),
       { onMenu: () => hud.pause(), blocked: () => hud.paused });   // MENU pill / Esc: settings panel (steering, cam, sizes, mute)
+    // dev / test levels that are not in the manifest (e.g. levels/dev_prep.json): ?level=<id> still loads them by the conventional path
+    { const ql = q.get('level'); if (ql && /^[\w-]+$/.test(ql) && !manifest.levels.some(l => l.id === ql) && menu.selection) menu.selection.level = ql; }
     // START (menu) and NEXT (finish panel: same truck, next manifest level) -> load JSON, fresh run world
     // one-time fallback: first touch/click enters fullscreen if START hasn't already (passive, never blocks taps)
     { const fs = () => { document.removeEventListener('pointerdown', fs, true); document.removeEventListener('touchstart', fs, true);

@@ -2711,7 +2711,8 @@ export class Renderer {
       for (const o of v.wheels || []) { tx0 = Math.min(tx0, o.x - o.radius); tx1 = Math.max(tx1, o.x + o.radius); ty0 = Math.min(ty0, o.y - o.radius); }
       ty1 = (v.y || 0) + 2.2; const tz = v.z || 0, sx0 = tx0 + (tz - dm.h) * C30, sx1 = tx1 + (tz + dm.h) * C30, sy0 = ty0 - (tz + dm.h) * S30, sy1 = ty1 - (tz - dm.h) * S30;
       const k = 1 - Math.exp(-(this._fdt || 0) / 0.2 * 3);            // ~0.2 s ease
-      for (let i = this._propFrom(xl - 4); i < this.props.length && this.props[i].x < xr + 4; i++) {
+      const pa = Number.isFinite(xl) ? xl - 4 : -Infinity, pe = Number.isFinite(xr) ? xr + 4 : Infinity;   // (unsized canvas: no cull)
+      for (let i = this._propFrom(pa); i < this.props.length && this.props[i].x < pe; i++) {
         const p = this.props[i], z = p.layer === 'far' ? -dm.D + 0.08 + p.zo : p.layer === 'edgeFar' ? -(T.edge + 0.12 + p.zo) : p.layer === 'edgeNear' ? T.edge + 0.12 + p.zo : dm.D - 0.1;
         const y = this._surfY(p.x, z);
         if (!Number.isFinite(y)) continue;
