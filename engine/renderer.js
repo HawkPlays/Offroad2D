@@ -129,7 +129,8 @@ const CLS = new Map();   // surface name -> slab-detail class 0 plain 1 rock 2 w
 const surfCls = n => { let c = CLS.get(n); if (c === undefined) CLS.set(n, c = isWater(n) ? 3 : isWet(n) ? 2 : isRock(n) ? 1 : isGravel(n) ? 4 : 0); return c; };
 const isRock = n => /rock|stone|boulder/.test(n), isGravel = n => /gravel|scree/.test(n), isWet = n => /mud|bog|clay|slick|swamp/.test(n), isWater = n => /ford|water|river/.test(n);
 
-const RIVER = '#357f8c';                                           // gorge river surface
+const RIVER = '#357f8c';
+const WATER_A = 'rgba(70,138,152,0.42)', WATER_F = 'rgba(46,104,118,0.5)', WATER_LINE = 'rgba(215,240,240,0.35)';   // level water (spec-00)                                           // gorge river surface
 /** Drawn tread depth (m): authored depth scaled by tyre size, thick enough to read at phone size. */
 const treadDepth = (r, tr) => clamp((tr.depth || 0.05) * 1.7 * (r / 0.48), 0.055, 0.13);
 const SHOW_PL = 3.6, SHOW_PW = 1.6;   // showroom glass stand half-length / half-width (m): fits every truck
@@ -344,6 +345,7 @@ export class Renderer {
     this.level = level;
     this.cps = [];
     this.rough = level.rough || null;                                // spec-00 rough zones (rough.js), built by physics
+    this.water = (level.water || []).map(q => ({ ...q }));          // spec-00 level water bands {x0, x1, y}
     this.showroom = false; this._xfT = null;
     this.dirt = 0;                                                   // every run starts with a clean, glossy truck
     this._catch = null;                                              // headlight catch filter restarts
@@ -690,6 +692,7 @@ export class Renderer {
     if (frame.dyn) this._dynamic(frame.dyn, L);
     this._drawFx(0);                                   // far-side spray behind the truck
     this._vehicle(v);
+    if (L && this.water && this.water.length) this._water2d();       // level water: translucent band in front of the wheels
     this._drawFx(1);                                   // near-side spray, exhaust, sparks in front
     this._atmoPost(v, false);
     this._feelDraw(v, false);
@@ -2142,6 +2145,18 @@ export class Renderer {
   }
 
   /** 2D river in a gorge under a bridge (drawn before the ground, which hides what lies below the terrain). */
+  /** 2D: level water bands, translucent from the ground up to y, in front of the truck (+ a light surface line). */
+  _water2d() {
+    const ctx = this.ctx;
+    for (const q of this.water) {
+      ctx.fillStyle = WATER_A; ctx.beginPath(); ctx.moveTo(q.x0, q.y);
+      for (let x = q.x0; x <= q.x1 + 1e-6; x += 0.25) ctx.lineTo(Math.min(x, q.x1), q.y);
+      for (let x = q.x1; x >= q.x0 - 1e-6; x -= 0.25) { const xx = Math.max(x, q.x0); ctx.lineTo(xx, Math.min(q.y, this.groundY(xx))); }
+      ctx.closePath(); ctx.fill();
+      ctx.lineWidth = 0.04; ctx.strokeStyle = WATER_LINE; ctx.beginPath(); ctx.moveTo(q.x0, q.y); ctx.lineTo(q.x1, q.y); ctx.stroke();
+    }
+  }
+
   _river2d(r) {
     const ctx = this.ctx;
     ctx.fillStyle = RIVER; ctx.fillRect(r.x0, r.y - 6, r.x1 - r.x0, 6);
@@ -2429,6 +2444,27 @@ export class Renderer {
         ctx.closePath(); ctx.fill();
       }
     }, undefined, false, r.y - 1, r.y + 0.1);
+    // level water (spec-00): a translucent surface sliced per slab like the rivers (the truck's near parts sort in front of the
+    // far slices, its wheels sit behind the near ones), + the near face from the surface down to the trail edge
+    for (const q of this.water) add(-dm.D, dm.D, q.x0, q.x1, q.y - 0.3, (a, b, it) => {
+      ctx.fillStyle = WATER_A; ctx.beginPath();
+      ctx.moveTo(q.x0 + a * C30, q.y - a * S30); ctx.lineTo(q.x1 + a * C30, q.y - a * S30); ctx.lineTo(q.x1 + b * C30, q.y - b * S30); ctx.lineTo(q.x0 + b * C30, q.y - b * S30);
+      ctx.closePath(); ctx.fill();
+      const n = Math.max(1, Math.round((b - a) / 0.45));                // faint surface ripples (world-anchored rows)
+      ctx.lineWidth = 0.025; ctx.strokeStyle = WATER_LINE; ctx.beginPath();
+      for (let k = Math.ceil(a / 0.45); k * 0.45 < b; k++) {
+        const z = k * 0.45, ph = (this.t || 0) * 0.6 + k * 1.7;
+        for (let x = q.x0 + 0.3 + ((k * 0.37) % 0.9); x < q.x1 - 0.4; x += 1.1) { const d = 0.18 + 0.08 * Math.sin(ph + x); ctx.moveTo(x - d + z * C30, q.y - z * S30); ctx.lineTo(x + d + z * C30, q.y - z * S30); }
+      }
+      ctx.stroke();
+      if (b >= it.zb - 1e-9) {
+        const X = b * C30, Y = -b * S30;
+        ctx.fillStyle = WATER_F; ctx.beginPath(); ctx.moveTo(q.x0 + X, q.y + Y);
+        for (let x = q.x0; x <= q.x1 + 1e-6; x += 0.25) ctx.lineTo(Math.min(x, q.x1) + X, q.y + Y);
+        for (let x = q.x1; x >= q.x0 - 1e-6; x -= 0.25) { const xx = Math.max(x, q.x0); ctx.lineTo(xx + X, Math.min(q.y, this._surfY(xx, b)) + Y); }
+        ctx.closePath(); ctx.fill();
+      }
+    }, undefined, false, q.y - 1.5, q.y + 0.1);
     // bridge planks: dark stringer plank + round logs laid across the trail (end grain on the near end)
     let tyreLow = Infinity;
     for (const o of v.wheels || []) tyreLow = Math.min(tyreLow, o.y - o.radius);

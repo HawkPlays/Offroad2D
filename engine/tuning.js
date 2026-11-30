@@ -179,6 +179,13 @@ export const TUNING = {
   variance: { noiseAmp: 0.025, noiseWave: [1.6, 0.55], noiseZ: 0.8, noiseRes: 0.5, muJitter: 0.05, muWave: 0.9,
     shakeRoll: 0, shakeFade: 0.8, bumpV: 1.0, bumpEvAt: 0.78, droopV: 0.25, rockV: 1.0, rockCool: 0.15 },
 
+  // -- level water (spec-00, level `water` [{x0, x1, y}]; vehicle.js _water) -------------------------------------------------
+  //   grip      per-wheel grip x (1 − grip · d / 2r), d = immersion clamp(y − (hub − r), 0, 2r)
+  //   buoy      chassis buoyancy at full chassis-box submersion = buoy x truck weight (∝ submerged box area, applied at its centroid)
+  //   cd / cdW  quadratic drag N per (m/s)² on the chassis x submerged box fraction / per wheel x its immersion fraction
+  //   splash    m/s: wheel entry faster than this = splash event (audio); intake under the surface = stall {cause 'water'} + hc.water
+  water: { grip: 0.30, buoy: 0.35, cd: 2500, cdW: 600 },   // cdW tuned: 5 km/h axle-deep in L costs 0.15 / 0.9 / 0.3 km/h (Jeep / Truggy / Fango), ~2.8 / 3.3 (Bogger / Buggy: ~3-6 % pedal at 5 km/h)
+
   // -- audio --------------------------------------------------------------------------------------------------------------
   //   gear whine: a straight-cut gear tone ∝ shaft speed, louder in the low gears (gain per gear), off in H / N
   whine: { 'L-': 0.09, L: 0.065, 'L+': 0.04, R: 0.07, H: 0, N: 0, order: 31, maxHz: 2400 },

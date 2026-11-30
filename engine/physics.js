@@ -232,6 +232,8 @@ export class PhysicsWorld {
     this.camber = Array.isArray(level.laneOffset) && level.laneOffset.length ? level.laneOffset.map(p => [p[0], p[1]]).sort((a, b) => a[0] - b[0]) : null;
     if (this.camber) { this.zones.camber = this.camber; this.dyZones.camber = this.camber; }
     this.rough = buildRough(level.rough);   // spec-00 per-section roughness (rough.js): tyre-lane height offsets, null = none
+    // spec-00 level water [{x0, x1, y}] (surface height y; the ground under it keeps its own surface); waterAt(x) = y | null
+    this.water = (level.water || []).filter(q => q.x1 > q.x0 && Number.isFinite(q.y)).map(q => ({ x0: q.x0, x1: q.x1, y: q.y })).sort((a, b) => a.x0 - b.x0);
     this.anchors = (level.anchors || []).map(a => ({ x: a.x, y: a.y, name: a.name || '' }));
     // jerry cans: {x, y, z, fuel (tank fraction)}; the vehicle collects one it drives over (getDynamic().cans = taken flags)
     this.cans = (level.cans || []).map(c => ({ x: c.x, y: c.y ?? 0, z: c.z ?? 0, fuel: c.fuel ?? 0.2, taken: false }));
@@ -392,6 +394,9 @@ export class PhysicsWorld {
   }
 
   releaseLane(lane) { if (lane) lane.free = true; }
+
+  /** Water surface height at x (level `water`), or null (dry). */
+  waterAt(x) { const W = this.water; for (let i = 0; i < W.length; i++) if (x >= W[i].x0 && x <= W[i].x1) return W[i].y; return null; }
 
   /** Authored ground height at x (highest run; trail centre, no berm / zone / drop): edge-fall depth + recover height. */
   groundAt(x) {
@@ -924,6 +929,7 @@ export class PhysicsWorld {
       finish: L.finish || null,
       bottom: L.bottom ?? -30,
       rough: this.rough,                                               // built rough zones (rough.js; shared read-only tables)
+      water: this.water.map(q => ({ ...q })),                          // level water bands (renderer)
     };
   }
 

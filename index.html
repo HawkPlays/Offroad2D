@@ -221,7 +221,8 @@
       'winch-break': () => ({ icon: 'rope', tone: 'bad', label: 'rope snapped' }),
       'stall': e => e.cause === 'brake' ? { icon: 'stall', badge: 'brakePedal', tone: 'bad', label: 'stalled: brake + gas in low' }
         : e.cause === 'trans' ? { icon: 'stall', badge: 'thermo', tone: 'bad', label: 'stalled: boiled converter' }
-        : e.cause === 'lug' ? { icon: 'stall', badge: 'back', tone: 'bad', label: 'stalled: rolled back in gear' } : null,
+        : e.cause === 'lug' ? { icon: 'stall', badge: 'back', tone: 'bad', label: 'stalled: rolled back in gear' }
+        : e.cause === 'water' ? { icon: 'stall', badge: 'water', tone: 'bad', label: 'stalled: water in the intake' } : null,
       'restart': () => null, 'start': () => null, 'shutdown': () => null,
       'no-start': e => e.cause === 'hot' ? { icon: 'engine', badge: 'thermo', tone: 'bad', label: 'too hot to start: let it cool' } : null,
       'axle-snap': () => ({ icon: 'axle', tone: 'bad', label: 'axle snapped' }),

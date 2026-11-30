@@ -1193,7 +1193,8 @@ export function createAudio(opts = {}) {
     // water' (WET_HOLD); a SPLASH only when that tyre enters after being dry > WET_DRY s (each tyre its own splash: two or
     // more entering overlap naturally, slightly staggered). Wading = the loops, never a string of repeated splashes.
     for (let i = 0; i < ws.length; i++) {
-      const w = ws[i], cat = w.grounded ? surfaceCat(w.surface) : null;
+      const w = ws[i], lwd = v.wade && v.wade.depth ? v.wade.depth[i] || 0 : 0, lw = lwd > 0.04;   // level water (spec-00): immersion m
+      const cat = lw && (w.grounded || lwd > 0.3) ? 'water' : w.grounded ? surfaceCat(w.surface) : null;
       const wet = cat === 'water';
       const W = sx.wet[i] || (sx.wet[i] = { hold: 0, dry: 0, cool: 0 });
       W.cool -= dt;
@@ -1209,15 +1210,17 @@ export function createAudio(opts = {}) {
         W.hold -= cat ? 3 * dt : dt;                                  // on another surface: lets go faster than in the air
         if (W.hold <= 0) W.dry += dt;
       }
-      if (wet || W.hold > 0) inW += 1 / nw;
+      if (wet || W.hold > 0) inW += (lw ? clamp01(lwd / (0.6 * (w.radius || 0.45))) : 1) / nw;   // level water: loops scale with depth
       if (!cat) continue;
       const a = acc[cat], slip = Math.abs(w.slip || 0);
       a.n += 1 / nw; a.drive += Math.max(spd, Math.abs(w.surfaceSpeed || 0)) / nw; a.slip += slip / nw;
       if (wet && /deep/.test(w.surface)) deep += 1 / nw;
+      else if (lw) deep += clamp01((lwd / (2 * (w.radius || 0.45)) - 0.3) / 0.5) / nw;   // past ~axle depth: the deep loop takes over
     }
     const cc = v.chassisContacts || [];
     let bodyWet = false;
     for (const c of cc) if (surfaceCat(c.surface) === 'water') { bodyWet = true; break; }
+    if (v.wade && v.wade.sub > 0.02) bodyWet = true;                  // level water up to the chassis box
     if (bodyWet) { if (!sx.bodyWet) entry = Math.max(entry, hv * 1.3); deep = 1; }
     sx.bodyWet = bodyWet;
     for (const cat of SURF_CATS) {

@@ -1136,6 +1136,7 @@ export class Vehicle {
       w.rr = rr;
       w.joint.setMaxMotorTorque(brake * cfg.brakes.torque * w.brakeBias + rr * w.load * R);
     }
+    if (this.phys.water && this.phys.water.length) this._water(dt);   // spec-00 level water: grip, buoyancy, drag, intake stall
     this._brakeDive(dt, brk, rng);
     this._pitchTorque(dt, key, a, gear);
 
@@ -1153,6 +1154,60 @@ export class Vehicle {
     if (!down && this._winchDown && this._winchWasAttached && this._winchSteps < 0.25) wn.detach();   // tap < 0.25 s
     wn.reel = down && wn.attached ? 1 : 0;
     this._winchDown = down;
+  }
+
+  /** Chassis box (chassis-local bounding box of every chassis part) + the air intake height (cfg.intakeY, default box top). */
+  _box() {
+    if (this._bx) return this._bx;
+    let x0 = INF, x1 = -INF, y0 = INF, y1 = -INF;
+    for (const sh of this.cfg.chassis.shapes) for (const q of sh.points) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+    return (this._bx = { x0, x1, y0, y1, intakeY: Number.isFinite(this.cfg.intakeY) ? this.cfg.intakeY : y1 });
+  }
+
+  /** Level water (TUNING.water): per-wheel immersion d = clamp(y − (hub − r), 0, 2r) -> grip × (1 − grip·d/2r) + a small
+   *  quadratic drag on the wheel; chassis box submersion (8 columns along the box, in the chassis frame) -> buoyancy
+   *  buoy·weight·(submerged area / box area) at the submerged centroid (no fake pitch torque) + quadratic drag on the chassis;
+   *  the intake (cfg.intakeY above the chassis origin) under the surface stalls a running engine (stall {cause 'water'}, hc.water). */
+  _water(dt) {
+    const P = this.phys, Wt = TUNING.water, R = this.cfg.wheels.radius, wet = this.wet || (this.wet = { depth: [0, 0, 0, 0], sub: 0, intake: false, y: null });
+    let any = false;
+    for (let wi = 0; wi < 4; wi++) {
+      const w = this.wheels[wi], b = w.body, p = b.getPosition(), y = P.waterAt(p.x);
+      const d = y == null ? 0 : clamp(y - (p.y - R), 0, 2 * R), f = d / (2 * R);
+      wet.depth[wi] = d;
+      if (!(f > 0)) continue;
+      any = true;
+      w.tire.grip *= 1 - Wt.grip * f;
+      const v = b.getLinearVelocity(), sp = Math.hypot(v.x, v.y);
+      if (sp > 1e-4) b.applyForceToCenter(Vec2(-Wt.cdW * f * v.x * sp, -Wt.cdW * f * v.y * sp), true);
+    }
+    const A = this.chassis, bx = this._box(), c = A.getWorldCenter(), wy = P.waterAt(c.x);
+    wet.y = wy; wet.sub = 0; wet.intake = false;
+    if (wy != null) {
+      const N = 8, H = bx.y1 - bx.y0, dxl = (bx.x1 - bx.x0) / N, up = A.getWorldVector(Vec2(0, 1)), cu = Math.max(0.2, up.y);
+      let area = 0, mx = 0, my = 0;
+      for (let k = 0; k < N; k++) {
+        const lx = bx.x0 + dxl * (k + 0.5), pb = A.getWorldPoint(Vec2(lx, bx.y0)), yw = P.waterAt(pb.x) ?? -INF;
+        const h = clamp((yw - pb.y) / cu, 0, H);                        // submerged height of this column (along the chassis up axis)
+        if (!(h > 0)) continue;
+        const pc = A.getWorldPoint(Vec2(lx, bx.y0 + h / 2));
+        area += h * dxl; mx += pc.x * h * dxl; my += pc.y * h * dxl;
+      }
+      if (area > 0) {
+        any = true;
+        const frac = area / (H * (bx.x1 - bx.x0)), v = A.getLinearVelocity(), sp = Math.hypot(v.x, v.y);
+        wet.sub = frac;
+        A.applyForce(Vec2(0, Wt.buoy * this.weight * frac), Vec2(mx / area, my / area), true);
+        if (sp > 1e-4) A.applyForceToCenter(Vec2(-Wt.cd * frac * v.x * sp, -Wt.cd * frac * v.y * sp), true);
+      }
+      const ip = A.getWorldPoint(Vec2(0, bx.intakeY)), yi = P.waterAt(ip.x);
+      if (yi != null && yi > ip.y) {
+        wet.intake = true;
+        if (!this.hc.off && this.hc.crank <= 0) { this.hc.water = true; this._stall('water'); }
+        else if (this.hc.crank > 0) { this.hc.crank = 0; this.hc.off = true; this.hc.water = true; this.hc.noStart = true; this._event('no-start', { cause: 'water' }); }
+      }
+    }
+    wet.any = any;
   }
 
   /** H-range brake dive: extra nose-down pitch torque = gain x mass x braking deceleration x COM height, faded in with speed
@@ -1538,6 +1593,8 @@ export class Vehicle {
     hs.engineOff = hc.off && hc.crank <= 0; hs.lugStall = hc.lug; hs.crank = hc.crank > 0 ? 1 - hc.crank / (hc.crankLen || this.hcCfg.crankTime) : 0; hs.crankCoughs = hc.crankCough || 0;
     hs.bog = hc.bog; hs.transTemp = hc.trans; hs.transHot = hc.transHot; hs.body = hc.body; hs.shock = hc.shock; hs.power = this.power ?? 1; hs.misfire = hc.misfire; hs.fuel = hc.fuel; hs.dry = hc.dry;
     st.fuel = hc.fuel;
+    hs.water = !!hc.water;                                           // intake went under water (spec-00 flag for the future damage system)
+    const wt = this.wet; st.wade = wt && wt.any ? { depth: wt.depth, sub: wt.sub, intake: wt.intake, y: wt.y } : null;   // level water immersion (m per wheel)
     hs.lug = Number.isFinite(hc.bog) ? hc.bog : 0;                  // lugging 0..1 = converter bog (debug / exhaust smoke)
     st.engineOn = this.engineRunning(); st.engineRunning = st.engineOn;
     st.stalled = hc.stalled;
