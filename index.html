@@ -93,7 +93,7 @@
       onRecover: () => { if (!car) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
         if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); } recoverRun(); },
       onFailReset: () => { if (!car) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } failed = null; recoverRun(); },
-      onRestart: () => { if (!car) return; if (cps.length && !broke) { respawnCheckpoint(); return; } start(); hud.toast(T.restart); },
+      onRestart: () => { if (!car) return; if (cps.length && !broke && !finished) { respawnCheckpoint(); return; } start(); hud.toast(T.restart); },
       onPlayAgain: () => start(),
       onNext: () => { const id = nextLevel(); if (id) launch({ level: id, vehicle: cur.vehicle }); },
       onMenu: () => openMenu(),
