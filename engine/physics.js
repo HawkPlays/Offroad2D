@@ -1,6 +1,7 @@
 // engine/physics.js — Offroad2D physics world. NO rendering / DOM code in this file.
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
+import { buildRough, roughAt, roughRes } from './rough.js';
 import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
@@ -230,6 +231,7 @@ export class PhysicsWorld {
     // arrays so every laneOffset() caller (lanes, belly, renderer, steering walls) sees the same surface. Absent = flat (0).
     this.camber = Array.isArray(level.laneOffset) && level.laneOffset.length ? level.laneOffset.map(p => [p[0], p[1]]).sort((a, b) => a[0] - b[0]) : null;
     if (this.camber) { this.zones.camber = this.camber; this.dyZones.camber = this.camber; }
+    this.rough = buildRough(level.rough);   // spec-00 per-section roughness (rough.js): tyre-lane height offsets, null = none
     this.anchors = (level.anchors || []).map(a => ({ x: a.x, y: a.y, name: a.name || '' }));
     // jerry cans: {x, y, z, fuel (tank fraction)}; the vehicle collects one it drives over (getDynamic().cans = taken flags)
     this.cans = (level.cans || []).map(c => ({ x: c.x, y: c.y ?? 0, z: c.z ?? 0, fuel: c.fuel ?? 0.2, taken: false }));
@@ -277,6 +279,16 @@ export class PhysicsWorld {
     const NR = TUNING.variance.noiseRes, face = (a, b) => grade(a, b) > 1.5;
     const lay = this._lay = runs.map(r => (r.points && r.points.length >= 2
       ? resample(resample(r.points, T.res, need(r.surface || 'dirt')), NR, (a, b) => !face(a, b) && b[0] - a[0] > NR + 1e-6) : r.points || []));
+    // rough zones (rough.js): lane vertices every <= min(0.1, wave / 6) m inside them (the bumps live on them)
+    if (this.rough) for (let i = 0; i < lay.length; i++) if (lay[i].length >= 2) {
+      const pts = lay[i], o = [pts[0]];
+      for (let j = 1; j < pts.length; j++) {
+        const a = pts[j - 1], b = pts[j], rs = face(a, b) ? Infinity : roughRes(this.rough, a[0], b[0]), m = rs < Infinity ? Math.max(1, Math.ceil((b[0] - a[0]) / rs - 1e-9)) : 1;
+        for (let k = 1; k < m; k++) o.push([a[0] + (b[0] - a[0]) * k / m, a[1] + (b[1] - a[1]) * k / m]);
+        o.push(b);
+      }
+      lay[i] = o;
+    }
     // wall shelves (isWall): lane vertices just either side of each x face, so it is a real near-vertical face
     const cut = []; for (const q of this.dyZones) if (isWall(T, q)) cut.push(q.x0 - T.wallCh, q.x0 - 0.005, q.x0 + 0.005, q.x1 - 0.005, q.x1 + 0.005, q.x1 + T.wallCh);
     if (this.camber) for (const p of this.camber) cut.push(p[0]);     // cross-height knots: the lanes follow it exactly (linear between)
@@ -399,7 +411,7 @@ export class PhysicsWorld {
     const T = TRAIL, Z = this.dyZones, z = lane.z, w = lane.w, xf = this.groundBody.getTransform(), bp = this.world.m_broadPhase;
     // a yawed / steered tyre meets a shelf or step with its footprint line: zones sampled at z + (x − hub x)·tan heading, |dx| ≤ R
     const th = lane.h ? Math.tan(lane.h) : 0, lx = lane.x, lr = lane.r || 0;
-    const lipF = lane.foot === false ? 0 : lipUnder(T, z, w) - lipAt(T, z);
+    const lipF = lane.foot === false ? 0 : lipUnder(T, z, w) - lipAt(T, z), R = this.rough;
     const hwT = Math.max(0, w / 2 - T.treadIn);                      // tread edges sample raised zones (see laneOffset)                    // edge lip under the whole tread, not just its centre line
     for (let r = 0; r < lane.chains.length; r++) {
       const c = lane.chains[r];
@@ -421,7 +433,8 @@ export class PhysicsWorld {
           continue;
         }
         const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + lipF - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0)
-          + (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0);         // 1-3 cm micro-noise (TUNING.variance), on the trail top only
+          + (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0)          // 1-3 cm micro-noise (TUNING.variance), on the trail top only
+          + (R ? roughAt(R, x[i], z) : 0);                            // level rough zones (rough.js)
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }
@@ -910,6 +923,7 @@ export class PhysicsWorld {
       surfaces: this.surfaces,
       finish: L.finish || null,
       bottom: L.bottom ?? -30,
+      rough: this.rough,                                               // built rough zones (rough.js; shared read-only tables)
     };
   }
 

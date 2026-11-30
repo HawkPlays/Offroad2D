@@ -6,6 +6,7 @@ import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ } from './trail.js';
 import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
+import { roughAt } from './rough.js';
 import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx } from './fx.js';
 
 const TAU = Math.PI * 2;
@@ -342,6 +343,7 @@ export class Renderer {
   setLevel(level) {
     this.level = level;
     this.cps = [];
+    this.rough = level.rough || null;                                // spec-00 rough zones (rough.js), built by physics
     this.showroom = false; this._xfT = null;
     this.dirt = 0;                                                   // every run starts with a clean, glossy truck
     this._catch = null;                                              // headlight catch filter restarts
@@ -444,7 +446,7 @@ export class Renderer {
       const b = g.base, p = g.points;
       for (let i = 0; i < b.length; i++) {
         if (b[i][0] < xl - 2 || b[i][0] > xr + 2) continue;
-        p[i][1] = b[i][1] + laneOffset(T, Z, b[i][0], b[i][1], z) - (g.d ? rutAt(T, g.d, i, z) : 0);
+        p[i][1] = b[i][1] + laneOffset(T, Z, b[i][0], b[i][1], z) - (g.d ? rutAt(T, g.d, i, z) : 0) + (this.rough ? roughAt(this.rough, b[i][0], z) : 0);
       }
     }
   }
@@ -515,7 +517,7 @@ export class Renderer {
       if (z == null) v = lerp(g.points[lo][1], g.points[hi][1], t);
       else {
         const by = lerp(b[lo][1], b[hi][1], t);
-        v = by + laneOffset(T, this.dyZones, x, by, z) - (g.d ? lerp(rutAt(T, g.d, lo, z), rutAt(T, g.d, hi, z), t) : 0);
+        v = by + laneOffset(T, this.dyZones, x, by, z) - (g.d ? lerp(rutAt(T, g.d, lo, z), rutAt(T, g.d, hi, z), t) : 0) + (this.rough ? roughAt(this.rough, x, z) : 0);
       }
       if (v > y) y = v;
     }
@@ -1751,10 +1753,10 @@ export class Renderer {
 
   /** Surface profile of run g at trail depth z into out[i] (visible vertices only): ground + berm + zone dy − rut. */
   _prof(g, z, out) {
-    const T = this.trail, Z = this.dyZones, b = g.base, d = g.d;
+    const T = this.trail, Z = this.dyZones, b = g.base, d = g.d, R = this.rough;
     for (let i = g.i0; i <= g.i1; i++) {
       const p = b[i];
-      out[i] = p[1] + laneOffset(T, Z, p[0], p[1], z) - (d ? rutAt(T, d, i, z) : 0);
+      out[i] = p[1] + laneOffset(T, Z, p[0], p[1], z) - (d ? rutAt(T, d, i, z) : 0) + (R ? roughAt(R, p[0], z) : 0);
     }
     return out;
   }
@@ -1946,6 +1948,43 @@ export class Renderer {
 
 
   /** 2.5D slab-top surface detail between depths za..zb: rock block joints, mud sheen + puddles, water ripples + bank foam. */
+  /** Rough-zone decor in one slab (world-anchored: each crest drawn by the slab holding its z): `lumps` = small stones seated on
+   *  the bump crests, `roots` = dark bark ridges across the lane (+ a light top edge). Batched: one fill / stroke per colour. */
+  _roughDetail(p, i0, i1, za, zb, P) {
+    const ctx = this.ctx, xa = p[i0][0], xb = p[i1][0], PA = this._pa, PB = this._pb;
+    const seg = x => { let lo = i0, hi = i1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (p[m][0] <= x) lo = m; else hi = m; } return lo; };
+    for (const Z of this.rough) {
+      if (Z.x1 < xa || Z.x0 > xb || !Z.crests.length) continue;
+      const roots = Z.style === 'roots';
+      for (let pass = 0; pass < (roots ? 2 : 3); pass++) {
+        ctx.beginPath();
+        for (const c of Z.crests) {
+          if (c.x < xa || c.x > xb) continue;
+          if (roots) {                                                // a root crosses ~0.9 m of its lane: drawn piecewise per slab
+            const a = Math.max(za, c.z - 0.45 - 0.2 * h01(c.k, 3)), b = Math.min(zb, c.z + 0.45 + 0.2 * h01(c.k, 4));
+            if (b <= a) continue;
+            const i = seg(c.x), o = pass ? 0.012 : 0;
+            P(c.x, i, a, PA); P(c.x + 0.06 * (h01(c.k, 5) - 0.5), i, b, PB);
+            ctx.moveTo(PA[0], PA[1] + o); ctx.lineTo(PB[0], PB[1] + o);
+          } else {                                                    // 1-2 stones per crest
+            for (let j = 0; j < 2; j++) {
+              if (j && h01(c.k, 9) < 0.5) break;
+              const z = c.z + (h01(c.k, 11 + j) - 0.5) * 0.5;
+              if (z < za || z >= zb) continue;
+              const x = c.x + (h01(c.k, 13 + j) - 0.5) * 0.2 * Z.wave, r = (0.05 + 0.07 * h01(c.k, 15 + j)) * Math.min(1.6, 0.4 + c.h / 0.12);
+              P(x, seg(x), z, PA);
+              if (pass === 0) hexDot(ctx, PA[0] + 0.012, PA[1] - 0.01, r * 1.05, r * 0.62);   // contact shadow
+              else if (pass === 1) hexDot(ctx, PA[0], PA[1] + r * 0.25, r, r * 0.6);
+              else hexDot(ctx, PA[0] - r * 0.25, PA[1] + r * 0.45, r * 0.45, r * 0.22);   // lit top
+            }
+          }
+        }
+        if (roots) { ctx.lineCap = 'round'; ctx.lineWidth = pass ? 0.03 : 0.11; ctx.strokeStyle = pass ? 'rgba(160,120,80,0.55)' : '#3b2817'; ctx.stroke(); }
+        else { ctx.fillStyle = pass === 0 ? 'rgba(0,0,0,0.3)' : pass === 1 ? '#857d72' : 'rgba(235,228,214,0.55)'; ctx.fill(); }
+      }
+    }
+  }
+
   _slabDetail(g, ya, yb, za, zb) {
     const ctx = this.ctx, p = g.base, i0 = g.i0, i1 = g.i1, T = this.trail, zm = (za + zb) / 2, dz = zb - za;
     if (dz < 1e-4) return;
@@ -1992,6 +2031,7 @@ export class Renderer {
         ctx.fill();
       }
     }
+    if (this.rough && onTrail) this._roughDetail(p, i0, i1, za, zb, P);   // rough zones: stones on lump crests, bark-dark roots
     if (!any) return;
     if (has & 2) {
     ctx.beginPath();
