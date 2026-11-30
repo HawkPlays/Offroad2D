@@ -1,6 +1,5 @@
 refs/
-tests/
-CLAUDE.md
+tests/.cache/
 .DS_Store
 
 node_modules/

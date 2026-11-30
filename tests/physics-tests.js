@@ -1,0 +1,2080 @@
+// tests/physics-tests.js — headless physics test-suite (no rendering).
+//   Node   : node tests/physics-tests.js            (exit code 1 on any FAIL)
+//   Browser: open tests/index.html                  (results printed into the page + console)
+const isNode = typeof process !== 'undefined' && !!(process.versions && process.versions.node);
+if (isNode) {
+  const { register } = await import('node:module');
+  register('./https-loader.mjs', import.meta.url);   // lets Node import https://esm.sh modules
+}
+const PHYS = await import('../engine/physics.js');
+const { PhysicsWorld, FIXED_DT, MAX_FRAME_DT, RUT, TRAIL, TYRE, TUNING } = PHYS;
+const SPS = Math.round(1 / FIXED_DT), F60 = SPS / 60;   // base steps per second; base steps per old 1/60 s step (scripts keyed to 60 Hz)
+const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor } = await import('../engine/vehicle.js');
+
+async function loadJSON(rel) {
+  const url = new URL(rel, import.meta.url);
+  if (isNode) {
+    const fs = await import('node:fs/promises');
+    return JSON.parse(await fs.readFile(url, 'utf8'));
+  }
+  return (await fetch(url)).json();
+}
+
+// ---- tiny harness ------------------------------------------------------------------------------
+const results = [];
+const out = line => {
+  console.log(line);
+  if (!isNode) { const el = document.getElementById('out'); if (el) el.textContent += line + '\n'; }
+};
+const n2 = v => (Number.isFinite(v) ? v.toFixed(2) : String(v));
+const n3 = v => (Number.isFinite(v) ? v.toFixed(3) : String(v));
+
+/** A test body calls check(label, condition, detail) any number of times. */
+const ONLY = isNode && process.env.O2D_ONLY ? new RegExp(process.env.O2D_ONLY, 'i') : null;   // dev: O2D_ONLY=<regex> runs matching tests only
+const VEH_ONLY = isNode && process.env.O2D_VEH ? new RegExp(process.env.O2D_VEH, 'i') : null;
+const DIAG = isNode && !!process.env.O2D_DIAG;   // dev: per-second crawl-bot trace
+const CRAWL_ONLY = isNode && !!process.env.O2D_CRAWL;   // dev: content test runs only the planned crawl bot (results of the other checks meaningless)
+const LV_ONLY = isNode && process.env.O2D_LEVELS ? new RegExp(process.env.O2D_LEVELS, 'i') : null;   // dev: content test on matching levels only (run levels in parallel processes)
+// ---- hang guard: every PhysicsWorld stops (throws -> the test FAILs with an EXCEPTION, the suite carries on) after
+//      SIM_GUARD.maxSteps base steps or SIM_GUARD.wallMs of wall clock since its first step. Default 60 s / O2D_SIMLIMIT + 60 s
+//      of sim; the content test raises the wall limit for its long crawl runs (100-200 s each on the phone: O2D_WALL_CRAWL s).
+const SIM_GUARD = { wallMs: +(isNode && process.env.O2D_WALL || 60) * 1000, maxSteps: (+(isNode && process.env.O2D_SIMLIMIT || 330) + 60) * TUNING.sim.hz };
+const WALL_CRAWL = +(isNode && process.env.O2D_WALL_CRAWL || 600) * 1000;
+const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+{
+  const step0 = PhysicsWorld.prototype.stepFixed;
+  PhysicsWorld.prototype.stepFixed = function () {
+    if (this._gN == null) { this._gN = 0; this._gT0 = now(); }
+    if (++this._gN > SIM_GUARD.maxSteps) throw new Error(`hang guard: world ran ${this._gN - 1} steps (max ${SIM_GUARD.maxSteps})`);
+    if ((this._gN & 255) === 0 && now() - this._gT0 > SIM_GUARD.wallMs) throw new Error(`hang guard: world ran ${((now() - this._gT0) / 1000).toFixed(0)} s wall (max ${SIM_GUARD.wallMs / 1000} s)`);
+    return step0.call(this);
+  };
+}
+function test(name, fn) {
+  if (ONLY && !ONLY.test(name)) return;
+  SIM_GUARD.wallMs = +(isNode && process.env.O2D_WALL || 60) * 1000;   // per-test default (content raises it)
+  const checks = [];
+  const check = (label, ok, detail = '') => checks.push({ label, ok: !!ok, detail });
+  let error = null;
+  try { fn(check); } catch (e) { error = e; }
+  const ok = !error && checks.length > 0 && checks.every(c => c.ok);
+  results.push({ name, ok });
+  out(`${ok ? 'PASS' : 'FAIL'}  ${name}`);
+  for (const c of checks) out(`      ${c.ok ? 'ok  ' : 'FAIL'} ${c.label}${c.detail ? '  [' + c.detail + ']' : ''}`);
+  if (error) out(`      EXCEPTION ${error && error.stack ? error.stack : error}`);
+}
+
+// ---- scenario helpers --------------------------------------------------------------------------
+const CFG = await loadJSON('../vehicles/crawler01.json');
+// mechanism tests (shift gates, weight transfer, lateral...) pin the STOCK gear table: they run crawler01 without its per-truck drivetrain.ranges
+const CFG_STOCK = { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: undefined } };
+const LEVELS_P2 = {};   // Part 2 tests read the shipped levels
+for (const id of ['level01', 'level02', 'level03', 'level05']) LEVELS_P2[id] = await loadJSON(`../levels/${id}.json`);
+const clone = o => JSON.parse(JSON.stringify(o));
+const SLOPE_X0 = 10;
+
+const flat = (surface = 'rock', extra = {}) => ({ ground: [{ surface, points: [[-200, 0], [400, 0]] }], ...extra });
+/** Flat ground up to x = SLOPE_X0, then a constant incline. */
+function slope(deg, surface = 'rock', extra = {}) {
+  const t = Math.tan(deg * Math.PI / 180);
+  return { ground: [{ surface, points: [[-200, 0], [SLOPE_X0, 0], [SLOPE_X0 + 300, 300 * t]] }], ...extra };
+}
+const onSlope = (deg, x) => ({ x, y: (x - SLOPE_X0) * Math.tan(deg * Math.PI / 180), angle: deg * Math.PI / 180 });
+
+function make(level, spawn = { x: 0, y: 0 }, cfg = CFG_STOCK) {
+  const phys = new PhysicsWorld(level);
+  const car = new Vehicle(phys, cfg, spawn);
+  car.startEngine();                                   // spawns are engine-off (key ignition); scenarios start running
+  return { phys, car };
+}
+/** Shift like a driver: off the gas for the shift itself (TUNING.shift: H <-> L needs the gas off), so a scenario that sets
+ *  range + throttle together starts in that range when stopped. Speed gates still apply (moving = pendingRange). */
+function shiftTo(car, range) { const t = car.controls.throttle; car.controls.range = range; car._shift(0); car.controls.throttle = t; }
+/** Step `seconds` of fixed steps; each(stepIndex) is called after every step (return false to stop early). */
+function run(phys, seconds, each) {
+  const n = Math.round(seconds / FIXED_DT);
+  for (let i = 0; i < n; i++) { phys.stepFixed(); if (each && each(i) === false) return; }
+}
+const allFinite = s => [s.x, s.y, s.angle, s.vx, s.vy, s.rpm, ...s.wheels.flatMap(w => [w.x, w.y, w.omega])].every(Number.isFinite);
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+
+// ---- 1. suspension compression / rebound -------------------------------------------------------
+test('suspension: static sag, compression, damped rebound', check => {
+  const { phys, car } = make(flat());
+  run(phys, 3);
+  const s0 = car.getState();
+  const g = 9.81, c = CFG.chassis, xf = CFG.axles[0].mount[0], xr = CFG.axles[1].mount[0];
+  const loads = [c.mass * g * (c.com[0] - xr) / (xf - xr) / 2, c.mass * g * (xf - c.com[0]) / (xf - xr) / 2];
+  const stat = s0.wheels.map(w => w.travel);
+  // Part 2 spring law (TUNING.suspension): F(x) = F0 + k0 (x + prog x³/3T²), preload F0 derived so the static load sits at `sag`
+  const SU = TUNING.suspension;
+  s0.wheels.forEach((w, i) => {
+    const I = car.axleInfo[w.axle], T = I.travel, x = w.travel, F = I.F0 + I.k0 * (x + SU.prog / 3 * x * x * x / (T * T));
+    check(`${w.name} static sag = TUNING sag (spring law F(x) carries the corner load)`, Math.abs(w.compression - SU.sag) < 0.01 && Math.abs(F - loads[w.axle]) < 0.02 * loads[w.axle],
+      `travel ${n3(x)} m = ${n2(w.compression * 100)}% of travel, F ${F.toFixed(0)} N vs load ${loads[w.axle].toFixed(0)} N`);
+  });
+  check('wheel loads sum to vehicle weight', Math.abs(s0.wheels.reduce((a, w) => a + w.load, 0) - car.mass * g) < 300,
+    `sum ${s0.wheels.reduce((a, w) => a + w.load, 0).toFixed(0)} N vs ${(car.mass * g).toFixed(0)} N`);
+  // shove the body down: suspension must compress, then rebound and settle back
+  car.chassis.setLinearVelocity({ x: 0, y: -1.6 });
+  let maxC = [0, 0, 0, 0], minAfter = [9, 9, 9, 9], peaked = false;
+  run(phys, 3, i => {
+    const s = car.getState();
+    s.wheels.forEach((w, k) => {
+      if (w.travel > maxC[k]) maxC[k] = w.travel;
+      if (i > 30 * F60 && w.travel < minAfter[k]) minAfter[k] = w.travel;
+    });
+  });
+  const s1 = car.getState();
+  s1.wheels.forEach((w, k) => {
+    check(`${w.name} compresses under load`, maxC[k] > stat[k] + 0.05, `peak ${n3(maxC[k])} m vs static ${n3(stat[k])} m`);
+    check(`${w.name} rebound is damped (overshoot < 6 cm)`, minAfter[k] > stat[k] - 0.06, `min after peak ${n3(minAfter[k])} m`);
+    check(`${w.name} returns to static height`, Math.abs(w.travel - stat[k]) < 0.006, `final ${n3(w.travel)} m`);
+  });
+});
+
+// ---- 2. landing stability ----------------------------------------------------------------------
+test('landing: 1.6 m drop settles upright, bump stops hold', check => {
+  const { phys, car } = make(flat(), { x: 0, y: 1.6 });
+  let maxComp = 0, minY = 9, maxAng = 0, finite = true, maxLoad = 0;
+  run(phys, 5, () => {
+    const s = car.getState();
+    finite = finite && allFinite(s);
+    for (const w of s.wheels) { maxComp = Math.max(maxComp, w.compression); maxLoad = Math.max(maxLoad, w.load); }
+    minY = Math.min(minY, s.y); maxAng = Math.max(maxAng, Math.abs(s.angle));
+  });
+  const s = car.getState();
+  check('state stays finite', finite);
+  check('suspension uses most of its travel on impact', maxComp > 0.75, `peak ${n2(maxComp * 100)}%`);
+  check('bump stops limit travel', maxComp < 1.06, `peak ${n2(maxComp * 100)}% of travel`);
+  check('pitch stays controlled', maxAng < 0.3, `max |pitch| ${n3(maxAng)} rad`);
+  check('comes to rest upright', Math.abs(s.angle) < 0.03 && Math.hypot(s.vx, s.vy) < 0.05,
+    `pitch ${n3(s.angle)} rad, speed ${n3(Math.hypot(s.vx, s.vy))} m/s`);
+  check('all four wheels grounded at rest', s.wheels.every(w => w.grounded));
+  check('chassis never sank into the ground', minY > 0.35, `min chassis y ${n3(minY)} m`);
+});
+
+// ---- 3. tyre grip vs mud wheelspin -------------------------------------------------------------
+test('traction: rock grips, mud spins', check => {
+  const drive = surface => {
+    const { phys, car } = make(flat(surface));
+    run(phys, 1.5);
+    const x0 = car.getState().x;
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'L+' });
+    const slips = [];
+    run(phys, 1, () => slips.push(mean(car.getState().wheels.map(w => w.slip))));   // 1 s: Low tops out at ~14 km/h
+    const s = car.getState();
+    return { dist: s.x - x0, slip: mean(slips), speed: s.speed, rpm: s.rpm, bite: Math.min(...s.wheels.map(w => w.bite)) };
+  };
+  const rock = drive('rock'), mud = drive('mud'), dirt = drive('dirt');
+  // slip curve f(λ) (TUNING.slip): a gripping tyre keeps full bite; spinning (λ >= 0.6) falls to the surface tail (ice = dirt class 0.65, mud 0.45)
+  const ice = drive('ice'), TL = TUNING.slip.tail;
+  check('bite: gripping rock = full, spinning ice -> dirt tail, spinning mud -> mud tail', rock.bite > 0.995 && Math.abs(ice.bite - TL.dirt) < 0.03 && Math.abs(mud.bite - TL.mud) < 0.03,
+    `rock ${n3(rock.bite)} ice ${n3(ice.bite)} mud ${n3(mud.bite)}`);
+  check('rock: launches hard', rock.dist > 2.5, `${n2(rock.dist)} m in 1 s, v=${n2(rock.speed)} m/s`);
+  // relative, not absolute (the absolute 0.4 m/s broke when L+ torque went 1.4 -> 1.8): each softer surface spins >= 1.5x the harder one
+  check('wheelspin: rock < dirt < mud, each >= 1.5x the last', rock.slip * 1.5 <= dirt.slip && dirt.slip * 1.5 <= mud.slip, `rock ${n2(rock.slip)} dirt ${n2(dirt.slip)} mud ${n2(mud.slip)} m/s`);
+  check('mud: wheels spin', mud.slip > 1.2, `mean slip ${n2(mud.slip)} m/s, rpm ${mud.rpm.toFixed(0)}`);
+  check('mud: much slower progress', mud.dist < 0.6 * rock.dist && mud.dist > 0.2, `${n2(mud.dist)} m vs rock ${n2(rock.dist)} m`);
+});
+
+// ---- 4. 2WD vs 4WD -----------------------------------------------------------------------------
+test('transfer case: 4WD climbs a slippery 20° slope (feathered L-), 2WD (rear) cannot', check => {
+  const climb = fourWD => {   // slip curve: full gas spins any gear out on mu 0.5 -> a careful 25 % in L- (torque under the 4WD grip limit)
+    const { phys, car } = make(slope(20, 'slick', { surfaces: { slick: { mu: 0.5, rr: 0.01 } } }), onSlope(20, 30));
+    car.controls.brake = 1;
+    run(phys, 1.5);
+    const x0 = car.getState().x;
+    shiftTo(car, 'L-'); Object.assign(car.controls, { brake: 0, throttle: 0.25, fourWD, range: 'L-' });
+    const front = [], rear = [], fslip = [], rslip = [];
+    run(phys, 6, () => {
+      const w = car.getState().wheels;
+      front.push(w[0].driveTorque + w[1].driveTorque); rear.push(w[2].driveTorque + w[3].driveTorque);
+      fslip.push((w[0].slip + w[1].slip) / 2); rslip.push((w[2].slip + w[3].slip) / 2);
+    });
+    return { dx: car.getState().x - x0, front: mean(front), rear: mean(rear), fslip: mean(fslip), rslip: mean(rslip), hold: x0 };
+  };
+  const two = climb(false), four = climb(true);
+  check('brakes hold the vehicle on the slope first', Math.abs(two.hold - four.hold) < 0.05 && two.hold > 29, `x=${n2(two.hold)}`);
+  check('4WD: climbs', four.dx > 3, `dx ${n2(four.dx)} m`);
+  check('4WD: front axle receives drive torque', four.front > 500, `front ${four.front.toFixed(0)} N·m, rear ${four.rear.toFixed(0)} N·m`);
+  check('2WD: no drive torque on front axle', Math.abs(two.front) < 5, `front ${two.front.toFixed(0)} N·m, rear ${two.rear.toFixed(0)} N·m`);
+  check('2WD: rear wheels spin, vehicle does not climb', two.rslip > 1 && two.dx < 0.5, `rear slip ${n2(two.rslip)} m/s, dx ${n2(two.dx)} m`);
+  check('4WD beats 2WD', four.dx > two.dx + 3, `4WD ${n2(four.dx)} m vs 2WD ${n2(two.dx)} m`);
+});
+
+// ---- 5. open vs locked differentials -----------------------------------------------------------
+test('differentials: open diff stalls on split-mu, lockers transfer torque to the gripping side', check => {
+  // Left wheels on ice, right wheels on rock, 10° climb.
+  const climb = (lockF, lockR) => {
+    const { phys, car } = make(slope(10, 'rock', { zones: [{ surface: 'ice', side: 'L' }] }), onSlope(10, 30));
+    car.controls.brake = 1;
+    run(phys, 1.5);
+    const x0 = car.getState().x;
+    shiftTo(car, 'L'); Object.assign(car.controls, { brake: 0, throttle: 1, fourWD: true, range: 'L', lockF, lockR });   // L: cap 16 km/h, under the 20 km/h locker auto-out
+    const tL = [], tR = [], dW = [], sL = [], sR = [];
+    run(phys, 4, () => {
+      const w = car.getState().wheels;
+      tL.push(w[0].driveTorque + w[2].driveTorque); tR.push(w[1].driveTorque + w[3].driveTorque);
+      dW.push(Math.abs(w[2].omega - w[3].omega)); sL.push(w[2].slip); sR.push(w[3].slip);
+    });
+    const s = car.getState();
+    return { dx: s.x - x0, tL: mean(tL), tR: mean(tR), dW: mean(dW), sL: mean(sL), sR: mean(sR), surfL: s.wheels[2].surface, surfR: s.wheels[3].surface };
+  };
+  const open = climb(false, false), locked = climb(true, true), rearOnly = climb(false, true);
+  check('split-mu zone applies per side', open.surfL === 'ice' && open.surfR === 'rock', `L on ${open.surfL}, R on ${open.surfR}`);
+  check('open: both sides get (nearly) equal torque', Math.abs(open.tL - open.tR) < 0.12 * Math.max(Math.abs(open.tL), Math.abs(open.tR), 1),
+    `L ${open.tL.toFixed(0)} N·m, R ${open.tR.toFixed(0)} N·m`);
+  check('open: ice-side wheel spins away the drive', open.sL > 2 && open.dW > 3, `L slip ${n2(open.sL)} m/s, |wL-wR| ${n2(open.dW)} rad/s`);
+  check('open: vehicle fails to climb', open.dx < 0.5, `dx ${n2(open.dx)} m`);
+  check('locked: wheel speeds equal across the axle', locked.dW < 0.05, `|wL-wR| ${n3(locked.dW)} rad/s`);
+  check('locked: torque goes to the gripping side', locked.tR > 4 * Math.max(locked.tL, 1), `L ${locked.tL.toFixed(0)} N·m, R ${locked.tR.toFixed(0)} N·m`);
+  check('locked: vehicle climbs', locked.dx > 4, `dx ${n2(locked.dx)} m`);
+  check('R-Lock alone also climbs (rear axle delivers)', rearOnly.dx > 2 && rearOnly.dx <= locked.dx + 0.3, `dx ${n2(rearOnly.dx)} m`);
+});
+
+// ---- 6. winch ----------------------------------------------------------------------------------
+test('winch: range limit, pull, tension limit, breakage', check => {
+  const deg = 28, lvl = () => slope(deg, 'slick', { surfaces: { slick: { mu: 0.35, rr: 0.02 } } });
+  const anchorAt = x => ({ x, y: (x - SLOPE_X0) * Math.tan(deg * Math.PI / 180) + 0.6 });
+  // (a) cannot climb without the winch
+  {
+    const { phys, car } = make(lvl(), onSlope(deg, 30));
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, lockF: true, lockR: true, range: 'L+' });
+    run(phys, 4);
+    check('control: slope is unclimbable under engine power', car.getState().x < 30.3, `x ${n2(car.getState().x)} (start 30)`);
+  }
+  // (b) range limit + pull
+  {
+    const { phys, car } = make(lvl(), onSlope(deg, 30));
+    check('anchor beyond max rope length is refused', car.winch.attach(anchorAt(60)) === false && !car.winch.attached,
+      `maxLength ${car.winch.maxLength} m`);
+    const ok = car.winch.attach(anchorAt(43));
+    check('anchor in range attaches', ok && car.winch.attached, `rope ${n2(car.winch.length)} m`);
+    const len0 = car.winch.length;
+    run(phys, 2);                                   // rope must hold the vehicle on the slope
+    const hold = { x: car.getState().x, speed: car.getState().speed, tension: car.winch.tension };
+    const m = car.winch.mountWorld(), a = car.winch.anchorWorld();
+    check('rope holds the vehicle (no reeling)', Math.abs(hold.speed) < 0.05 && Math.hypot(a.x - m.x, a.y - m.y) < len0 + 0.15,
+      `speed ${n3(hold.speed)} m/s, span ${n2(Math.hypot(a.x - m.x, a.y - m.y))} m / rope ${n2(len0)} m, tension ${(hold.tension / 1000).toFixed(1)} kN`);
+    car.controls.winch = 1;
+    let maxT = 0;
+    run(phys, 8, () => { maxT = Math.max(maxT, car.winch.tension); });
+    const s = car.getState();
+    check('reeling in drags the vehicle up the slope', s.x - hold.x > 2.5, `dx ${n2(s.x - hold.x)} m in 8 s`);
+    check('rope shortened', car.winch.length < len0 - 2.5, `${n2(len0)} m -> ${n2(car.winch.length)} m`);
+    check('tension stays under the motor stall limit, rope intact', maxT < car.winch.maxPull && maxT > 5000 && !car.winch.broken,
+      `peak ${(maxT / 1000).toFixed(1)} kN (stall ${car.winch.maxPull / 1000} kN, break ${car.winch.breakTension / 1000} kN)`);
+    car.controls.winch = 0; run(phys, 0.2);
+    car.controls.winch = 1; run(phys, 0.1); car.controls.winch = 0; run(phys, 0.1);
+    check('short tap releases the rope', !car.winch.attached);
+  }
+  // (c) shock load snaps the rope
+  {
+    const { phys, car } = make(flat('rock', { anchors: [{ x: 9, y: 0.8 }] }));
+    run(phys, 1);
+    car.controls.winch = 1; run(phys, 0.05); car.controls.winch = 0;
+    check('button attaches to nearest level anchor', car.winch.attached, `rope ${n2(car.winch.length)} m`);
+    car.winch.length += 2.0;                          // slack
+    shiftTo(car, 'L+'); Object.assign(car.controls, { reverse: true, throttle: 1, fourWD: true, range: 'L+' }); // back away hard
+    let peak = 0;
+    run(phys, 3, () => { peak = Math.max(peak, car.winch.tension); });
+    const ev = phys.events.find(e => e.type === 'winch-break');
+    check('rope breaks when tension exceeds the limit', car.winch.broken && !car.winch.attached && !!ev,
+      ev ? `snapped at ${(ev.tension / 1000).toFixed(1)} kN (limit ${car.winch.breakTension / 1000} kN)` : `peak ${(peak / 1000).toFixed(1)} kN`);
+    const x1 = car.getState().x;
+    run(phys, 1);
+    check('vehicle is free after the break', car.getState().x < x1 - 1, `x ${n2(x1)} -> ${n2(car.getState().x)}`);
+  }
+});
+
+// ---- 6b. crashes stall the engine; ramps / landings never do; reverse gear is slow ------------------------------
+test('crash stall + reverse: head-on into a wall stalls, a ramp at speed does not; reverse tops out slow', check => {
+  const drive = (pts, secs) => {
+    const { phys, car } = make({ ground: [{ surface: 'rock', points: pts }] }, { x: 0, y: 0 });
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+    let stall = null, vmax = 0;
+    run(phys, secs, () => { vmax = Math.max(vmax, car.getState().speed); for (const e of phys.events) if (e.type === 'stall') stall = stall || e; phys.events.length = 0; });
+    return { stall, vmax, s: car.getState() };
+  };
+  const wall = drive([[-50, 0], [14, 0], [14, 1.6], [40, 1.6]], 6);
+  check('full gas into a 1.6 m wall: crash stalls the engine (cause impact)', wall.stall && wall.stall.cause === 'impact' && !wall.s.engineOn,
+    `stall ${wall.stall ? wall.stall.cause : 'none'}, hit at up to ${n2(wall.vmax * 3.6)} km/h`);
+  const ramp = drive([[-50, 0], [14, 0], [22, 2.9], [60, 2.9]], 7);
+  check('full gas up a 20° ramp: no stall', !ramp.stall && ramp.s.engineOn && ramp.s.x > 22, `x ${n2(ramp.s.x)} m, ${ramp.stall ? 'stalled ' + ramp.stall.cause : 'running'}`);
+  const { phys, car } = make(flat(), { x: 0, y: 0 });
+  shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H', reverse: true });
+  run(phys, 8);
+  const v = Math.abs(car.getState().speed) * 3.6;
+  check('reverse in H tops out <= 12 km/h', v > 6 && v <= 12, `${n2(v)} km/h`);
+});
+
+// ---- 6c. H-gate shifter (controls.gate: H L+ L L- N R) --------------------------------------------
+test('H-gate: N instant; L-/L/L+ any time; H<->L <= 8 km/h off the gas; R near-stop; pending just above a gate, blocked well above', check => {
+  const { phys, car } = make(flat(), { x: 0, y: 0 });
+  const c = car.controls, st = () => car.getState(), kmh = () => st().speed * 3.6;
+  const blocked = () => phys.events.filter(e => e.type === 'shift-blocked').length;
+  Object.assign(c, { gate: 'H', fourWD: true, throttle: 1 });
+  run(phys, 4);
+  const v0 = st().speed;
+  c.gate = 'N'; run(phys, 1 / 30);
+  check('into N while moving: immediate', st().gear === 'N' && !st().pendingRange, `gear ${st().gear}, pending ${st().pendingRange}`);
+  run(phys, 1.5);
+  const sN = st();
+  check('N: no drive (coasts, no engine braking) and the engine free-revs', sN.speed > 0.6 * v0 && sN.speed < v0 + 0.05 && sN.rpm > 0.6 * CFG.engine.redlineRpm,
+    `v ${n2(v0)} -> ${n2(sN.speed)} m/s, rpm ${n2(sN.rpm)}`);
+  const b0 = blocked(), k0 = kmh();
+  c.gate = 'R'; run(phys, 1 / 30);
+  check('R requested at speed: BLOCKED (event, stays in N, no pending)', blocked() === b0 + 1 && st().gear === 'N' && !st().pendingRange, `${n2(k0)} km/h, gear ${st().gear}, pending ${st().pendingRange}`);
+  run(phys, 0.5);
+  check('a blocked request is not re-fired every step', blocked() === b0 + 1, `${blocked() - b0} events`);
+  c.gate = 'N'; c.throttle = 0; c.brake = 1; run(phys, 5);
+  c.gate = 'R'; run(phys, 1 / 30);
+  check('stopped: R engages (L ratio)', st().gear === 'R' && st().range === 'L' && !st().pendingRange, `gear ${st().gear}, range ${st().range}`);
+  c.brake = 0; c.throttle = 1; run(phys, 4);
+  const vr = kmh();
+  check('R drives backward, capped ~10 km/h', vr < -8 && vr > -11, `${n2(vr)} km/h`);
+  c.gate = 'H'; run(phys, 1 / 30);
+  check('H while reversing at 10 km/h: blocked (> 1.5 x 3.5 km/h)', st().gear === 'R' && !st().pendingRange, `gear ${st().gear}, pending ${st().pendingRange}`);
+  c.throttle = 0; c.brake = 0.3; let kp = null;
+  c.gate = 'R'; run(phys, 4, () => { if (Math.abs(kmh()) < 5) return false; });   // slow to just above the 3.5 km/h gate
+  c.gate = 'H';
+  run(phys, 4, () => { if (kp === null && st().pendingRange === 'H') kp = kmh(); if (st().gear === 'H') return false; });
+  check('re-requested slightly above 3.5 km/h: pending, commits at the near-stop', kp !== null && Math.abs(kp) <= 3.5 * 1.5 + 0.2 && st().gear === 'H' && Math.abs(kmh()) <= 3.6,
+    `pending from ${kp === null ? '-' : n2(kp)} km/h, committed at ${n2(kmh())} km/h, gear ${st().gear}`);
+  // low gears swap at any speed
+  c.brake = 1; run(phys, 3); c.brake = 0;
+  c.gate = 'L'; run(phys, 1 / 60); c.throttle = 1; run(phys, 4);
+  const kL = kmh();
+  c.gate = 'L-'; run(phys, 1 / 60);
+  const g1 = st().gear;
+  c.gate = 'L+'; run(phys, 1 / 60);
+  check('L -> L- -> L+ at ~16 km/h: each instant', kL > 13 && g1 === 'L-' && st().gear === 'L+' && !st().pendingRange, `${n2(kL)} km/h: ${g1} then ${st().gear}`);
+  // H <-> L: <= 8 km/h AND off the gas
+  run(phys, 4);
+  c.gate = 'H'; run(phys, 1 / 60);
+  check('L+ -> H at ~30 km/h: blocked', st().gear === 'L+' && !st().pendingRange && kmh() > 20, `${n2(kmh())} km/h, gear ${st().gear}`);
+  c.gate = 'L+'; c.throttle = 0; c.brake = 0.6;
+  run(phys, 6, () => { if (kmh() < 7) return false; });
+  c.brake = 0; c.throttle = 0.15; c.gate = 'H'; run(phys, 0.15);   // gentle gas: with Part 1 torque L+ gains > 4 km/h in 0.3 s at full-ish gas and leaves the pend band
+  check('L+ -> H at < 8 km/h with gas on: pending (gate pulses)', st().gear === 'L+' && st().pendingRange === 'H', `${n2(kmh())} km/h, gear ${st().gear}, pending ${st().pendingRange}`);
+  c.throttle = 0; let kc = null;
+  run(phys, 3, () => { if (st().gear === 'H') { kc = kmh(); return false; } });
+  check('gas lifted: H commits once at <= 8 km/h', st().gear === 'H' && !st().pendingRange && kc !== null && kc <= 8.05, `committed at ${kc === null ? '-' : n2(kc)} km/h, gear ${st().gear}`);
+});
+
+// ---- 6d. RESET-tap recovery on an obstacle --------------------------------------------------------
+const L03 = await loadJSON('../levels/level03.json'), BOGGER = await loadJSON('../vehicles/crawler02.json');
+test('recover on a boulder: backs off to clear ground, no damage / stall, repeatable', check => {
+  const phys = new PhysicsWorld(L03), car = new Vehicle(phys, BOGGER, { x: 2, y: phys.groundAt(2) + 0.4, z: 1.2 });
+  car.startEngine(); shiftTo(car, 'L-'); Object.assign(car.controls, { fourWD: true, range: 'L-' });
+  // crawls (L-) into the L03 partial boulder (x 9.5) and hangs against / on it (Part 2 corner suspension: it no longer rides up
+  // onto the face at full L speed -- that ride-up came from the old full drive reaction lifting the nose; L full gas = crash stall)
+  run(phys, 1.5); car.controls.throttle = 1; run(phys, 8);
+  const x0 = car.chassis.getPosition().x, h0 = car.getState().hardcore.body;
+  car.controls.throttle = 0;
+  let worst = 0, stalls = 0, xs = [];
+  for (let k = 0; k < 3; k++) {
+    car.recover(0.9, 0); xs.push(car.chassis.getPosition().x);
+    run(phys, 2, () => { for (const e of phys.events.splice(0)) if (e.type === 'stall') stalls++; });
+    worst = Math.max(worst, car.getState().hardcore.body - h0);
+  }
+  check('hung against / on the boulder before the RESET tap', x0 > 6 && x0 < 10.5, `x ${n2(x0)}`);
+  check('recovers behind the boulder (footprint clear)', xs.every(x => x < 9.5 - 0.84 - 2.4), xs.map(n2).join(' '));
+  check('no damage, no stall from 3 RESET taps', worst < 0.005 && stalls === 0 && car.engineRunning(), `body +${n3(worst)}, stalls ${stalls}`);
+  const p = new PhysicsWorld(flat()), c2 = new Vehicle(p, CFG, { x: 0, y: 0 }); run(p, 1.5); c2.recover(0.9, 0);
+  check('open ground: recovers in place', Math.abs(c2.chassis.getPosition().x) < 0.1, n2(c2.chassis.getPosition().x));
+});
+
+// ---- 7. chassis rollover -----------------------------------------------------------------------
+test('rollover: roof/chassis collision, stuck on roof, recover', check => {
+  // (a) dropped upside-down: must rest on its roof with wheels in the air
+  {
+    const NOCRASH = { ...clone(CFG), hardcore: { ...(CFG.hardcore || {}), crashBody: Infinity, crashWheel: Infinity } };   // fixture: roof physics, not crash stalls
+    const { phys, car } = make(flat(), { x: 0, y: 3.2, angle: Math.PI }, NOCRASH);
+    let finite = true;
+    run(phys, 4, () => { finite = finite && allFinite(car.getState()); });
+    const s = car.getState(), x0 = s.x;
+    check('state stays finite', finite);
+    check('rests upside-down on the roof', s.upsideDown && Math.abs(Math.abs(wrap(s.angle)) - Math.PI) < 0.35 && s.chassisContacts.length > 0,
+      `pitch ${n2(wrap(s.angle))} rad, ${s.chassisContacts.length} roof contacts, chassis y ${n2(s.y)} m`);
+    check('roof holds the body off the ground', s.y > 0.8 && s.wheels.every(w => !w.grounded), `chassis y ${n2(s.y)} m`);
+    Object.assign(car.controls, { throttle: 1, fourWD: true });
+    run(phys, 2);
+    const s2 = car.getState();
+    check('stuck: throttle only spins the wheels', Math.abs(s2.x - x0) < 0.6 && Math.abs(s2.wheels[2].omega) > 5,
+      `dx ${n2(s2.x - x0)} m, wheel w ${n2(s2.wheels[2].omega)} rad/s`);
+    car.controls.throttle = 0;
+    car.recover();
+    run(phys, 3);
+    const s3 = car.getState();
+    check('recover() puts it back on its wheels', !s3.upsideDown && Math.abs(s3.angle) < 0.05 && s3.wheels.every(w => w.grounded),
+      `pitch ${n3(s3.angle)} rad`);
+  }
+  // (b) full throttle into a quarter-pipe: goes past vertical, falls over backwards onto its roof
+  {
+    const R = 4, pts = [[-100, 0], [20, 0]];   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels
+    for (let k = 1; k <= 12; k++) { const a = k * Math.PI / 24; pts.push([20 + R * Math.sin(a), R - R * Math.cos(a)]); }
+    pts.push([20 + R, R + 6]);
+    const cfg = clone(CFG); cfg.drivetrain.highTorque = 1;   // fixture: 4H pull + pipe radius picked so the flip ends on the roof (not a full loop)
+    cfg.hardcore = { ...(cfg.hardcore || {}), crashBody: Infinity, crashWheel: Infinity };   // fixture: the flip itself, not the crash stall
+    const { phys, car } = make({ ground: [{ surface: 'rock', points: pts }] }, { x: 0, y: 0 }, cfg);
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });   // no lockers: they would snap at this speed
+    let maxPitch = 0, finite = true;
+    run(phys, 7, () => { const s = car.getState(); finite = finite && allFinite(s); maxPitch = Math.max(maxPitch, s.angle); });
+    car.controls.throttle = 0;
+    run(phys, 8);
+    const s = car.getState();
+    check('quarter-pipe climb pitches past vertical (backflip)', maxPitch > 1.9 && finite, `max pitch ${n2(maxPitch)} rad (${(maxPitch * 57.3).toFixed(0)}°)`);
+    check('lands and stays on its roof, wheels in the air', s.upsideDown && s.wheels.every(w => !w.grounded) && Math.hypot(s.vx, s.vy) < 0.1,
+      `pitch ${n2(wrap(s.angle))} rad, speed ${n3(Math.hypot(s.vx, s.vy))} m/s, grounded wheels ${s.wheels.filter(w => w.grounded).length}, ${s.chassisContacts.length} body contacts`);
+  }
+});
+
+// ---- 8. fixed-timestep determinism -------------------------------------------------------------
+test('determinism: identical runs, frame-rate independence, dt clamp', check => {
+  const course = () => ({
+    ground: [
+      { surface: 'dirt', points: [[-20, 0], [6, 0], [7, 0.35], [10, 0.35], [10.6, 0.8], [14, 0.8]] },
+      { surface: 'mud', points: [[14, 0.8], [18, 0.2], [24, 0.2], [30, 2.2]] },
+      { surface: 'rock', points: [[30, 2.2], [34, 2.2], [35, -1.5], [40, -1.5], [41, 2.2], [80, 2.2]] },
+    ],
+    zones: [{ x0: 14, x1: 30, surface: 'ice', side: 'L' }],
+    logs: [{ x: 4, y: 0.35, r: 0.3 }, { x: 12, y: 1.2, r: 0.35 }],
+    bridges: [{ from: [34, 2.2], to: [41, 2.2], planks: 9 }],
+    anchors: [{ x: 33, y: 3.2 }],
+  });
+  const script = (car, i) => {
+    const c = car.controls;
+    c.throttle = (i % 200) < 150 ? 1 : 0;
+    c.brake = (i % 400) > 370 ? 1 : 0;
+    c.fourWD = i > 60; c.lockR = i > 240; c.lockF = i > 420; c.range = i >= 130 && i < 700 ? 'L+' : 'H';   // High launch: clears the logs
+    c.winch = i > 500 && i < 620 ? 1 : 0;
+  };
+  const fixedRun = () => {
+    const { phys, car } = make(course(), { x: -15, y: 0 });   // run-up: H lugs (x 0.4) below 15 km/h, so the logs need momentum
+    const trace = [];
+    for (let i = 0; i < 900 * F60; i++) { script(car, Math.floor(i / F60)); phys.stepFixed(); if ((i + 1) % (150 * F60) === 0) trace.push(phys.hash()); }
+    return { trace, x: car.getState().x, finite: allFinite(car.getState()) };
+  };
+  const a = fixedRun(), b = fixedRun();
+  check('two identical runs produce bit-identical state', a.trace.join() === b.trace.join(), `hashes ${a.trace.join(' ')}`);
+  check('the run actually exercised the course (logs, step)', a.finite && a.x > 6, `final x ${n2(a.x)} m`);
+  // variable frame times must land on the same states (inputs keyed to the step counter)
+  const frameRun = dts => {
+    const { phys, car } = make(course(), { x: -15, y: 0 });
+    const pre = () => script(car, Math.floor(phys.stepCount / F60));
+    phys.preStep.unshift(pre);
+    let k = 0;
+    while (phys.stepCount < 900 * F60) {                              // bounded: frames that never yield a step (dt <= 0 / NaN) must not spin forever
+      phys.step(dts[k++ % dts.length]);
+      if (k > 900 * F60 * 10) throw new Error(`hang guard: ${k} frames for ${phys.stepCount} steps`);
+    }
+    return { hash: phys.hash(), steps: phys.stepCount };
+  };
+  const f30 = frameRun([1 / 30]), f144 = frameRun([1 / 144]), jit = frameRun([0.004, 0.021, 0.009, 0.033, 0.016]);
+  check('30 fps, 144 fps and jittery frames give the same state as fixed stepping',
+    f30.hash === a.trace[5] && f144.hash === a.trace[5] && jit.hash === a.trace[5],
+    `fixed ${a.trace[5]} 30fps ${f30.hash} 144fps ${f144.hash} jitter ${jit.hash}`);
+  const { phys } = make(flat());
+  const n = phys.step(5.0);
+  check('a huge frame time is clamped', n === Math.round(MAX_FRAME_DT / FIXED_DT), `step(5 s) ran ${n} fixed steps (max ${Math.round(MAX_FRAME_DT / FIXED_DT)})`);
+  check('sub-step frame runs zero steps and accumulates', phys.step(0.004) === 0 && phys.accumulator > 0, `accumulator ${n3(phys.accumulator)} s`);
+});
+
+// ---- 9. hardcore: drivetrain bind / axle stress / transfer-case heat ----------------------------
+test('hardcore bind: lockers on rock at full throttle snap a shaft; feathering, mud and open diffs do not', check => {
+  const ev = (phys, type) => phys.events.filter(e => e.type === type);
+  // (a) 2WD + R-Lock on rock, full throttle in Low: rear shaft stress builds, then snaps -> no drive at all
+  {
+    const { phys, car } = make(flat('rock'));
+    run(phys, 0.5);
+    shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 1, lockR: true, range: 'L' });   // L (16 km/h cap): stays under the locker auto-out
+    let snapT = -1, rising = true, prev = 0;
+    run(phys, 20, i => {
+      const a = car.getState().hardcore.axleStress[1];
+      if (snapT < 0 && a < prev - 1e-9) rising = false;
+      prev = a;
+      if (snapT < 0 && car.getState().hardcore.axleBroken[1]) snapT = i * FIXED_DT;
+      return snapT < 0;
+    });
+    const snaps = ev(phys, 'axle-snap');
+    check('rear shaft stress rises monotonically while binding', rising);
+    check('rear axle shaft snaps under sustained full-throttle bind', snapT > 2 && snapT < 20 && snaps.length === 1 && snaps[0].axle === 'rear',
+      `snapped after ${n2(snapT)} s (${snaps.map(e => e.axle).join(',')})`);
+    const t = [];
+    run(phys, 1, () => { const w = car.getState().wheels; t.push(Math.abs(w[2].driveTorque) + Math.abs(w[3].driveTorque)); });
+    const s = car.getState();
+    check('snapped rear axle (2WD) delivers no drive, engine free-revs', mean(t) < 5 && s.rpm > 0.8 * CFG.engine.redlineRpm,
+      `rear |T| ${mean(t).toFixed(1)} N·m, rpm ${s.rpm.toFixed(0)}`);
+    car.reset();
+    const r = car.getState().hardcore;
+    check('reset() repairs the shaft', !r.axleBroken[1] && r.axleStress[1] === 0);
+  }
+  // (b) controls: same 12 s without lockers / on mud / feathered throttle -> no shaft stress damage
+  const stress = (surface, ctl, secs = 12) => {
+    const { phys, car } = make(flat(surface));
+    run(phys, 0.5);
+    shiftTo(car, 'L+'); Object.assign(car.controls, { range: 'L+', fourWD: true }, ctl);
+    let maxA = 0;
+    run(phys, secs, () => { const h = car.getState().hardcore; maxA = Math.max(maxA, h.axleStress[0], h.axleStress[1]); });
+    return { maxA, snaps: ev(phys, 'axle-snap').length };
+  };
+  const open = stress('rock', { throttle: 1 }), mud = stress('mud', { throttle: 1, lockF: true, lockR: true });
+  const feather = (() => {   // lockers on rock, ~1 m/s crawl with 40 % throttle
+    const { phys, car } = make(flat('rock'));
+    shiftTo(car, 'L+'); Object.assign(car.controls, { range: 'L+', fourWD: true, lockF: true, lockR: true });
+    let maxA = 0;
+    run(phys, 20, () => { const s = car.getState(); car.controls.throttle = s.speed > 1.2 ? 0 : 0.4; maxA = Math.max(maxA, ...s.hardcore.axleStress); });
+    return { maxA, snaps: ev(phys, 'axle-snap').length };
+  })();
+  check('open diffs on rock: no shaft stress', open.maxA === 0 && open.snaps === 0, `max ${n3(open.maxA)}`);
+  check('lockers on mud (low grip): no shaft stress', mud.maxA < 0.01 && mud.snaps === 0, `max ${n3(mud.maxA)}`);
+  check('lockers on rock, feathered crawl: no snap', feather.maxA < 0.3 && feather.snaps === 0, `max ${n3(feather.maxA)}`);
+  // (c) 4WD flat-out in High on rock: transfer case overheats -> forced 2WD, cools -> 4WD back
+  {
+    const { phys, car } = make(flat('rock'));
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+    let hotT = -1;
+    run(phys, 25, i => { if (car.getState().hardcore.xferHot) { hotT = i * FIXED_DT; return false; } });
+    const f = [];
+    run(phys, 1, () => { const w = car.getState().wheels; f.push(Math.abs(w[0].driveTorque) + Math.abs(w[1].driveTorque)); });
+    check('transfer case overheats under sustained 4WD bind', hotT > 3 && ev(phys, 'overheat').some(e => e.part === 'xfer'), `hot after ${n2(hotT)} s`);
+    check('overheated transfer case drops to 2WD (front gets no drive)', mean(f) < 5 && car.controls.fourWD, `front |T| ${mean(f).toFixed(1)} N·m`);
+    car.controls.throttle = 0; car.controls.brake = 1;
+    run(phys, 15);
+    check('it cools down and 4WD re-engages', !car.getState().hardcore.xferHot && ev(phys, 'cooled').some(e => e.part === 'xfer'),
+      `heat ${n2(car.getState().hardcore.xferHeat)}`);
+  }
+});
+
+// ---- 10. hardcore: torque converter (4H bogging, transTemp), Low range, restart ------------------
+const ev = (phys, type) => phys.events.filter(e => e.type === type);
+/** Vehicle held by its brakes on a `deg` rock incline, then full throttle (4WD) in the given range. */
+function hillStart(deg, low, cfg = CFG) {
+  const { phys, car } = make(slope(deg), onSlope(deg, 30), cfg);
+  car.controls.brake = 1;
+  run(phys, 1.5);
+  const x0 = car.getState().x;
+  shiftTo(car, low ? 'L+' : 'H'); Object.assign(car.controls, { brake: 0, throttle: 1, fourWD: true, range: low ? 'L+' : 'H' });
+  return { phys, car, x0 };
+}
+/** Full-throttle 4H run-up on the flat into a `deg` rock ramp starting at SLOPE_X0. */
+function runUp(deg, cfg = CFG, each) {
+  const { phys, car } = make(slope(deg), { x: -60, y: 0 }, cfg);
+  shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+  let vIn = 0, maxX = -60;
+  run(phys, 14, i => { const s = car.getState(); if (s.x < SLOPE_X0) vIn = s.speed; maxX = Math.max(maxX, s.x); if (each) each(car, s, i); if (s.x > SLOPE_X0 + 30) return false; });
+  return { phys, car, vIn, up: maxX - SLOPE_X0 };
+}
+test('torque converter: 4H bogs (no stall) on steep climbs, transTemp slips the drive; Low crawls; momentum carries 4H', check => {
+  const H = hillStart(26, false), Hc = CFG.hardcore;
+  run(H.phys, 1);
+  let s = H.car.getState();
+  check('4H from standstill on 26° rock: bogs at converter stall rpm instead of stalling',
+    s.engineOn && !H.phys.events.some(e => e.type === 'stall') && s.rpm > 2100 && s.rpm < 2400 && s.hardcore.bog > 0.5 && s.engineTorque > 0,
+    `rpm ${s.rpm.toFixed(0)} (stall ${Hc.tcStallRpm}), bog ${n2(s.hardcore.bog)}, Te ${s.engineTorque.toFixed(0)} N·m`);
+  check('bogged: does not climb', s.x - H.x0 < 0.5, `dx ${n2(s.x - H.x0)} m`);
+  const t1 = s.hardcore.transTemp;
+  let hotT = -1, mono = true, prev = t1, dxHot = 0;
+  run(H.phys, 10, i => { const h = H.car.getState().hardcore; mono = mono && h.transTemp >= prev - 1e-9; prev = h.transTemp;
+    if (h.transHot) { hotT = 1 + i * FIXED_DT; dxHot = H.car.getState().x - H.x0; return false; } });
+  check('bogging builds transTemp until the transmission overheats', t1 > 0.05 && mono && hotT > 1.5 && hotT < 10 && ev(H.phys, 'overheat').some(e => e.part === 'trans'),
+    `transTemp ${n2(t1)} after 1 s, hot after ${n2(hotT)} s`);
+  check('H lug penalty (x 0.4 < 15 km/h): it cannot hold 26° on the gas, rolls back', dxHot < -1, `dx ${n2(dxHot)} m when hot`);
+  H.car.controls.brake = 1;                          // overheated: driver holds it on the brakes...
+  run(H.phys, 2);
+  s = H.car.getState();
+  check('overheated: 4H drive torque slips to 0 (engine still running)', s.engineOn && Math.abs(s.wheelTorque) < 1 && s.hardcore.transHot,
+    `Tw ${s.wheelTorque.toFixed(1)} N·m, transTemp ${n2(s.hardcore.transTemp)}`);
+  const x1 = s.x;                                     // ...and shifts to Low
+  H.car.controls.throttle = 0; shiftTo(H.car, 'L+'); Object.assign(H.car.controls, { brake: 0, range: 'L+' });   // lift, shift, gas
+  run(H.phys, 0.05); H.car.controls.throttle = 1;
+  let cooledT = -1;
+  run(H.phys, 6, i => { if (cooledT < 0 && !H.car.getState().hardcore.transHot) cooledT = i * FIXED_DT; });
+  s = H.car.getState();
+  check('brake + Low: climbs the 26° grade while the transmission cools', s.x - x1 > 4 && !s.stalled, `dx ${n2(s.x - x1)} m in 6 s (Low)`);
+  check('cools below transRecover -> 4H drive back', cooledT > 0 && s.hardcore.transTemp <= DEFAULT_HARDCORE.transRecover && ev(H.phys, 'cooled').some(e => e.part === 'trans'),
+    `cooled after ${n2(cooledT)} s, transTemp ${n2(s.hardcore.transTemp)}`);
+  // a gentle grade: 4H still pulls from a standstill on the lugged torque; the flat launch never bogs for long
+  const G = hillStart(10, false);
+  run(G.phys, 6);
+  check('4H from standstill on 10° (lugged torque holds ~17°): climbs, no overheat', G.car.getState().x - G.x0 > 10 && !G.car.getState().hardcore.transHot,
+    `dx ${n2(G.car.getState().x - G.x0)} m, transTemp ${n2(G.car.getState().hardcore.transTemp)}`);
+  {
+    const { phys, car } = make(flat('rock'));
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+    run(phys, 4);
+    const f = car.getState();
+    check('4H launch on the flat: converter locks up, no bog / heat', f.speed > 5 && f.hardcore.bog === 0 && f.hardcore.transTemp < 0.05 && f.rpm > Hc.tcStallRpm,
+      `v ${n2(f.speed)} m/s, rpm ${f.rpm.toFixed(0)}, transTemp ${n3(f.hardcore.transTemp)}`);
+  }
+  // momentum: a fast run-up carries a 30° climb in 4H; killing the speed on the ramp bogs it
+  const M = runUp(30);
+  check('4H run-up carries a 30° climb (locked converter)', M.up > 20 && !M.car.getState().hardcore.transHot, `${n2(M.vIn * 3.6)} km/h in, ${n2(M.up)} m up the ramp`);
+  const S = hillStart(30, false);
+  run(S.phys, 3);
+  check('same 30° ramp from a standstill in 4H: bogs', S.car.getState().x - S.x0 < 0.5 && S.car.getState().hardcore.bog > 0.5, `dx ${n2(S.car.getState().x - S.x0)} m`);
+  let killAt = -1;
+  const K = runUp(30, CFG, (car, st, i) => {                // a "bump": scrub the speed 4 m up the ramp, then full gas again
+    if (killAt < 0 && st.x > SLOPE_X0 + 4) killAt = i;
+    car.controls.brake = killAt >= 0 && i - killAt < 40 * F60 ? 1 : 0;
+  });
+  check('speed killed mid-climb: falls back into the bog, does not carry on', K.up < 15 && K.up < 0.5 * M.up && K.car.getState().hardcore.bog > 0.5,
+    `${n2(K.up)} m up the ramp, bog ${n2(K.car.getState().hardcore.bog)}`);
+  // L+: its 30 km/h cap (C01 4H tops at its own 43 km/h), engine braking 0.10 g vs H 0.04 g on lift
+  const top = (cfg, low) => {
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg);
+    shiftTo(car, low ? 'L+' : 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: low ? 'L+' : 'H' });
+    let v = 0; run(phys, low ? 5 : 9, () => { v = Math.max(v, car.getState().speed); });
+    car.controls.throttle = 0;
+    const v0 = car.getState().speed; run(phys, 0.15);
+    return { v, dec: (v0 - car.getState().speed) / 0.15 };
+  };
+  const tH = top(CFG, false), tL = top(CFG, true), r = tL.v / tH.v;
+  check('L+: capped at 30 km/h (below the 4H top)', Math.abs(tL.v * 3.6 - TUNING.gears['L+'].vCapKmh) < 1.5 && r < 0.8, `${n2(tL.v * 3.6)} vs ${n2(tH.v * 3.6)} km/h (${n2(r)}x)`);
+  check('L+: stronger engine braking on throttle lift than H', tL.dec > 1.5 * tH.dec, `${n2(tL.dec)} vs ${n2(tH.dec)} m/s² (High)`);
+  // a stalled engine never restarts on GAS: only a key crank (crankTime) brings it back
+  const R = hillStart(10, false);
+  run(R.phys, 0.5);
+  R.car._stall('test');
+  run(R.phys, 0.5);
+  s = R.car.getState();
+  check('stalled: engine dead, no drive torque (only dead-engine drag)', !s.engineOn && s.engineTorque === 0 && s.stalled, `rpm ${s.rpm.toFixed(0)}, Te ${s.engineTorque}`);
+  R.car.controls.throttle = 0; run(R.phys, 0.3); R.car.controls.throttle = 1; run(R.phys, 0.5);
+  check('GAS release + tap does NOT restart a stalled engine', R.car.getState().stalled && !R.car.getState().engineOn);
+  R.car.controls.brake = 1; R.car.controls.ignition++; run(R.phys, 0.1);
+  check('key turn cranks (crank event, still not running)', R.car.getState().hardcore.cranking && !R.car.getState().engineOn && ev(R.phys, 'crank').length === 1);
+  R.car.controls.throttle = 0; run(R.phys, 1.5);
+  check('engine catches after crankTime, back at idle', R.car.getState().engineOn && !R.car.getState().stalled && ev(R.phys, 'restart').length === 1
+    && Math.abs(R.car.getState().rpm - CFG.engine.idleRpm) < 150, `rpm ${R.car.getState().rpm.toFixed(0)}`);
+});
+
+// ---- 10b. ignition key: engine-off spawn, crank -> idle, shutdown, lug stalls need a crank ---------------------
+test('ignition: spawns engine-off, key cranks to idle / shuts off; Low lugging + a boiled converter stall, only the key restarts', check => {
+  {
+    const phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, CFG, { x: 0, y: 0 });
+    run(phys, 1);
+    let s = car.getState();
+    check('spawn: engine off (rpm 0, no idle, not cranking)', !s.engineOn && s.rpm < 1 && !s.hardcore.cranking && s.hardcore.engineOff && !s.stalled, `rpm ${s.rpm.toFixed(0)}`);
+    const x0 = s.x; car.controls.throttle = 1; run(phys, 2);
+    s = car.getState();
+    check('engine off: full GAS does nothing (no torque, no fuel burn)', Math.abs(s.x - x0) < 0.05 && s.engineTorque === 0 && s.fuel === 1, `dx ${n3(s.x - x0)} m`);
+    car.controls.throttle = 0; car.controls.ignition++; run(phys, 0.3);
+    s = car.getState();
+    check('key turn: cranks (starter rpm below idle, crank event)', s.hardcore.cranking && !s.engineOn && s.rpm > 50 && s.rpm < CFG.engine.idleRpm && ev(phys, 'crank').length === 1,
+      `rpm ${s.rpm.toFixed(0)} after 0.3 s`);
+    run(phys, 1.2);
+    s = car.getState();
+    check('catches after crankTime -> idle (start event)', s.engineOn && ev(phys, 'start').length === 1 && Math.abs(s.rpm - CFG.engine.idleRpm) < 120, `rpm ${s.rpm.toFixed(0)}`);
+    car.controls.throttle = 1; run(phys, 2);
+    check('running: drives', car.getState().x - x0 > 2, `dx ${n2(car.getState().x - x0)} m`);
+    car.controls.throttle = 0; car.controls.ignition++; run(phys, 1.5);
+    s = car.getState();
+    check('key again: shutdown event, engine off, rpm falls to 0', !s.engineOn && s.rpm < 20 && !s.stalled && ev(phys, 'shutdown').length === 1, `rpm ${s.rpm.toFixed(0)}`);
+    car.startEngine(); car.reset();
+    check('reset(): engine off again', !car.getState().engineOn && car.getState().hardcore.engineOff);
+  }
+  {  // Low: power-braking (Low torque out-pulls the brakes) lugs the engine to a stall; GAS alone never restarts it
+    const { phys, car } = make(flat('rock'));
+    shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: true, brake: 1, throttle: 1 });
+    let stallT = -1; run(phys, 5, i => { if (stallT < 0 && car.getState().stalled) stallT = i * FIXED_DT; });
+    const e = ev(phys, 'stall');
+    check('Low power-braking (full brake + full gas): lugs to a stall in ~1-3 s', stallT > 0.6 && stallT < 3.5 && e.length === 1 && e[0].cause === 'brake', `stalled after ${n2(stallT)} s (${e.map(x => x.cause)})`);
+    car.controls.brake = 0;
+    for (let k = 0; k < 3; k++) { car.controls.throttle = 0; run(phys, 0.4); car.controls.throttle = 1; run(phys, 0.4); }
+    check('stalled: GAS taps never restart it', car.getState().stalled && !car.getState().engineOn && car.getState().engineTorque === 0);
+    car.controls.throttle = 0; car.controls.ignition++; run(phys, 1.5);
+    check('key crank restarts it (restart event)', car.getState().engineOn && ev(phys, 'restart').length === 1);
+    car.controls.throttle = 0.6; run(phys, 4);
+    check('restarted in Low: crawls, no new stall', car.getState().speed > 1 && ev(phys, 'stall').length === 1, `v ${n2(car.getState().speed)} m/s`);
+  }
+  {  // Low dragged backward against the gear (no gas, e.g. sliding back off a ledge): the back-driven engine stalls
+    const { phys, car } = make(flat('rock'));
+    shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: true });
+    run(phys, 0.5);
+    const R = CFG.wheels.radius, push = () => { car.chassis.setLinearVelocity({ x: -2, y: car.chassis.getLinearVelocity().y }); for (const w of car.wheels) w.body.setAngularVelocity(2 / R); };
+    phys.postStep.push(push);                          // after each solve: the next step reads a back-driven shaft
+    run(phys, 3);
+    phys.postStep.splice(phys.postStep.indexOf(push), 1);
+    const e = ev(phys, 'stall');
+    check('Low, no gas, rolled back at 2 m/s against the gear: stalls (cause lug)', e.length === 1 && e[0].cause === 'lug' && car.getState().stalled, e.map(x => x.cause).join());
+  }
+  {  // 4H: bogged until the transmission boils, still floored -> the engine stalls
+    const H = hillStart(26, false);
+    let hotT = -1, stallT = -1;
+    run(H.phys, 20, i => { const s = H.car.getState(); if (hotT < 0 && s.hardcore.transHot) hotT = i * FIXED_DT; if (stallT < 0 && s.stalled) { stallT = i * FIXED_DT; return false; } });
+    const e = ev(H.phys, 'stall');
+    check('4H bog: no stall while the converter is merely hot; floored past transHot it stalls', hotT > 1 && stallT > hotT + 2 && e.length === 1 && e[0].cause === 'trans',
+      `trans hot ${n2(hotT)} s, stalled ${n2(stallT)} s`);
+  }
+  {  // dry tank: engine dies, cranks but never catches
+    const { phys, car } = make(flat('rock'));
+    car.hc.fuel = 1e-6; car.controls.throttle = 1; run(phys, 0.5);
+    check('running dry kills the engine (stall + out-of-fuel)', car.getState().stalled && ev(phys, 'out-of-fuel').length === 1 && ev(phys, 'stall').some(x => x.cause === 'fuel'));
+    car.controls.ignition++; run(phys, 1.5);
+    check('dry: key cranks but no-start', !car.getState().engineOn && ev(phys, 'no-start').length === 1);
+  }
+});
+
+// ---- 11. hardcore: impact / rollover damage --------------------------------------------------------
+test('hardcore damage: hard hits and rollovers bend shocks and crush the body; damage cuts power', check => {
+  const drop = h => { const { phys, car } = make(flat(), { x: 0, y: h }); run(phys, 3); return car.getState().hardcore; };
+  const d16 = drop(1.6), d4 = drop(4);
+  check('1.6 m drop: no damage', d16.body === 0 && Math.max(...d16.shock) === 0);
+  check('4 m drop: bent shocks, body intact', Math.min(...d4.shock) > 0.03 && d4.body === 0, `shocks ${d4.shock.map(n2).join('/')}`);
+  // full throttle (High) into a 1.2 m rock wall
+  {
+    const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-200, 0], [40, 0], [40, 1.2], [400, 1.2]] }] }, { x: 15, y: 0 });
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+    let vHit = 0;
+    run(phys, 6, () => { const s = car.getState(); if (s.wheels[0].x < 39.4) vHit = s.speed; });
+    const h = car.getState().hardcore;
+    check('slamming a rock wall crushes the body', h.body > 0.15 && phys.events.some(e => e.type === 'damage'), `body ${n2(h.body)} at ~${n2(vHit)} m/s`);
+    check('front shocks take the hit, rear ones are spared', h.shock[0] > h.shock[2] + 0.05, `shocks ${h.shock.map(n2).join('/')}`);
+  }
+  // rollover onto the roof; recover keeps damage, reset repairs
+  {
+    const { phys, car } = make(flat(), { x: 0, y: 2.5, angle: Math.PI });
+    run(phys, 3);
+    const h = car.getState().hardcore;
+    check('rolling onto the roof: rollover damage once', phys.events.filter(e => e.type === 'rollover').length === 1 && h.body >= car.hcCfg.rollDamage,
+      `body ${n2(h.body)}`);
+    const b = h.body;
+    car.recover(); run(phys, 2);
+    check('recover() keeps the damage (hardcore)', car.getState().hardcore.body === b && !car.getState().upsideDown);
+    car.reset();
+    check('reset() repairs everything', car.getState().hardcore.body === 0 && Math.max(...car.getState().hardcore.shock) === 0);
+  }
+  // effects: body damage cuts power, shock damage sags the suspension
+  const accel = body => {
+    const { phys, car } = make(flat('rock'));
+    run(phys, 0.5);
+    car.hc.body = body;
+    const x0 = car.getState().x;
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+    run(phys, 2);
+    return car.getState().x - x0;
+  };
+  const fresh = accel(0), wrecked = accel(1);
+  check('a wrecked body loses power (slower launch)', wrecked < 0.85 * fresh, `${n2(wrecked)} m vs ${n2(fresh)} m in 2 s`);
+  const sag = dmg => { const { phys, car } = make(flat()); car.hc.shock = [dmg, dmg, dmg, dmg]; run(phys, 3); return mean(car.getState().wheels.map(w => w.travel)); };
+  const s0 = sag(0), s1 = sag(1);
+  check('blown shocks sag onto their (warped, early) bump stops', s1 > s0 + 0.015, `static travel ${n3(s0)} -> ${n3(s1)} m`);
+  // a blown front pair drops the nose; blown shocks keep bouncing after a drop instead of settling
+  { const { phys, car } = make(flat()); car.hc.shock = [1, 1, 0, 0]; run(phys, 3);
+    check('blown front shocks: the nose sags', car.getState().angle < -0.01, `pitch ${n2(car.getState().angle * 57.3)}°`); }
+  const bounce = dmg => {
+    const { phys, car } = make(flat(), { x: 0, y: 0.6 }); car.hc.shock = [dmg, dmg, dmg, dmg];
+    let e = 0; run(phys, 3, i => { if (i > SPS) e += Math.abs(car.getState().vy) / F60; });
+    return e / 120;
+  };
+  const b0 = bounce(0), b1 = bounce(0.7);
+  check('damaged shocks bounce erratically (more residual body motion)', b1 > 1.5 * b0, `mean |vy| ${n3(b0)} -> ${n3(b1)} m/s`);
+  // misfires: heavy damage sputters under full throttle; a fresh truck never misfires
+  const misfires = body => {
+    const { phys, car } = make(flat('rock')); run(phys, 0.5); car.hc.body = body;
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+    let n = 0; run(phys, 3, () => { if (car.getState().hardcore.misfire) n++; });
+    return n;
+  };
+  const m0 = misfires(0), m1 = misfires(0.9);
+  check('wrecked engine bay misfires under full throttle, fresh one never', m0 === 0 && m1 > 10, `${m0} vs ${m1} misfire steps in 3 s`);
+  // e-locker auto-out (TUNING.locks): requested lockers disengage above 20 km/h (HUD flashes), re-engage below 18 km/h —
+  // so the old > 25 km/h fast-locker snap can no longer happen in H; no axle snaps from a full-gas H run with both requested
+  {
+    const { phys, car } = make(flat('rock'));
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, lockF: true, lockR: true, range: 'H' });
+    let outAt = -1, snapped = false;
+    let after = 0;   // stop 1 s after the auto-out (a long full-gas 4WD run heats the transfer case -> 2WD, which drops F)
+    run(phys, 12, () => { const s = car.getState(); if (outAt < 0 && s.lockAuto) outAt = s.speed * 3.6; snapped = snapped || s.hardcore.axleBroken.some(b => b); if (outAt > 0 && ++after > SPS) return false; });
+    const snap = () => { const g = car.getState(); return { lockAuto: g.lockAuto, lockFOn: g.lockFOn, lockROn: g.lockROn }; };   // getState() is reused
+    const fast = snap();
+    Object.assign(car.controls, { throttle: 0, brake: 1 }); run(phys, 5);
+    const slow = snap();
+    check('lockers auto-disengage above ~20 km/h (flagged for the HUD), re-engage when slow; no fast-locker snap',
+      outAt > 19 && outAt < 22 && fast.lockAuto && !fast.lockFOn && !fast.lockROn && slow.lockFOn && slow.lockROn && !slow.lockAuto && !snapped,
+      `out at ${n2(outAt)} km/h, fast: F ${fast.lockFOn} R ${fast.lockROn}; stopped: F ${slow.lockFOn} R ${slow.lockROn}; snapped ${snapped}`);
+  }
+});
+function car_default_gain() { return DEFAULT_HARDCORE.lockerFastGain; }
+
+// ---- 12. content: manifest + level02 design intents ------------------------------------------------
+const { FALLBACK_MANIFEST, mergeManifest } = await import('../engine/manifest.js');
+const LX = await import('../engine/levelx.js');   // spec-00 level-system helpers (control locks, checkpoints, props, signs)
+/** Bot control policy under level `controls` (spec-00): a locked control is never used; each one is used from the frame it
+ *  unlocks. Crawl: 4WD on, both lockers on while under 15 km/h, the wanted gear or the nearest unlocked one (L- -> L -> L+ -> H),
+ *  winch only if unlocked. On a level without `controls` this is exactly the old set-once 4WD + lockers (speed 0 at start). */
+const LOW_FALLBACK = { 'L-': ['L-', 'L', 'L+', 'H'], L: ['L', 'L+', 'L-', 'H'], 'L+': ['L+', 'L', 'L-', 'H'], H: ['H'] };
+function botGear(locks, want) { return LOW_FALLBACK[want] ? LOW_FALLBACK[want].find(g => locks.gateOk(g)) : want; }
+function crawlCtl(locks, c, speed) {
+  if (!locks.isLocked('4wd')) c.fourWD = true;
+  if (Math.abs(speed) < 15 / 3.6) { if (!locks.isLocked('lockF')) c.lockF = true; if (!locks.isLocked('lockR')) c.lockR = true; }
+  locks.enforce(c);
+}
+const MANIFEST = await loadJSON('../content.json');
+const LEVELS = {};
+for (const l of MANIFEST.levels) LEVELS[l.id] = await loadJSON('../' + l.file);
+const VEHICLES = {};
+for (const v of MANIFEST.vehicles) VEHICLES[v.id] = await loadJSON('../' + v.file);
+const SCHEMA = ['name', 'chassis', 'wheels', 'axles', 'engine', 'drivetrain', 'brakes', 'winch'];
+const groundY = (lv, x) => {
+  for (const r of lv.ground) for (let i = 1; i < r.points.length; i++) {
+    const a = r.points[i - 1], b = r.points[i];
+    if (a[0] <= x && b[0] >= x && b[0] > a[0]) return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]);
+  }
+  return 0;
+};
+// Line-picking driver for the content bots (a sensible player). Hard: partial-width rock boulders (z0 / z1) and tall
+// side shelves (zone dy >= 0.3) are walls. Soft: lane zones that rut or sink (dig surface or dy < 0) are avoided when a
+// wall-free line allows; jerry cans (cans) within 9 m pull the line over them (tyre footprint). Among wall-free trail z it
+// scores distance from its own z + soft lanes - cans + a pull to the centre (hysteresis keeps the target); a P-loop on heading steers.
+const CRAWL_FUEL = 0.1;   // the planned crawl still has this much fuel at the finish (fuel = part of the plan, never a squeeze)
+function linePlanner(lv, car, opt = {}) {
+  const hard = [], soft = [], half = q => [q.side === 'R' ? 0 : (q.z0 ?? -9), q.side === 'L' ? 0 : (q.z1 ?? 9)];
+  const dig = n => /mud|bog|clay/.test(n) || ((lv.surfaces || {})[n] || {}).dig > 0;
+  for (const l of lv.logs || []) if ((l.z0 != null || l.z1 != null) && /rock/.test(l.surface || '')) hard.push({ x0: l.x - l.r, x1: l.x + l.r, lo: l.z0 ?? -9, hi: l.z1 ?? 9 });
+  for (const q of lv.zones || []) {
+    const [lo, hi] = half(q), lane = q.side === 'L' || q.side === 'R' || q.z0 != null || q.z1 != null;
+    if ((q.dy || 0) >= 0.3 && !q.climb) hard.push({ x0: q.x0 - 0.25, x1: q.x1 + 0.25, lo, hi });   // climb: formation block (drive over)
+    else if (lane && ((q.dy || 0) < 0 || dig(q.surface))) soft.push({ x0: q.x0, x1: q.x1, lo, hi });
+  }
+  for (const br of lv.bridges || []) for (const sd of [-1, 1]) {      // bridge rope rails (1.85) + entry posts: walls beside the deck
+    const x0 = Math.min(br.from[0], br.to[0]) - 1.5, x1 = Math.max(br.from[0], br.to[0]) + 0.3;
+    hard.push(sd > 0 ? { x0, x1, lo: 1.75, hi: 9 } : { x0, x1, lo: -9, hi: -1.75 });
+  }
+  const cans = opt.cans === false ? [] : (lv.cans || []).map(c => ({ ...c }));
+  const ht = car.halfTrack, hw = car.tyreWidth / 2, c = car.controls, foot = ht + hw;
+  const hit = (z, o, m) => !(z + foot + m < o.lo || z - foot - m > o.hi);
+  const zs = Array.from({ length: 45 }, (_, k) => -1.1 + k * 0.05);
+  let tgt = 0;
+  return s => {
+    const rx = Math.min(s.wheels[2].x, s.wheels[3].x) - s.wheels[2].radius, fx = Math.max(s.wheels[0].x, s.wheels[1].x);
+    const H = hard.filter(o => o.x1 + 0.3 > rx && o.x0 < s.x + 8), S = soft.filter(o => o.x1 > rx && o.x0 < fx + 5);
+    const C = cans.filter(k => !k.got && k.x > rx && k.x < s.x + 9);
+    for (const k of cans) if (!k.got && k.x < rx) k.got = true;
+    let ok = zs.filter(z => H.every(o => !hit(z, o, 0.15)));
+    if (!ok.length && H.length) ok = zs.filter(z => !hit(z, H[0], 0.15));
+    if (!ok.length) ok = zs;
+    const wet = (z, o) => Math.max(0, Math.min(z + foot, o.hi) - Math.max(z - foot, o.lo)) / foot;   // footprint share in the lane
+    const score = z => Math.abs(z - s.z) * 0.6 + Math.abs(z) * 0.15 + S.reduce((a, o) => a + 1.2 * wet(z, o), 0)
+      + 4 * Math.max(0, Math.abs(z) + foot - 1.75)                                                     // outer tyre up on the slick berm
+      - C.reduce((a, k) => a + (Math.abs(k.z - z) < foot - 0.05 ? 3 : 0), 0);
+    let best = ok[0];
+    for (const z of ok) if (score(z) < score(best)) best = z;
+    if (!ok.some(z => Math.abs(z - tgt) < 0.026) || score(tgt) > score(best) + 0.3) tgt = best;
+    const want = Math.max(-0.33, Math.min(0.33, 1.6 * (tgt - s.z)));
+    c.steer = Math.max(-1, Math.min(1, 4 * (want - s.yaw)));
+  };
+}
+test('content: manifest entries load and settle; 4-stage continuous trails are crawlable on a budget', check => {
+  for (const [id, lv] of Object.entries(LEVELS)) {
+    const cont = lv.ground.every((r, i) => i === 0 || (r.points[0][0] === lv.ground[i - 1].points.at(-1)[0] && r.points[0][1] === lv.ground[i - 1].points.at(-1)[1]));
+    for (const [vid, vcfg] of Object.entries(VEHICLES)) {
+      const { phys, car } = make(lv, lv.spawn, vcfg);
+      run(phys, 2);
+      const s = car.getState();
+      check(`${id} + ${vid}: ground runs continuous, spawn settles on 4 wheels`, cont && s.wheels.every(w => w.grounded) && Math.abs(s.angle) < 0.1 && lv.finish.x > lv.spawn.x,
+        `${lv.name}, finish x ${lv.finish.x}`);
+    }
+  }
+  // static-host manifest: engine/manifest.js fallback mirrors content.json (ids, files, names, card text) so no directory listing is needed
+  const same = (A, B, ks) => A.length === B.length && A.every((x, i) => ks.every(k => JSON.stringify(x[k]) === JSON.stringify(B[i][k])));
+  const merged = mergeManifest(null);
+  check('manifest: engine/manifest.js FALLBACK_MANIFEST mirrors content.json; merge keeps all levels + trucks',
+    same(FALLBACK_MANIFEST.levels, MANIFEST.levels, ['id', 'file', 'thumb', 'name', 'difficulty', 'blurb']) && same(FALLBACK_MANIFEST.vehicles, MANIFEST.vehicles, ['id', 'file', 'name', 'chips', 'trait', 'stats'])
+      && merged.levels.length === MANIFEST.levels.length && merged.vehicles.length === MANIFEST.vehicles.length && mergeManifest({ levels: [MANIFEST.levels[1]] }).levels.length === MANIFEST.levels.length
+      && MANIFEST.levels.every(l => !l.blurb || l.blurb.length <= 20) && MANIFEST.vehicles.every(v => (v.chips || []).length <= 2 && (!v.trait || v.trait.length <= 20)),
+    `${MANIFEST.levels.length} levels, ${MANIFEST.vehicles.length} trucks`);
+  for (const [vid, v] of Object.entries(VEHICLES)) check(`${vid}: schema keys present, 2 axles, convex parts <= 8 pts`,
+    SCHEMA.every(k => k in v) && v.axles.length === 2 && v.chassis.shapes.every(sh => sh.points.length <= 8), v.name);
+  // continuous 4-stage trails: stage posts, no long flats past the spawn pad, split lanes, embedded rocks, off-camber
+  SIM_GUARD.wallMs = WALL_CRAWL;                                     // long crawl / masher runs (see SIM_GUARD)
+  const crawlBot = (lv, cfg = CFG, secs = 420, steer = true) => {      // 4WD + lockers + L, feathered gas, winch when stuck, release past the anchor
+    const { phys, car } = make(lv, lv.spawn, cfg), c = car.controls, line = linePlanner(lv, car), locks = new LX.ControlLocks(lv.controls);
+    crawlCtl(locks, c, 0); c.range = botGear(locks, process.env.O2D_BOTRANGE || 'L');   // dev: O2D_BOTRANGE / O2D_BOTV (speed cap) / O2D_BOTB (feather below this bite)
+    const unlockAt = {};
+    let best = 0, bestI = 0, wOn = false, tap = 0, res = 'stuck', winched = false, winchX = null;
+    let thr = 0.3, slipT = 0, lowT = 0;
+    secs = Math.min(secs, +(process.env.O2D_SIMLIMIT || 330));   // dev: hard cap of simulated seconds per crawl run (passes take ~180-240 s, +10 s per 12 s-stall winch wait; a stalled run ends sooner via the 15 s no-progress rule)
+    run(phys, secs, i => {
+      const s = car.getState();
+      // feathered like a careful driver, but only on SUSTAINED slip (a momentary grip dip while crawling a riser is not a reason to lift):
+      // a driven tyre past slip lam > BOTLAM for > BOTHOLD s eases the gas off (3 /s, floor 0.12); gas creeps back (0.8 /s) when the slip ends.
+      // dev: O2D_BOTMODE=off (no back-off, gas to 1) | old (instant: bite < O2D_BOTB 0.95 = the previous bot) | sustained (default)
+      const mode = process.env.O2D_BOTMODE || 'sustained', vMax = +(process.env.O2D_BOTV || 1.6);
+      let bite = 1, slipHot = false; for (const w of s.wheels) if (w.grounded) { bite = Math.min(bite, w.bite); if (Math.abs(w.lam) > +(process.env.O2D_BOTLAM || 0.3)) slipHot = true; }
+      slipT = slipHot ? slipT + FIXED_DT : 0;
+      const back = mode === 'off' ? false : mode === 'old' ? bite < +(process.env.O2D_BOTB || 0.95) : slipT > +(process.env.O2D_BOTHOLD || 0.3);
+      thr = s.speed > vMax ? 0 : back ? Math.max(0.12, thr - 3 * FIXED_DT) : Math.min(mode === 'off' ? 1 : 0.8, Math.max(thr, 0.12) + 0.8 * FIXED_DT);
+      // gear by terrain: L- while any grounded tyre sits on a face steeper than ~26° (contact normal) or the chassis is pitched > 11°, held 1.5 s; L on easy ground (dev: O2D_BOTRANGE pins a gear)
+      const steep = Math.abs(s.angle) > 0.2 || s.wheels.some(w => w.grounded && w.contacts[0] && w.contacts[0].ny < 0.9);
+      if (steep) lowT = 1.5 * SPS; else if (lowT > 0) lowT--;
+      for (const id of locks.update(s.x)) unlockAt[id] = s.x;          // spec-00 level control unlocks (truck centre x)
+      crawlCtl(locks, c, s.speed);
+      c.range = botGear(locks, process.env.O2D_BOTRANGE || (lowT > 0 ? 'L-' : 'L'));
+      c.throttle = car.pendingRange ? 0 : thr;                        // an H <-> L shift (a gear unlocked while rolling) needs the gas off
+      if (steer) line(s);
+      if (DIAG && steer && i % SPS === 0) out(`  t ${n2(phys.time)} lane z ${n2(s.z)} 4WD ${+s.fourWDOn} lockF ${+s.lockFOn} lockR ${+s.lockROn} Tq(FL/FR/RL/RR) ${s.wheels.map(w => w.driveTorque.toFixed(0)).join('/')} ground ${s.wheels.map(w => (w.grounded ? 1 : 0)).join('')} | x ${n2(s.x)} z ${n2(s.z)} v ${n2(s.speed)} ${s.gear}${s.fourWDOn ? '4' : '2'} F${+s.lockFOn}R${+s.lockROn} thr ${n2(s.throttle)} slip ${s.wheels.map(w => n2(w.slip)).join('/')} bite ${s.wheels.map(w => n2(w.bite)).join('/')} ${s.wheels.map(w => w.surface).join('/')} ny ${s.wheels.map(w => w.contacts[0] ? n2(w.contacts[0].ny) : '-').join('/')} Tw ${s.wheelTorque.toFixed(0)} W ${+car.winch.attached} len ${n2(car.winch.length)} T ${(car.winch.tension||0).toFixed(0)} wOn ${+wOn} pitch ${n2(s.angle*57.3)}`);
+      if (!s.engineOn && !s.hardcore.cranking && !s.hardcore.dry) c.ignition++;
+      if (s.x > best + 0.3) { best = s.x; bestI = i; }
+      if (!wOn && i - bestI > +(process.env.O2D_BOTWINCH || 12) * SPS) wOn = true;   // truly stuck = no 0.3 m of progress for 12 s (was 2.5 s: a pause on a riser read as 'needs the winch')
+      if (wOn && ((car.winch.attached && car.winch.length <= car.winch.minLength + 0.05) || i - bestI < 30 * F60)) wOn = false;
+      c.winch = wOn && !locks.isLocked('winch') ? 1 : 0;
+      if (!wOn && s.winch.attached && s.x > s.winch.ax - 1.2) { tap++; c.winch = tap < 4 ? 1 : 0; if (tap > 8) tap = 0; } else if (!wOn) tap = 0;
+      winched = winched || car.winch.attached;
+      if (car.winch.attached && winchX == null) winchX = s.x;
+      if (Math.cos(s.angle) < -0.2) { res = 'flip'; return false; }
+      if (s.x > lv.finish.x) { res = 'pass'; return false; }
+      if (i - bestI > 900 * F60) return false;
+    });
+    const s = car.getState(), got = phys.cans.filter(k => k.taken);
+    return { res, x: s.x, fuel: s.fuel, t: phys.time, winched, winchX, cans: got.length, used: phys.tank + got.reduce((a, k) => a + k.fuel, 0) - s.fuel, unlockAt };
+  };
+  // mindless masher: full gas in H, steers the same line round boulders, never winches (only re-cranks a stall);
+  // fourWD = also 4WD + both lockers
+  const mashBot = (lv, cfg, fourWD = false, secs = 120) => {
+    const { phys, car } = make(lv, lv.spawn, cfg), c = car.controls, line = linePlanner(lv, car), locks = new LX.ControlLocks(lv.controls);
+    const mashCtl = () => { if (fourWD) for (const [k, id] of [['fourWD', '4wd'], ['lockF', 'lockF'], ['lockR', 'lockR']]) if (!locks.isLocked(id)) c[k] = true; locks.enforce(c); };
+    mashCtl();
+    let best = 0, bestI = 0, res = 'stuck';
+    run(phys, secs, i => {
+      const s = car.getState();
+      c.throttle = 1;
+      locks.update(s.x); mashCtl();                                    // spec-00: never a locked control; unlocked ones from that frame
+      line(s);
+      if (!s.engineOn && !s.hardcore.cranking && !s.hardcore.dry) c.ignition++;   // stalled: re-crank with the key
+      if (s.x > best + 0.3) { best = s.x; bestI = i; }
+      if (Math.cos(s.angle) < -0.2) { res = 'flip'; return false; }
+      if (s.x > lv.finish.x) { res = 'pass'; return false; }
+      if (i - bestI > 900 * F60) return false;
+    });
+    const s = car.getState(), ev = new Set(phys.events.map(e => e.type)), shock = Math.max(...s.hardcore.shock);
+    const penalty = ['axle-snap', 'overheat', 'out-of-fuel', 'rollover'].filter(k => ev.has(k)).concat(shock >= 0.8 ? [`shock ${n2(shock)}`] : []);
+    return { res, x: s.x, t: phys.time, penalty, used: 1 - s.fuel };
+  };
+  const tag = r => `${r.res} x ${n2(r.x)}${r.penalty && r.penalty.length ? ' ' + r.penalty.join('/') : ''}`;
+  const fuelRuns = {}, mashRuns = {};
+  for (const id of ['level01', 'level02', 'level03', 'level05'].filter(id => !LV_ONLY || LV_ONLY.test(id))) {
+    const lv = LEVELS[id], st = lv.stages || [];
+    let flatRun = 0, flatMax = 0;
+    for (const r of lv.ground) for (let i = 1; i < r.points.length; i++) {
+      const a = r.points[i - 1], b = r.points[i];
+      if (a[0] < 6 || a[0] >= lv.finish.x - 3 || (lv.bridges || []).some(br => a[0] >= br.from[0] && b[0] <= br.to[0])) continue;   // spawn pad, run-out, gorge floors
+      flatRun = Math.abs(b[1] - a[1]) < 0.03 * (b[0] - a[0]) ? flatRun + b[0] - a[0] : 0; flatMax = Math.max(flatMax, flatRun);
+    }
+    const split = (lv.zones || []).some(z => z.side === 'L') && (lv.zones || []).some(z => z.side === 'R');
+    const rocks = (lv.logs || []).filter(l => l.surface === 'rock' && l.embed > 0).length, camber = (lv.zones || []).filter(z => z.dy).length;
+    check(`${id}: 5 ordered stage posts, no flat > 6 m, split lanes, embedded rocks, off-camber, >= 245 m long`,
+      st.length === 5 && lv.finish.x - lv.spawn.x >= 245 && st.every((s, i) => s.name === `STAGE ${i + 1}` && (i === 0 || s.x > st[i - 1].x) && s.x < lv.finish.x) && flatMax <= 6 && split && rocks >= 3 && camber >= 2,
+      `stages ${st.length}, flat ${n2(flatMax)} m, rocks ${rocks}, camber zones ${camber}`);
+    // winch anchors only at high-consequence hang-ups: not in stage 1 (tutorial excepted), and within 14 m before each
+    // anchor a rut-able surface, an off-camber zone or a sustained climb (3 m window averaging >= 20 deg)
+    const dig = n => /mud|bog|clay/.test(n) || ((lv.surfaces || {})[n] || {}).dig > 0;
+    const hangUp = a => (lv.zones || []).some(z => (z.dy || dig(z.surface)) && (z.x1 ?? 1e9) >= a.x - 14 && (z.x0 ?? -1e9) <= a.x + 2) ||
+      lv.ground.some(r => dig(r.surface) && r.points.at(-1)[0] >= a.x - 14 && r.points[0][0] <= a.x + 2) ||
+      Array.from({ length: 23 }, (_, k) => a.x - 14 + k * 0.5).some(x => Math.atan2(groundY(lv, x + 3) - groundY(lv, x), 3) >= 20 * Math.PI / 180);
+    const anchors = lv.anchors || [];
+    check(`${id}: winch anchors (${anchors.length}) sit only at hang-ups (ruts / off-camber / sustained climb), none in stage 1`,
+      anchors.length <= 3 && anchors.every(a => hangUp(a) && (id === 'level01' || a.x > (st[1] || {}).x)),
+      anchors.map(a => `${a.name} x ${a.x}`).join(', '));
+    // tagged obstacles (level `obstacles`: winch-required | truck-gated + `anchor`): the named anchor must lie AHEAD of the obstacle within a 14 m rope run (a tagged face with no rope is just a wall)
+    for (const o of (lv.obstacles || []).filter(q => q.anchor != null)) check(`${id}: ${o.tag} obstacle x ${o.x} has an anchor within 14 m ahead`, (anchors.find(a => a.x === o.anchor) || { x: -1e9 }).x - o.x >= 0 && o.anchor - o.x <= 14, `anchor ${o.anchor}`);
+    const crawl = {}, mash = {}, mash4 = {}, straight = {};
+    for (const [vid, vcfg] of Object.entries(VEHICLES)) {
+      if (VEH_ONLY && !VEH_ONLY.test(vid)) continue;                 // dev: O2D_VEH=<regex> trucks only
+      const w0 = Date.now(); crawl[vid] = crawlBot(lv, vcfg);
+      out(`  [crawl] ${id} ${vid}: ${crawl[vid].res === 'stuck' ? 'stalled at x=' + n2(crawl[vid].x) : crawl[vid].res} ${crawl[vid].winched ? ', winch at x=' + n2(crawl[vid].winchX) : ''} (sim ${n2(crawl[vid].t)} s, wall ${((Date.now() - w0) / 1000).toFixed(0)} s)`);
+      if (CRAWL_ONLY) continue;                                      // dev: O2D_CRAWL=1 runs the planned crawl only (fast bot iteration)
+      mash[vid] = mashBot(lv, vcfg); mash4[vid] = mashBot(lv, vcfg, true); straight[vid] = crawlBot(lv, vcfg, 300, false);
+    }
+    // line choices: walls (partial boulders, tall side shelves) in both lanes + a mix of softer choices (climbable side
+    // ledges, sunken bogs, half-width trunks, jerry cans) so the trail is not one obstacle repeated
+    const part = l => l.z0 != null || l.z1 != null, Z = lv.zones || [];
+    const wallL = (lv.logs || []).filter(l => part(l) && /rock/.test(l.surface || '')).map(l => (l.z1 < 0 ? 'L' : 'R'))
+      .concat(Z.filter(q => (q.dy || 0) >= 0.6).map(q => (q.side === 'L' || q.z1 < 0 ? 'L' : 'R')));
+    const kinds = new Set([...(lv.logs || []).filter(part).map(l => (/rock/.test(l.surface || '') ? 'boulder' : 'trunk')),
+      ...Z.filter(q => (q.dy || 0) >= 0.6).map(() => 'shelf'), ...Z.filter(q => q.dy >= 0.3 && q.dy < 0.6).map(() => 'ledge'),
+      ...Z.filter(q => q.dy < 0).map(() => 'bog'), ...Z.filter(q => q.climb).map(() => 'formation')]);
+    check(`${id}: the line matters -- walls in both lanes, >= 3 kinds of line choice; the same crawl without steering never finishes`,
+      wallL.length >= 3 && wallL.includes('L') && wallL.includes('R') && kinds.size >= 3 && Object.values(straight).every(b => b.res !== 'pass'),
+      `${wallL.length} walls, ${[...kinds].join('/')}; ` + Object.entries(straight).map(([v, b]) => `${v} ${b.res} x ${n2(b.x)}`).join(', '));
+    check(`${id}: every truck crawls it (4WD, lockers, L, winch if stuck) with >= ${CRAWL_FUEL * 100} % fuel${lv.winchOk ? '' : ', no winch needed'}`,
+      Object.values(crawl).every(b => b.res === 'pass' && b.fuel >= CRAWL_FUEL && (lv.winchOk || !b.winched)),
+      Object.entries(crawl).map(([v, b]) => `${v} ${b.res}${b.res === 'pass' ? '' : ' x ' + n2(b.x)} ${n2(b.t)} s ${Math.round(b.fuel * 100)}%${b.winched ? ' W' : ''} (${b.cans} can)`).join(', '));
+    fuelRuns[id] = crawl; mashRuns[id] = mash4;
+    check(`${id}: mashing full gas in 2WD H never finishes (ledges bog the converter, trans overheats)`,
+      Object.values(mash).every(b => b.res !== 'pass'), Object.entries(mash).map(([v, b]) => `${v} ${tag(b)}`).join(', '));
+    check(`${id}: mashing full gas in 4WD H + lockers fails or pays (axle snap, overheat, bent shocks)`,
+      Object.values(mash4).every(b => b.res !== 'pass' || b.penalty.length > 0), Object.entries(mash4).map(([v, b]) => `${v} ${tag(b)}`).join(', '));
+  }
+  // fuel: no jerry cans, every level starts full; a careful crawl burns a modest share of the tank, mashing full gas burns
+  // fuel far faster per metre (lifted throttle, Low range and no wheelspin are what save it)
+  const order = MANIFEST.levels.map(l => l.id).filter(id => !LV_ONLY || LV_ONLY.test(id)), per = [], mashPer = [];
+  for (const id of order) for (const b of Object.values(fuelRuns[id] || {})) per.push(b.used / Math.max(1, b.t));
+  for (const id of order) for (const b of Object.values(mashRuns[id] || {})) if (b.t > 20) mashPer.push(b.used / b.t);
+  const runsAll = order.flatMap(id => Object.values(fuelRuns[id] || {})), usedAll = runsAll.map(b => b.used), avg = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+  const perTruck = () => { const m = {}; for (const id of order) for (const [v, b] of Object.entries(fuelRuns[id] || {})) (m[v] ||= []).push(Math.round(b.used * 100)); return Object.entries(m).map(([v, a]) => `${v} ${Math.min(...a)}-${Math.max(...a)}`).join(', '); };
+  check('fuel: no jerry cans / start tanks; a careful crawl uses 5-45 % of a full tank per level (per-truck ranges differ: faster Low ranges burn less, crawler01 more; hard sanity: never < 3 % or > 50 %), full-gas mashing burns >= 1.8x faster',
+    order.every(id => !(LEVELS[id].cans || []).length && (LEVELS[id].tank ?? 1) === 1) && runsAll.every(b => b.used >= 0.05 && b.used <= 0.45 && b.used > 0.03 && b.used < 0.5) && avg(mashPer) >= 1.8 * avg(per),
+    `crawl used ${Math.round(Math.min(...usedAll) * 100)}-${Math.round(Math.max(...usedAll) * 100)} % (avg ${Math.round(avg(usedAll) * 100)} %; ${perTruck()}); per minute crawl ${(avg(per) * 6000).toFixed(1)} %, mash ${(avg(mashPer) * 6000).toFixed(1)} %`);
+  // tutorial = visual only: each stage glows the controls it needs (no banner text); the key glows at spawn
+  const glows = (LEVELS.level01.stages || []).flatMap(s => s.glow || []).concat(LEVELS.level01.glow || []);
+  check('level01 tutorial glows teach KEY, steering, 4WD, shifter, F/R locks, WINCH (no hint text)',
+    ['key', 'wheel', 'fourWD', 'shifter', 'lockF', 'lockR', 'winch'].every(k => glows.includes(k)) && (LEVELS.level01.stages || []).every(s => !s.hint), glows.join(' '));
+  const other = Object.keys(LEVELS).filter(id => id !== 'level01');
+  check('non-tutorial levels: no crossing hints, every stage has a short stuck tip',
+    other.every(id => (LEVELS[id].stages || []).every(s => !s.hint && typeof s.stuck === 'string' && s.stuck.length > 0 && s.stuck.length <= 70)), other.join(', '));
+});
+
+// ---- 12b. archetypes: Rock Crawler / Mega Bogger / Rock Buggy ------------------------------------
+test('archetypes: crawler Low torque + braking, bogger trans spike + heavy tyres, buggy 4H speed + momentum', check => {
+  const A = { crawler01: VEHICLES.crawler01, crawler02: VEHICLES.crawler02, crawler03: VEHICLES.crawler03 };
+  const ids = Object.keys(A);
+  const mult = {}, brake = {}, spike = {}, top = {};
+  for (const id of ids) {
+    const { car } = make(flat(), { x: 0, y: 0 }, A[id]);
+    mult[id] = car.gearScale('L+') / car.gearScale('H');
+    // 4L throttle-lift engine braking (deceleration from Low top speed)
+    {
+      const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, A[id]);
+      shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'L+' });
+      run(phys, 5); car.controls.throttle = 0;
+      const v0 = car.getState().speed; run(phys, 0.15); brake[id] = (v0 - car.getState().speed) / 0.15;
+    }
+    // stopped dead on a 26° rock incline in 4H: time until the transmission overheats
+    { const H = hillStart(26, false, A[id]); let t = -1; run(H.phys, 10, i => { if (H.car.getState().hardcore.transHot) { t = i * FIXED_DT; return false; } }); spike[id] = t; }
+    { const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, A[id]); shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+      let v = 0; run(phys, 10, () => { v = Math.max(v, car.getState().speed); }); top[id] = v; }
+  }
+  const f = o => ids.map(id => `${id} ${n2(o[id])}`).join(', ');
+  // Part 1: Low torque = TUNING.gears x the truck's own `torqueScale` (per-truck multipliers lowMult/lowBrake are gone); engine braking = TUNING brakeG for every truck
+  check('Low torque multipliers = TUNING.gears L+ x torqueScale; crawler > bogger > buggy',
+    ids.every(id => Math.abs(mult[id] - TUNING.gears['L+'].torque * (A[id].drivetrain.torqueScale ?? 1)) < 1e-6) && mult.crawler01 > mult.crawler02 && mult.crawler02 > mult.crawler03, f(mult));
+  const bG = TUNING.gears['L+'].brakeG * 9.81;
+  check('4L engine braking = brakeG for every truck (same gear table: L+ 0.10 g + rolling drag)',
+    ids.every(id => brake[id] > 0.8 * bG && brake[id] < 1.4 * bG), `${f(brake)} m/s² (brakeG ${n2(bG)})`);
+  check('Mega Bogger: fastest transTemp spike stopped dead on a 26° incline', spike.crawler02 > 0 && ids.every(id => id === 'crawler02' || (spike[id] > spike.crawler02 * 1.3)),
+    `hot after ${f(spike)} s`);
+  check('Mega Bogger: heaviest tyres (highest wheel inertia per radius²)',
+    ids.every(id => id === 'crawler02' || A[id].wheels.inertia / A[id].wheels.radius ** 2 < A.crawler02.wheels.inertia / A.crawler02.wheels.radius ** 2));
+  check('Rock Buggy: highest 4H top speed', ids.every(id => id === 'crawler03' || top[id] < 0.8 * top.crawler03), `${f(top.crawler01 ? Object.fromEntries(ids.map(i => [i, top[i] * 3.6])) : top)} km/h`);
+  const bm = runUp(35, A.crawler03);
+  check('Rock Buggy: 4H momentum climb up a 35° rock ramp', bm.up > 20, `${n2(bm.vIn * 3.6)} km/h in, ${n2(bm.up)} m up`);
+  const bb = hillStart(18, false, A.crawler03), cc = hillStart(18, false, A.crawler01);
+  run(bb.phys, 5); run(cc.phys, 5);
+  check('Rock Buggy: bogs from a dead stop on 18° rock in 4H and slides back more than the Rock Crawler (H lug x0.4 below 15 km/h: nobody pulls it any more)',
+    bb.car.getState().x - bb.x0 < 0.5 && bb.car.getState().hardcore.bog > 0.5 && bb.car.getState().x - bb.x0 < cc.car.getState().x - cc.x0,
+    `buggy dx ${n2(bb.car.getState().x - bb.x0)} m, crawler dx ${n2(cc.car.getState().x - cc.x0)} m`);
+  const c22 = hillStart(23, false, A.crawler01); run(c22.phys, 3);
+  check('Rock Crawler: bogs above 22° in 4H', c22.car.getState().x - c22.x0 < 0.5 && c22.car.getState().hardcore.bog > 0.5, `dx ${n2(c22.car.getState().x - c22.x0)} m on 23°`);
+});
+
+// ---- 12c. default drivetrain, H / L+ / L / L- ranges, fuel ------------------------------------------
+test('drivetrain defaults 2WD/H; L+ / L / L- capped 30 / 16 / 7 km/h, torque 1.4 / 2 / 3x, rising engine braking; fuel punishes revs', check => {
+  {
+    const { car } = make(flat()), s = car.getState();
+    check('fresh truck: 2WD, F/R lockers open, gear H, full tank', !s.fourWD && !s.lockF && !s.lockR && s.gear === 'H' && s.range === 'H' && s.fuel === 1, `${s.gear} ${s.fourWD ? '4WD' : '2WD'}`);
+  }
+  {  // H <-> L only <= 8 km/h off the gas: a faster request waits as pendingRange (legacy controls.range never blocks)
+    const { phys, car } = make(flat('rock'));
+    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
+    run(phys, 3);
+    car.controls.range = 'L-'; run(phys, 0.2);
+    const m = car.getState(), mv = { range: m.range, pend: m.pendingRange, v: m.speed };
+    Object.assign(car.controls, { throttle: 0, brake: 1 }); run(phys, 6);
+    const s = car.getState();
+    check('moving H -> L- request stays pending, commits once slow + off the gas', mv.range === 'H' && mv.pend === 'L-' && mv.v > 1 && s.range === 'L-' && s.pendingRange === null,
+      `at ${n2(mv.v)} m/s: ${mv.range} (pending ${mv.pend}) -> stopped: ${s.range}`);
+    car.controls.range = 'H'; run(phys, 0.05); car.controls.range = 'L-';
+    car.reset(); car.startEngine();
+    // backward: reversing, then coasting backward (negative speed) also keeps the request pending until stopped
+    shiftTo(car, 'H'); Object.assign(car.controls, { brake: 0, throttle: 1, reverse: true, fourWD: true, range: 'H' }); run(phys, 3);
+    const rv = car.getState().speed;
+    car.controls.range = 'L'; run(phys, 0.2);
+    const snap = () => { const g = car.getState(); return { speed: g.speed, range: g.range, pendingRange: g.pendingRange, gear: g.gear }; };   // getState() is reused
+    const r1 = snap(); car.controls.throttle = 0; run(phys, 0.1);
+    const r2 = snap();
+    Object.assign(car.controls, { brake: 1 }); run(phys, 6);
+    const r3 = snap();
+    Object.assign(car.controls, { brake: 0, throttle: 1 }); run(phys, 3);
+    const r4 = snap();
+    check('rolling backward: request stays pending (reversing + coasting), commits once stopped, reverse still drives in L',
+      rv < -1 && r1.range === 'H' && r1.pendingRange === 'L' && r2.speed < -SHIFT_SPEED && r2.pendingRange === 'L' && r3.range === 'L' && r3.pendingRange === null
+        && r4.gear === 'R' && r4.range === 'L' && r4.speed < -0.5,
+      `reverse ${n2(rv)} m/s: ${r1.range} (pending ${r1.pendingRange}), coast ${n2(r2.speed)} m/s pending ${r2.pendingRange} -> stopped ${r3.range}, then ${n2(r4.speed)} m/s in ${r4.gear}/${r4.range}`);
+    car.reset();
+    check('reset(): back to H, no pending shift', car.range() === 'H' && car.getState().pendingRange === null && car.controls.range === 'H');
+  }
+  const top = {}, brake = {}, mult = {};
+  for (const r of ['L+', 'L', 'L-']) {
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, CFG);   // own ranges
+    shiftTo(car, r); Object.assign(car.controls, { throttle: 1, fourWD: true, range: r });
+    mult[r] = car.gearScale(r) / car.gearScale('H');
+    let v = 0; run(phys, 6, () => { v = Math.max(v, car.getState().speed); }); top[r] = v * 3.6;
+    car.controls.throttle = 0; const v0 = car.getState().speed; run(phys, 0.15); brake[r] = (v0 - car.getState().speed) / 0.15 / Math.max(v0, 0.1);
+  }
+  const f = o => ['L+', 'L', 'L-'].map(r => `${r} ${n2(o[r])}`).join(', ');
+  const G = gearsFor(CFG.drivetrain);   // the truck's own ranges (crawler01 L / L- tuned)
+  check('surface-speed caps = the truck\'s own gears (stock L+ 30, L 16, L- 7 x drivetrain.ranges)', ['L+', 'L', 'L-'].every(r => Math.abs(top[r] - G[r].vCapKmh) < Math.max(1, 0.06 * G[r].vCapKmh)), `${f(top)} km/h`);
+  check('torque multipliers = the truck\'s gears (stock L+ 1.8, L 3.0, L- 5.0 x ranges) x torqueScale x H', ['L+', 'L', 'L-'].every(r => Math.abs(mult[r] - G[r].torque * (CFG.drivetrain.torqueScale ?? 1)) < 1e-9), f(mult));
+  {  // per-truck ranges: multipliers on the stock gear; no key = stock (same object); H / R / N never change
+    const GS = TUNING.gears, r2 = gearsFor({ ranges: { 'L-': { speed: 0.5, torque: 2, brake: 3 } } }), none = gearsFor({});
+    const { car } = make(flat('rock'), { x: 0, y: 0 }, { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: { 'L-': { speed: 0.5, torque: 2 } } } });
+    const st = make(flat('rock'), { x: 0, y: 0 }, { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: undefined } }).car;
+    check('drivetrain.ranges: override scales vCap / torque / brakeG of that range only; no key = TUNING.gears exactly',
+      none === GS && r2['L-'].vCapKmh === GS['L-'].vCapKmh * 0.5 && r2['L-'].torque === GS['L-'].torque * 2 && r2['L-'].brakeG === GS['L-'].brakeG * 3
+        && r2.L === GS.L && r2.H === GS.H && r2.R === GS.R && st.gears === GS
+        && Math.abs(car.gearScale('L-') / st.gearScale('L-') - 2) < 1e-9 && Math.abs(car.gearScale('L') - st.gearScale('L')) < 1e-9
+        && car.gears.R.vCapKmh === GS.R.vCapKmh && car.gears.R.torque === GS.R.torque, `L- vCap ${r2['L-'].vCapKmh} km/h, torque ${r2['L-'].torque}`);
+  }
+  check('L- has the strongest engine braking (relative decel)', brake['L-'] > brake.L && brake.L > brake['L+'] * 0.9, f(brake));
+  // fuel: smooth crawl vs redline wheelspin (mud, tethered behind -> spins in place)
+  const burn = (thr, range, secs, surface = 'rock') => {
+    const { phys, car } = make(flat(surface));
+    shiftTo(car, range); Object.assign(car.controls, { throttle: thr, fourWD: true, range });
+    let dryAt = -1; run(phys, secs, i => { if (dryAt < 0 && car.getState().hardcore.dry) dryAt = i * FIXED_DT; });
+    return { car, phys, fuel: car.getState().fuel, dryAt };
+  };
+  const crawl = burn(0.3, 'L', 30), rev = burn(1, 'H', 30, 'ice');
+  check('fuel: full-gas ice wheelspin burns > 4x a 30 % crawl in L', (1 - rev.fuel) > 4 * (1 - crawl.fuel), `used ${n3(1 - rev.fuel)} vs ${n3(1 - crawl.fuel)} in 30 s`);
+  const dry = burn(1, 'H', 300, 'ice');
+  check('fuel: redline wheelspin empties the tank (< 4 min: a whole level of mashing ~half a tank) -> out-of-fuel event, no torque',
+    dry.dryAt > 0 && dry.dryAt < 240 && ev(dry.phys, 'out-of-fuel').length === 1 && Math.abs(dry.car.engineTorque) < 1e-9, `dry after ${n2(dry.dryAt)} s`);
+  dry.car.recover(); const kept = dry.car.getState().fuel; dry.car.reset();
+  check('fuel: recover keeps the empty tank, reset refuels', kept === 0 && dry.car.getState().fuel === 1);
+  // level start tank + jerry cans: a can is collected only when the truck's footprint passes over it (trail z)
+  {
+    const lane = z => {
+      const { phys, car } = make(flat('rock', { tank: 0.4, cans: [{ x: 8, y: 0, z: 1.5, fuel: 0.2 }] }), { x: 0, y: 0, z });
+      const f0 = car.getState().fuel;
+      shiftTo(car, 'L+'); Object.assign(car.controls, { fourWD: true, range: 'L+' });
+      run(phys, 6, () => { car.controls.throttle = car.getState().speed > 1.5 ? 0 : 0.5; });
+      const s = car.getState(), e = ev(phys, 'fuel-can');
+      car.reset();
+      return { f0, f: s.fuel, x: s.x, got: e.length, amt: e[0] ? e[0].amount : 0, taken: phys.getDynamic().cans[0], refill: car.getState().fuel };
+    };
+    const over = lane(0.9), by = lane(-0.9);
+    check('fuel: level tank sets the start fill; driving over a jerry can adds its fuel (fuel-can event), passing beside it does not; reset refills to the level tank',
+      over.f0 === 0.4 && over.got === 1 && Math.abs(over.amt - 0.2) < 1e-9 && over.taken && over.f > 0.55 && by.got === 0 && by.x > 8 && by.f < 0.4 && over.refill === 0.4,
+      `start ${n2(over.f0)}, over: ${over.got} can +${n2(over.amt)} -> ${n3(over.f)}; beside (x ${n2(by.x)}): ${by.got} can -> ${n3(by.f)}; reset ${n2(over.refill)}`);
+    const small = clone(CFG); small.fuel = { tank: 0.5 };
+    const used = cfg => { const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg); shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', throttle: 1 }); run(phys, 10); return 1 - car.getState().fuel; };
+    const u1 = used(CFG), u2 = used(small);
+    check('fuel: a truck fuel.tank of 0.5 burns its tank twice as fast', Math.abs(u2 / u1 - 2) < 0.02, `${n3(u1)} vs ${n3(u2)} per 10 s`);
+  }
+});
+
+// ---- 13. soft terrain: wheelspin digs ruts -------------------------------------------------------
+test('soft terrain: wheelspin digs ruts into mud (collider sinks), gentle crawl stays on top', check => {
+  const tethered = (level = flat('mud')) => {        // rope to a post behind the truck: full throttle spins in place
+    const { phys, car } = make(level);
+    run(phys, 1);
+    car.winch.attach({ x: -6, y: 0.9 });
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'L+' });
+    const depth = [], slip = [];
+    let minBot = 9;
+    run(phys, 5, i => {
+      const s = car.getState();
+      for (const w of s.wheels) minBot = Math.min(minBot, w.y - w.radius);
+      slip.push(mean(s.wheels.map(w => w.slip)));
+      if ((i + 1) % SPS === 0) depth.push(phys.maxRutDepth());
+    });
+    return { phys, car, depth, minBot, slip: mean(slip), max: phys.maxRutDepth() };
+  };
+  const a = tethered();
+  check('held in place on mud at full throttle: high wheelspin', a.slip > 2 && !a.car.winch.broken, `mean slip ${n2(a.slip)} m/s`);
+  check('rut depth increases every second under sustained wheelspin', a.depth[0] > 0.03 && a.depth.every((d, i) => !i || d > a.depth[i - 1]),
+    `max depth ${a.depth.map(n3).join(' -> ')} m`);
+  check('the truck digs itself into a deep rut, capped at maxDepth', a.max > 0.25 && a.max <= RUT.maxDepth + 1e-9, `${n3(a.max)} m (cap ${RUT.maxDepth} m)`);
+  check('collider follows the rut: tyres sink below the original surface', a.minBot < -0.2, `lowest tyre bottom ${n3(a.minBot)} m`);
+  check('the rut sits under the spinning wheels', a.car.getState().wheels.every(w => a.phys.rutDepthAt(w.x) > 0.15),
+    a.car.getState().wheels.map(w => n2(a.phys.rutDepthAt(w.x))).join('/'));
+  const b = tethered();
+  check('rutting is deterministic', b.phys.hash() === a.phys.hash() && b.max === a.max, `${a.phys.hash()} vs ${b.phys.hash()}`);
+  // gentle crawl: speed-capped 30 % throttle keeps the tread below the dig threshold
+  {
+    const { phys, car } = make(flat('mud'));
+    shiftTo(car, 'L+'); Object.assign(car.controls, { fourWD: true, range: 'L+' });
+    const x0 = car.getState().x;
+    run(phys, 8, () => { car.controls.throttle = car.getState().speed > 1.2 ? 0 : 0.3; });
+    check('gentle crawl on mud stays on top (no rut)', phys.maxRutDepth() < 0.01 && car.getState().x - x0 > 5,
+      `depth ${n3(phys.maxRutDepth())} m, dx ${n2(car.getState().x - x0)} m`);
+  }
+  const rock = tethered(flat('rock')), off = tethered(flat('mud', { surfaces: { mud: { dig: 0 } } }));
+  check('rock never ruts', rock.phys.ruts.length === 0 && rock.max === 0);
+  check('surface dig: 0 disables rutting', off.phys.ruts.length === 0 && off.max === 0 && off.slip > 2, `slip ${n2(off.slip)} m/s`);
+});
+
+// ---- 13b. Part 1 spec: per-wheel vCap, ramps, engine braking in g, 4WD / locker gates + hard-ground penalties, mud dig -----------
+test('part 1: open-diff wheel flares only to vCap, per-gear ramps + engine braking, F needs 4WD, locker yaw/scrub on hard ground only, H digs ~10x faster than L-', check => {
+  const G = TUNING.gears, g = 9.81, R0 = CFG.wheels.radius;
+  // (a) split-mu climb, open diffs in L: the ice wheel spins up to the L cap and no further (mean-shaft limit let it reach 2x)
+  {
+    const { phys, car } = make(slope(10, 'rock', { zones: [{ surface: 'ice', side: 'L' }] }), onSlope(10, 30));
+    car.controls.brake = 1; run(phys, 1.5);
+    shiftTo(car, 'L'); Object.assign(car.controls, { brake: 0, throttle: 1, fourWD: true, range: 'L' });
+    let top = 0; run(phys, 4, () => { for (const w of car.getState().wheels) top = Math.max(top, Math.abs(w.surfaceSpeed)); });
+    const cap = G.L.vCapKmh / 3.6;
+    check('open diff: the unloaded / slick wheel flares up to vCap, not past it', top > 0.85 * cap && top < 1.06 * cap, `fastest tread ${n2(top * 3.6)} km/h (cap ${G.L.vCapKmh})`);
+  }
+  // (b) throttle ramp per gear (0 -> 1 in ramp s) + engine braking in g on lift
+  const ramp = r => { const { phys, car } = make(flat('rock')); shiftTo(car, r); Object.assign(car.controls, { range: r, throttle: 1 }); run(phys, 0.06); return car.getState().throttle; };
+  const rH = ramp('H'), rLm = ramp('L-');
+  check('throttle ramp: H 0.12 s, L- 0.6 s to full', Math.abs(rH - 0.06 / G.H.ramp) < 0.03 && Math.abs(rLm - 0.06 / G['L-'].ramp) < 0.03, `after 0.06 s: H ${n2(rH)}, L- ${n2(rLm)}`);
+  const lift = r => {
+    const { phys, car } = make(flat('rock')); shiftTo(car, r); Object.assign(car.controls, { range: r, throttle: 1, fourWD: true });
+    run(phys, 5); car.controls.throttle = 0; const v0 = car.getState().speed; run(phys, 0.2);
+    return (v0 - car.getState().speed) / 0.2 / g;
+  };
+  const dLm = lift('L-'), dL = lift('L');
+  check('engine braking on lift ~ brakeG (+ rolling drag): L- 0.25 g, L 0.18 g', Math.abs(dLm - G['L-'].brakeG) < 0.06 && Math.abs(dL - G.L.brakeG) < 0.06, `L- ${n3(dLm)} g, L ${n3(dL)} g`);
+  // (c) F locker needs 4WD; yaw + scrub penalties on hard ground, none on mud
+  const pen = surface => {
+    const { phys, car } = make(flat(surface)); shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: true, lockF: true, lockR: true });
+    run(phys, 0.5); const w = car.wheels[2], s0 = car.getState();
+    const out = { yaw: car._yawMul, rr: w.rr / car.phys.surface(w.surface).rr, f: s0.lockFOn, r: s0.lockROn };
+    car.controls.fourWD = false; run(phys, 0.1); out.f2 = car.getState().lockFOn; return out;
+  };
+  const rk = pen('rock'), md = pen('mud'), L = TUNING.locks, F4 = TUNING.fourWD;
+  check('F locker engages only with 4WD (2WD drops it, R stays)', rk.f && rk.r && !rk.f2, `4WD F ${rk.f}, 2WD F ${rk.f2}`);
+  check('hard ground, 4WD + F + R: yaw x 0.70, rolling drag x (1 + 0.05 + 2 x 0.08)', Math.abs(rk.yaw - L.yawAll) < 1e-6 && Math.abs(rk.rr - (1 + F4.drag + 2 * L.scrub)) < 1e-6,
+    `yaw x ${n3(rk.yaw)}, drag x ${n3(rk.rr)}`);
+  check('mud: no locker / 4WD penalty', Math.abs(md.yaw - 1) < 1e-6 && md.rr < 1 + 1e-6 + TUNING.dig.rrSink * 0.05 / R0, `yaw x ${n3(md.yaw)}, drag x ${n3(md.rr)}`);
+  // (d) mud: rolling into a bog in H the tyres spin up toward the 55 km/h cap (~15 m/s slip) and dig a hole in < 2 s;
+  //     L- (<= ~2 m/s of slip) digs far slower. The truck is held in place (a bog it can't drive out of).
+  const deep = r => {
+    const { phys, car } = make(flat('mud'), { x: 0, y: 0 }); run(phys, 0.5); shiftTo(car, r); Object.assign(car.controls, { range: r, throttle: 1, fourWD: true });
+    const w0 = r === 'H' ? -(20 / 3.6) / CFG.wheels.radius : 0;   // H arrives with the tyres already turning (~20 km/h tread; forward = -w)
+    for (const w of car.wheels) w.body.setAngularVelocity(w0);
+    let d = 0; run(phys, 2, () => { car.chassis.setLinearVelocity({ x: 0, y: car.chassis.getLinearVelocity().y }); d = phys.maxRutDepth(); });
+    return d;
+  };
+  const dH = deep('H'), dLo = deep('L-');
+  check('H digs a hole in mud in under 2 s; L- digs much slower', dH > 0.15 && dH > 5 * Math.max(dLo, 1e-3), `rut after 2 s: H ${n3(dH)} m, L- ${n3(dLo)} m`);
+});
+
+// ---- 14. 2.5D lateral steering: trail z, yaw, rotated wheel sampling, split-mu, independent lane ruts -------------
+test('steering holds its angle while input is held (no recentre / overshoot), recentres smoothly on release', check => {
+  const D2R = Math.PI / 180;
+  for (const [name, v] of [['left', -0.6], ['right', 0.6], ['full left', -1]]) {
+    const { phys, car } = make(flat(), { x: 0, y: 0, z: 0 });
+    run(phys, 1);
+    shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.5, fourWD: true, range: 'L', steer: v });
+    let a0 = null, minA = 9, maxA = -9, held = true;
+    run(phys, 3, () => {
+      const s = car.getState(); if (Math.abs(s.steer) > 0.2 * Math.abs(v) * 32 * D2R && a0 === null) a0 = s.steer;
+      if (a0 !== null) { held = held && Math.sign(s.steer) === Math.sign(v) && Math.abs(s.steer) >= Math.abs(a0) - 0.5 * D2R; }
+    });
+    const s = car.getState();
+    check(name + ': wheel angle holds (no centring while held)', held && Math.abs(s.steer) > 0.9 * Math.abs(v) * 32 * D2R, `steer ${(s.steer / D2R).toFixed(1)}°, held ${held}`);
+    check(name + ': yaw keeps its side (no flip)', Math.sign(s.yaw) === Math.sign(v), `yaw ${(s.yaw / D2R).toFixed(1)}°`);
+    car.controls.steer = 0; let flips = 0, prev = Math.sign(s.steer), mono = true, last = Math.abs(s.steer);
+    run(phys, 4, () => { const a = car.getState().steer, sg = Math.sign(a); if (sg && sg !== prev) flips++; if (sg) prev = sg; if (Math.abs(a) > last + 1e-3 && sg === Math.sign(v)) mono = false; last = Math.abs(a); });
+    check(name + ': release recentres without overshoot', flips === 0 && mono, `flips ${flips}, monotonic ${mono}, end ${(car.getState().steer / D2R).toFixed(1)}°`);
+  }
+});
+test('lateral steering: z / yaw across the trail, wheels sampled at their rotated (x, z), split-mu and lane ruts', check => {
+  const D2R = Math.PI / 180, T = TRAIL, h = s => Math.abs(s.wheels[1].lz);
+  // (a) steer right while rolling (from the left side of the trail): heading builds to the ±20° limit, z moves right, left side
+  // leads; release -> self-centres
+  {
+    const { phys, car } = make(flat(), { x: 0, y: 0, z: -T.half });
+    run(phys, 1);
+    shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.5, fourWD: true, range: 'L', steer: 1 });   // L half gas ~11 km/h
+    let maxYaw = 0, lead = 0, zMax = -9, front = 0;
+    run(phys, 1.6, () => {
+      const s = car.getState();
+      maxYaw = Math.max(maxYaw, s.yaw); zMax = Math.max(zMax, s.z); front = Math.max(front, s.wheels[0].steer);
+      if (s.yaw > 19.9 * D2R) lead = s.wheels[0].x - s.wheels[1].x;
+    });
+    const s1 = car.getState(), ys = s1.yaw, x1 = s1.x;
+    check('steer right: heading reaches the 20° limit (never beyond)', maxYaw > 19.9 * D2R && maxYaw <= 20 * D2R + 1e-9, `max yaw ${n2(maxYaw / D2R)}°`);
+    check('steer right: truck moves right across the trail (z +)', s1.z > 0.2 && zMax - s1.z < 1e-9, `z ${n3(s1.z)} m after ${n2(x1)} m`);
+    check('front wheels turn, rears do not', front > 25 * D2R && s1.wheels[2].steer === 0, `front ${n2(front / D2R)}°`);
+    check('yawed: left wheels lead the right ones by ~2·halfTrack·sin(yaw)', Math.abs(lead - 2 * h(s1) * Math.sin(20 * D2R)) < 0.06,
+      `FL-FR dx ${n3(lead)} m, expected ${n3(2 * h(s1) * Math.sin(20 * D2R))} m`);
+    check('wheel z = truck z + rotated offsets', Math.abs(s1.wheels[0].z - (s1.z + CFG.axles[0].mount[0] * Math.sin(ys) - h(s1) * Math.cos(ys))) < 1e-9,
+      `FL z ${n3(s1.wheels[0].z)} m`);
+    car.controls.steer = 0;
+    run(phys, 2.5);
+    const s2 = car.getState();
+    check('released: heading self-centres while rolling', Math.abs(s2.yaw) < 1.5 * D2R && Math.abs(s2.steer) < 3 * D2R, `yaw ${n2(s2.yaw / D2R)}°, steer ${n2(s2.steer / D2R)}°`);
+    // held into the edge: no invisible clamp -- the berm only eases the nose, the truck climbs it, its tyres roll past the rim
+    // and lose their ground (edgeDrop), it tips about the inner tyres from rest (no snap / pop) and falls -> 'fell-off'
+    car.controls.steer = 1;
+    let zm = 0, berm = false, firstOff = -1, rel = -1, upMax = 0, roll0 = null, fell = null;
+    phys.events.length = 0;
+    run(phys, 7, () => {
+      const s = car.getState(), vy = car.chassis.getLinearVelocity().y;
+      zm = Math.max(zm, s.z); berm = berm || s.wheels.some(w => w.surface === 'berm');
+      if (firstOff < 0 && s.offEdge) firstOff = phys.time;
+      if (firstOff >= 0 && rel < 0) upMax = Math.max(upMax, vy);
+      if (rel < 0 && car.offEdge) rel = phys.time;                  // chassis centre past the rim: ground contact released
+      if (roll0 === null && Math.abs(s.roll) > 1e-6) roll0 = Math.abs(s.roll);
+      for (const e of phys.events.splice(0)) if (e.type === 'fell-off' && !fell) fell = { t: phys.time, side: e.side };
+    });
+    check('held into the edge: climbs the berm and passes the rim (no clamp at TRAIL.half)', berm && zm > T.rim - h(car.getState()) && firstOff > 0,
+      `z max ${n3(zm)} m (rim ${T.rim}), berm ${berm}, first tyre off at ${n2(firstOff)} s`);
+    check('going over: no pop -- chassis never kicked upward while the tyres lose ground (vy < 1 m/s), roll starts from rest',
+      upMax < 1 && roll0 !== null && roll0 < 0.01, `max vy ${n3(upMax)} m/s, first roll step ${n3((roll0 ?? 0) / D2R)}°, released at ${n2(rel)} s`);
+    check('falls: fell-off event (right side) once the chassis is FALL_DEPTH under the trail', !!fell && fell.side === 'R' && car.getState().fell,
+      fell ? `at ${n2(fell.t)} s, chassis y ${n2(car.getState().y)} m` : 'no event');
+    car.controls.steer = 0; car.controls.throttle = 0;
+    car.recover();
+    run(phys, 2);
+    const sr = car.getState();
+    check('recover() after a fall: back on the trail, level, contacts restored', Math.abs(sr.z) <= T.half && !sr.fell && !sr.offEdge && sr.roll === 0 && sr.wheels.every(w => w.grounded),
+      `z ${n3(sr.z)} m, y ${n2(sr.y)} m, grounded ${sr.wheels.filter(w => w.grounded).length}/4`);
+  }
+  // (a2) edge lip: 80 % steer toward the edge never carries a tyre over the crest (the truck slides along it); full lock held
+  //      into it wears through in ~lipTime and the truck goes over
+  {
+    const { phys, car } = make(flat(), { x: 0, y: 0, z: 0 });
+    run(phys, 1);
+    shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.5, fourWD: true, range: 'L', steer: 0.8 });
+    let wz = 0;
+    run(phys, 6, () => { for (const w of car.getState().wheels) wz = Math.max(wz, w.z); });
+    check('edge lip: 80 % steer into the edge never carries a tyre over the crest', wz <= T.lipZ + 1e-6 && !car.getState().offEdge,
+      `max tyre z ${n3(wz)} m (crest ${T.lipZ})`);
+    car.controls.steer = 1;
+    const t0 = phys.time; let tOver = -1;
+    run(phys, 4, () => { if (tOver < 0 && car.getState().wheels.some(w => w.z > T.lipZ + 0.02)) tOver = phys.time - t0; });
+    check('edge lip: full lock held into it wears through (~lipTime s) and a tyre crosses', tOver > 0.5 && tOver < 2.5, `crossed after ${n2(tOver)} s`);
+  }
+  // (b) split-mu by position: ice on the left half of a 10° climb, open diffs. Centred: left tyres on ice -> stuck.
+  //     Moved over to the right (z = TRAIL.soft): all four tyres sample z > 0 (rock) -> climbs on open diffs.
+  const climb = z => {
+    const { phys, car } = make(slope(10, 'rock', { zones: [{ surface: 'ice', side: 'L' }] }), { ...onSlope(10, 30), z });
+    car.controls.brake = 1;
+    run(phys, 1.5);
+    const x0 = car.getState().x;
+    shiftTo(car, 'L+'); Object.assign(car.controls, { brake: 0, throttle: 1, fourWD: true, range: 'L+' });
+    const dW = [];
+    run(phys, 4, () => { const w = car.getState().wheels; dW.push(Math.abs(w[2].omega - w[3].omega)); });
+    const s = car.getState();
+    return { dx: s.x - x0, dW: mean(dW), surf: s.wheels.map(w => w.surface).join('/'), z: s.wheels.map(w => n2(w.z)).join('/') };
+  };
+  const mid = climb(0), right = climb(T.soft);
+  check('centred: left tyres on ice, open diff spins them, no climb', mid.dx < 0.5 && mid.dW > 3 && /^ice\/rock\/ice\/rock$/.test(mid.surf),
+    `${mid.surf} at z ${mid.z}, dx ${n2(mid.dx)} m, |wL-wR| ${n2(mid.dW)} rad/s`);
+  check('moved right: every tyre on rock, open diffs climb', right.dx > 4 && right.dW < 1.0 && /^rock\/rock\/rock\/rock$/.test(right.surf),
+    `${right.surf} at z ${right.z}, dx ${n2(right.dx)} m, |wL-wR| ${n2(right.dW)} rad/s`);
+  // (c) angled log: yawed 20° the left front tyre meets the log well before the right front one
+  {
+    const { phys, car } = make(flat('rock', { logs: [{ x: 7, y: 0.25, r: 0.25 }] }), { x: 0, y: 0, z: -1.1 });
+    run(phys, 1.6);
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 0.6, fourWD: true, range: 'L+', lockF: true, lockR: true, steer: 1 });
+    let tL = -1, tR = -1, xs = null, maxDy = 0;
+    run(phys, 6, i => {
+      const s = car.getState(), hit = w => w.contacts.some(c => c.surface === 'wood');
+      if (tL < 0 && hit(s.wheels[0])) { tL = i; xs = { yaw: s.yaw, dx: s.wheels[0].x - s.wheels[1].x }; }
+      if (tR < 0 && hit(s.wheels[1])) tR = i;
+      if (tL >= 0 && tR < 0) maxDy = Math.max(maxDy, s.wheels[0].y - s.wheels[1].y);
+      if (tR >= 0 && i > tR + 30 * F60) return false;
+    });
+    check('angled log: front-left tyre climbs it first, front-right later', tL >= 0 && tR > tL + 6 && maxDy > 0.1,
+      `FL hit at ${n2(tL * FIXED_DT)} s (yaw ${xs ? n2(xs.yaw / D2R) : '-'}°, FL ahead ${xs ? n3(xs.dx) : '-'} m), FR at ${n2(tR * FIXED_DT)} s, FL up to ${n3(maxDy)} m above FR`);
+  }
+  // (d) ruts per lane: tethered wheelspin on mud whose right half is firm rock -> deep left ruts, untouched right lanes + centre
+  {
+    const { phys, car } = make(flat('mud', { zones: [{ surface: 'rock', side: 'R' }] }));
+    run(phys, 1);
+    car.winch.attach({ x: -6, y: 0.9 });
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'L+' });
+    run(phys, 4);
+    const s = car.getState(), at = (w, z) => phys.rutDepthAt(w.x, z);
+    const L = [s.wheels[0], s.wheels[2]].map(w => at(w, w.z)), R = [s.wheels[1], s.wheels[3]].map(w => at(w, w.z));
+    check('left (mud) lanes rut under the spinning left tyres', L.every(d => d > 0.15), L.map(n3).join('/'));
+    check('right (rock) lanes and the centre hump stay untouched', R.every(d => d === 0) && at(s.wheels[0], 0) < 0.005,
+      `R ${R.map(n3).join('/')} m, centre ${n3(at(s.wheels[0], 0))} m`);
+    check('left tyres sink into their own ruts, right ones stay on top', s.wheels[0].y < s.wheels[1].y - 0.12 && s.wheels[2].y < s.wheels[3].y - 0.12,
+      `FL ${n3(s.wheels[0].y)} vs FR ${n3(s.wheels[1].y)} m`);
+  }
+  // (e) partial-width boulder (rock log z0..z1 = left lane) and a tall left rock shelf (zone dy): walls you steer around
+  {
+    const BX = 9, rk = { x: BX, y: 0.9, r: 0.85, surface: 'rock', density: 2600, length: 1.6, embed: 0.1, z0: -3, z1: -0.45 };
+    const lane = (z, ctl, secs = 14, level = flat('rock', { logs: [rk] })) => {
+      const { phys, car } = make(level, { x: 0, y: 0, z });
+      run(phys, 1.6);
+      if (ctl.range) shiftTo(car, ctl.range);
+      Object.assign(car.controls, ctl);
+      let yMax = -9, edge = 9, low = 9, zIn = 9;
+      run(phys, secs, () => {
+        const s = car.getState();
+        yMax = Math.max(yMax, s.y); low = Math.min(low, ...s.wheels.map(w => w.y));
+        if (s.x > BX && s.x < 18) zIn = Math.min(zIn, s.z);
+        for (const w of [s.wheels[0], s.wheels[2]]) if (Math.abs(w.x - BX) < rk.r + w.radius) edge = Math.min(edge, w.z - car.tyreWidth / 2);
+        if (car.controls.steerAt != null && s.x > car.controls.steerAt) car.controls.steer = s.z > -0.6 ? -1 : 0;   // turn in, then hold the line
+      });
+      return { s: car.getState(), yMax, edge, low, zIn };
+    };
+    const crawlC = { throttle: 0.8, fourWD: true, lockF: true, lockR: true, range: 'L-' };   // ~6 km/h (L at 0.6 gas is ~12.5 km/h now)
+    const straight = lane(0, crawlC), beside = lane(0.9, crawlC);
+    check('boulder in the left lane: a centred crawl stalls against it', straight.s.x < BX - 0.5, `x ${n2(straight.s.x)} m (boulder at ${BX} m)`);
+    check('steered right of it (z 0.9) the truck rolls past untouched', beside.s.x > BX + 6 && beside.edge > rk.z1, `x ${n2(beside.s.x)} m, left tyre edge >= ${n3(beside.edge)} m`);
+    const bash = lane(0, { throttle: 1, fourWD: true, lockF: true, lockR: true }, 8);
+    check('4H full gas: no wheelie up its flank (stopped, chassis not launched)', bash.s.x < BX + 0.5 && bash.yMax < 1.6, `x ${n2(bash.s.x)} m, chassis y max ${n3(bash.yMax)} m`);
+    const wall = lane(0.9, { ...crawlC, steerAt: BX - 3 });
+    check('steering into it alongside: it is a side wall, tyres never slide into its lane', wall.edge > rk.z1 - 0.02 && wall.s.x > BX + 4,
+      `left tyre edge >= ${n3(wall.edge)} m (wall ${rk.z1}), x ${n2(wall.s.x)} m`);
+    const shelf = lane(0.9, { ...crawlC, steerAt: 6 }, 14, flat('rock', { zones: [{ x0: 7, x1: 20, surface: 'rock', z1: -0.45, dy: 0.9 }] }));
+    check('tall shelf (dy 0.9) beside the lane: steering into it holds z, no tyre falls through its collider; past it the truck turns in',
+      shelf.zIn > 0.3 && shelf.low > 0.2 && shelf.s.x > 18 && shelf.s.z < 0, `z >= ${n3(shelf.zIn)} m alongside, lowest hub ${n3(shelf.low)} m, then z ${n3(shelf.s.z)} m at x ${n2(shelf.s.x)} m`);
+  }
+});
+
+/** Run fn with the Part 2 terrain micro-noise off (suspension-response fixtures: the 1-3 cm bumps it adds are tested on their own). */
+const quiet = fn => { const V = TUNING.variance || {}, a = V.noiseAmp; V.noiseAmp = 0; try { return fn(); } finally { V.noiseAmp = a; } };
+
+// ---- Part 2 (1): two-lane terrain ---------------------------------------------------------------------------------
+test('part 2 two-lane terrain: per-level laneOffset (near − far) tilts only where set; one-lane rock polygons; content spots subtle + tagged', check => {
+  const TT = TUNING.terrain, h = 0.1;
+  const hubDy = lvl => { const { phys, car } = make(lvl); run(phys, 2); const s = car.getState();
+    return { f: s.wheels[1].y - s.wheels[0].y, r: s.wheels[3].y - s.wheels[2].y, ht: car.halfTrack }; };
+  const plain = quiet(() => hubDy(flat('rock'))), tilt = quiet(() => hubDy(flat('rock', { laneOffset: [[-50, h], [50, h]] }))), off = quiet(() => hubDy(flat('rock', { laneOffset: [[30, 0], [32, h], [40, h]] })));
+  const want = h * tilt.ht / TT.laneZ;
+  check('no laneOffset: near and far hubs level (existing levels unchanged)', Math.abs(plain.f) < 1e-3 && Math.abs(plain.r) < 1e-3, `front ${n3(plain.f)} rear ${n3(plain.r)} m`);
+  check(`laneOffset ${h} m: near hubs sit ~${n3(want)} m above the far ones (both axles)`, Math.abs(tilt.f - want) < 0.03 && Math.abs(tilt.r - want) < 0.03, `front ${n3(tilt.f)} rear ${n3(tilt.r)} m`);
+  check('laneOffset elsewhere on the level: none here', Math.abs(off.f) < 1e-3 && Math.abs(off.r) < 1e-3, `front ${n3(off.f)} m`);
+  const poly = lane => { const { phys, car } = make(flat('rock', { polygons: [{ surface: 'rock', lane, points: [[5, 0], [5.4, 0.3], [7, 0.3], [7.4, 0]] }] }));
+    shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.6, range: 'L', fourWD: true, lockF: true, lockR: true });
+    let far = 0, near = 0; run(phys, 8, () => { const s = car.getState(); far = Math.max(far, s.wheels[0].y - s.wheels[1].y); near = Math.max(near, s.wheels[1].y - s.wheels[0].y); });
+    return { far, near, x: car.getState().x }; };
+  const pf = poly('far'), pn = poly('near'), pb = poly('both');
+  check('lane:"far" rock: far tyres ride over it, near ones pass beside it', pf.far > 0.2 && pf.near < 0.05 && pf.x > 8, `far up ${n3(pf.far)} near up ${n3(pf.near)} m, x ${n2(pf.x)}`);
+  check('lane:"near" rock: the mirror', pn.near > 0.2 && pn.far < 0.05 && pn.x > 8, `near up ${n3(pn.near)} far up ${n3(pn.far)} m`);
+  check('lane:"both" (default): both sides climb it together', pb.far < 0.05 && pb.near < 0.05 && pb.x > 8, `side diff ${n3(Math.max(pb.far, pb.near))} m`);
+  for (const id of ['level01', 'level02', 'level03', 'level05']) {
+    const lv = LEVELS_P2[id], lo = lv.laneOffset || [];
+    const hMax = Math.max(0, ...lo.map(p => Math.abs(p[1]))), tags = (lv.obstacles || []).filter(o => o.kind === 'off-camber');
+    const tagged = lo.every(p => !p[1] || tags.some(o => Math.abs(o.x - p[0]) < 15));
+    check(`${id}: cross height subtle (<= 0.15 m) and every spot tagged (obstacles kind off-camber)`, hMax <= 0.15 && tagged, `max ${n3(hMax)} m, ${tags.length} tag(s)`);
+  }
+});
+
+// ---- Part 2 (2): corner springs + unsprung mass + tyre spring -------------------------------------------------------
+const VEH_P2 = {};
+for (const id of ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05']) VEH_P2[id] = await loadJSON(`../vehicles/${id}.json`);
+test('part 2 corner springs: derived per truck; settles at 25-30 % sag without jitter within 1 s; ledge drop = droop, one clunk, one rebound; body roll', check => {
+  const SU = TUNING.suspension, { SUB_DT } = PHYS;
+  for (const [id, cfg] of Object.entries(VEH_P2)) {
+    const phys = new PhysicsWorld(flat('dirt')), car = new Vehicle(phys, cfg, { x: 0, y: 0 });   // engine off (spawn state)
+    const I = car.axleInfo, c = cfg.chassis;
+    const hzOk = I.every(a => a.hz <= SU.hz + 1e-9 && a.hz >= 0.75 * SU.hz), mu = I.every(a => Math.abs(a.mu - SU.unsprung * a.mC) < 1e-6);
+    const kt = I.every(a => Math.abs(a.kt - SU.tireK * a.k0) < 1e-6), pre = I.every(a => a.F0 >= SU.minPreload * a.mC * 9.81 - 1);
+    check(`${id}: corner rate from its own mass split (${I.map(a => a.hz.toFixed(2)).join('/')} Hz <= ${SU.hz}, >= -25 %), unsprung ${n2(SU.unsprung * 100)} % of the corner, tyre ${SU.tireK}x, preload >= ${SU.minPreload * 100} %`,
+      hzOk && mu && kt && pre && Math.abs(I[0].mC + I[1].mC - c.mass / 2) < 1e-6, `corner ${I.map(a => a.mC.toFixed(0)).join('/')} kg, unsprung ${I.map(a => a.mu.toFixed(1)).join('/')} kg, F0 ${I.map(a => a.F0.toFixed(0)).join('/')} N`);
+    run(phys, 1);
+    let vy = 0, om = 0, sv = 0, p0 = Infinity, p1 = -Infinity, r0 = Infinity, r1 = -Infinity;
+    run(phys, 1, () => { const s = car.getState(); vy = Math.max(vy, Math.abs(s.vy)); om = Math.max(om, Math.abs(s.omega)); for (const w of s.wheels) sv = Math.max(sv, Math.abs(w.susSpeed));
+      p0 = Math.min(p0, s.angle); p1 = Math.max(p1, s.angle); r0 = Math.min(r0, s.bodyRoll); r1 = Math.max(r1, s.bodyRoll); });
+    const sag = car.getState().wheels.map(w => w.compression);
+    check(`${id}: at rest 25-30 % sag, no jitter after 1 s (body < 1 cm/s, shocks < 1 cm/s, pitch / roll still)`, sag.every(x => x >= 0.25 && x <= 0.3) && vy < 0.01 && om < 0.01 && sv < 0.01 && p1 - p0 < 1e-3 && r1 - r0 < 1e-3,
+      `sag ${sag.map(x => n2(x * 100)).join(' ')} %, 1-2 s max |vy| ${n3(vy * 1000)} mm/s |w| ${n3(om * 1000)} mrad/s shock ${n3(sv * 1000)} mm/s`);
+    // ledge drop (0.6 m, rolled off in L at half gas): wheels droop to the strap with ONE clunk each, the body lands, rebounds
+    // once and settles (full-gas launches off it fly and land harder: a second small bounce, ~12 % -- a jump, not this case)
+    const lv = { ground: [{ surface: 'rock', points: [[-50, 0.6], [10, 0.6], [10.05, 0], [200, 0]] }] }, Vn = TUNING.variance || {}, na = Vn.noiseAmp; Vn.noiseAmp = 0;
+    const { phys: p2, car: c2 } = make(lv, { x: 5, y: 0.6 }, cfg);
+    shiftTo(c2, 'L'); Object.assign(c2.controls, { throttle: 0.5, range: 'L', fourWD: true });
+    const on = [false, false, false, false], clunk = [0, 0, 0, 0], tr = []; let droop = 0;
+    run(p2, 9, () => { const s = c2.getState(); tr.push([s.x, s.y]);
+      for (let k = 0; k < 4; k++) { const f = -c2.wheels[k].droop.m_impulse / SUB_DT; if (!on[k] && f > 300) { on[k] = true; clunk[k]++; } else if (on[k] && f < 50) on[k] = false; }
+      droop = Math.max(droop, s.wheels.filter(w => w.compression < 0.02).length); });
+    Vn.noiseAmp = na;
+    const i0 = tr.findIndex(t => t[0] > 10 - cfg.axles[1].mount[0] + 0.6), ys = tr.slice(i0).map(t => t[1]), ext = [];
+    for (let i = 1; i < ys.length - 1; i++) if ((ys[i] - ys[i - 1]) * (ys[i + 1] - ys[i]) < 0) ext.push(ys[i]);
+    const sw = []; for (let i = 1; i < ext.length; i++) sw.push(Math.abs(ext[i] - ext[i - 1]));
+    check(`${id}: 0.6 m ledge drop -> droop to the strap, one clunk per wheel (no chatter), one rebound (not a sine wave)`,
+      droop >= 2 && clunk.every(n => n <= 1) && clunk.reduce((a, b) => a + b, 0) >= 2 && sw.length >= 2 && sw[1] <= 0.35 * sw[0] && (sw[2] || 0) <= 0.12 * sw[0],
+      `clunks ${clunk.join(',')}, heave swings ${sw.slice(0, 4).map(a => (a * 1000).toFixed(0)).join(' ')} mm`);
+  }
+  // body roll: on a cross slope the body leans with it (lane heights), loads stay near even (corner springs, not a rigid frame)
+  const h = 0.12, { phys, car } = make(flat('rock', { laneOffset: [[-50, h], [50, h]] }));
+  run(phys, 3);
+  const s = car.getState(), slope = Math.atan2(h * car.halfTrack / TUNING.terrain.laneZ, 2 * car.halfTrack);
+  const lo = s.wheels[0].load + s.wheels[2].load, hi = s.wheels[1].load + s.wheels[3].load;
+  check('cross slope: the body rolls with the ground (near side up), loads stay within 25 % side to side', s.bodyRoll < 0 && Math.abs(-s.bodyRoll - slope) < 0.4 * slope && Math.abs(lo - hi) < 0.25 * (lo + hi) / 2,
+    `roll ${n2(s.bodyRoll * 57.3)}° vs ground ${n2(slope * 57.3)}°, low side ${lo.toFixed(0)} N / high side ${hi.toFixed(0)} N`);
+});
+
+// ---- Part 2 (3): weight transfer + pitch --------------------------------------------------------------------------
+test('part 2 weight transfer: drive reaction (0.35 x wheel torque) lifts the nose on launch (L- slow), L- lift-off dips it, steep H climbs unload the front', check => {
+  const W = TUNING.weight, D = 180 / Math.PI;
+  const launch = (rg, rho = W.driveReaction, cfg = CFG_STOCK) => {
+    const keep = W.driveReaction; W.driveReaction = rho;
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg); W.driveReaction = keep;
+    car.controls.brake = 1; run(phys, 1.5); const a0 = car.getState().angle; car.controls.brake = 0;
+    shiftTo(car, rg); Object.assign(car.controls, { throttle: 1, range: rg, fourWD: true });
+    let pk = 0, tp = 0, i0 = 0; run(phys, 1, i => { const a = car.getState().angle - a0; if (a > pk) { pk = a; tp = (i + 1) / SPS; } });
+    run(phys, 1); const as = car.getState().angle; car.controls.throttle = 0;   // steady at the gear's cap, then lift off
+    let dip = 0; run(phys, 1.5, () => { dip = Math.min(dip, car.getState().angle - as); });
+    return { pk: pk * D, tp, dip: -dip * D };
+  };
+  const lm = quiet(() => launch('L-')), l = quiet(() => launch('L')), h = quiet(() => launch('H')), lm0 = quiet(() => launch('L-', 0));
+  check('launch: the nose lifts in L- and builds over its slow throttle ramp (peak >= 0.25 s), more than in H over the first second',
+    lm.pk > 0.5 && lm.tp >= 0.25 && lm.pk > h.pk, `L- ${n2(lm.pk)}° @ ${n2(lm.tp)} s, L ${n2(l.pk)}° @ ${n2(l.tp)} s, H ${n2(h.pk)}° @ ${n2(h.tp)} s`);
+  check('L- launch lift is visibly larger than L (>= 1.15x) and than H', lm.pk >= 1.15 * l.pk && lm.pk > 2 * h.pk, `L- ${n2(lm.pk)}°, L ${n2(l.pk)}°, H ${n2(h.pk)}°`);
+  check('the drive reaction is part of it: driveReaction 0 lifts less', lm0.pk < lm.pk - 0.1, `L- ${n2(lm.pk)}° vs ${n2(lm0.pk)}° without the reaction`);
+  check('lifting off in L- dips the nose (engine braking 0.25 g + its reaction), more than in L', lm.dip > 0.4 && lm.dip > l.dip, `L- ${n2(lm.dip)}°, L ${n2(l.dip)}°`);
+  const px = lm.dip * TUNING.render.pitchGain / D * 1.2 * TUNING.render.PX_PER_M;   // on screen, 1.2 m from the pitch centre (nose / tail)
+  check('L- throttle-release dip reads ~2-3 px on screen (render pitch gain applied, 1.2 m lever)', px >= 1.8 && px <= 4, `${n2(lm.dip)}° physics -> ${n2(px)} px`);
+  // steep face (36°): parked on it the front already carries less than on flat; climbing it in H under full gas it carries less
+  // than the same climb coasting (the drive reaction unloads it). Fast trucks only: the run-up must carry them up coasting too
+  const A = 36 / D, t = Math.tan(A), x0 = 25, x1 = x0 + 5 / t, lv = { ground: [{ surface: 'rock', points: [[-50, 0], [x0, 0], [x1, 5], [x1 + 60, 5]] }] };
+  for (const id of ['crawler03', 'crawler04']) {
+    const cfg = VEH_P2[id], share = s => (s.wheels[0].load + s.wheels[1].load) / Math.max(1, s.wheels.reduce((a, w) => a + w.load, 0));
+    const ps = new PhysicsWorld(lv), cs = new Vehicle(ps, cfg, { x: (x0 + x1) / 2, y: ((x0 + x1) / 2 - x0) * t, angle: A }); cs.controls.brake = 1; run(ps, 3);
+    const pf = new PhysicsWorld(flat('rock')), cf = new Vehicle(pf, cfg, { x: 0, y: 0 }); run(pf, 2);
+    const climb = coast => {
+      const { phys, car } = make(lv, { x: 0, y: 0 }, cfg); shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, range: 'H', fourWD: true });
+      let n = 0, sum = 0; run(phys, 10, () => { const s = car.getState(); if (coast && s.wheels[0].x >= x0) car.controls.throttle = 0;
+        if (s.wheels[2].x > x0 + 0.7 && s.wheels[0].x < x1 - 0.7 && s.wheels.reduce((a, w) => a + w.load, 0) > 500) { sum += share(s); n++; } });
+      return n ? sum / n : NaN;
+    };
+    const gas = climb(false), co = climb(true), parked = share(cs.getState()), fl = share(cf.getState());
+    check(`${id}: 36° face -- parked front share < flat; climbing in H under gas < coasting up it`, parked < fl - 0.1 && gas < co - 0.02,
+      `flat ${n2(fl)}, parked ${n2(parked)}, H gas ${n2(gas)}, coasting ${n2(co)}`);
+  }
+});
+
+// ---- Part 2 (4): slip / mud / rocks ---------------------------------------------------------------------------------
+test('part 2 slip + mud: H digs ~8x L-, slow drag recovery; L- climbs a 0.85 R ledge without wheelspin; lifted wheel flares on an open diff, the locker crawls up', check => {
+  const DG = TUNING.dig;
+  // (a) dig rate: held in place in a bog, 2 s of full gas
+  const deep = r => {
+    const { phys, car } = make(flat('mud')); run(phys, 0.5); shiftTo(car, r); Object.assign(car.controls, { range: r, throttle: 1, fourWD: true });
+    if (r === 'H') for (const w of car.wheels) w.body.setAngularVelocity(-(20 / 3.6) / CFG.wheels.radius);   // rolls in with the tyres turning
+    let d = 0, t15 = null; run(phys, 2, i => { car.chassis.setLinearVelocity({ x: 0, y: car.chassis.getLinearVelocity().y }); d = phys.maxRutDepth(); if (t15 == null && d >= 0.15) t15 = (i + 1) / SPS; });
+    return { d, t15 };
+  };
+  const H = deep('H'), Lm = deep('L-'), ratio = H.d / Math.max(Lm.d, 1e-4);
+  check('H digs a 0.15 m hole in under 2 s, ~8x the digging of L- (5-14x)', H.t15 != null && H.t15 < 2 && ratio >= 5 && ratio <= 14, `H ${n3(H.d)} m (0.15 m at ${H.t15 == null ? '-' : n2(H.t15)} s), L- ${n3(Lm.d)} m, ratio ${n2(ratio)}`);
+  // (b) drag sink: follows the rut up, recovers slowly (TUNING.dig.recover) once the tread stops spinning
+  {
+    const { phys, car } = make(flat('mud')); run(phys, 0.5); shiftTo(car, 'H'); Object.assign(car.controls, { range: 'H', throttle: 1, fourWD: true });
+    for (const w of car.wheels) w.body.setAngularVelocity(-(20 / 3.6) / CFG.wheels.radius);
+    run(phys, 0.5, () => { car.chassis.setLinearVelocity({ x: 0, y: car.chassis.getLinearVelocity().y }); });
+    car.controls.throttle = 0; run(phys, 0.5); shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.4, lockF: true, lockR: true });
+    const w = car.wheels[2]; let lag = 0, out = null;
+    run(phys, 6, i => { const d = phys.rutDepthAt(w.body.getPosition().x, w.z); lag = Math.max(lag, w.sink - d); if (out == null && d < 0.002 && w.sink < 0.002 && lag > 0) out = (i + 1) / SPS; });
+    check('drag sink recovers slowly (lags the rut by > 1 cm leaving the hole), then clears', lag > 0.01 && out != null, `max lag ${n3(lag)} m, clear at ${out == null ? '-' : n2(out)} s (recover ${DG.recover} m/s)`);
+  }
+  for (const [id, cfg] of Object.entries(VEH_P2)) {
+    // (c) L- (4WD + lockers) climbs a vertical rock ledge of 0.85 x its tyre radius without wheelspin; L cannot
+    const R0 = cfg.wheels.radius, Hh = +(0.85 * R0).toFixed(2), fx = cfg.axles[0].mount[0] + R0;
+    const ledge = rg => {
+      const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-50, 0], [8, 0], [8.02, Hh], [100, Hh]] }] }, { x: 8 - fx - 0.03, y: 0 }, cfg);
+      run(phys, 1); shiftTo(car, rg);                                  // front tyres resting against the face (a crawler creeps up to it)                                  // settled on its springs first (the spawn drop is not a launch)
+      Object.assign(car.controls, { range: rg, throttle: 1, fourWD: true, lockF: true, lockR: true });
+      let spin = 0, n = 0, sum = 0; run(phys, 8, () => { for (const w of car.wheels) if (w.body.getUserData().contacts.length) { const s = Math.abs(w.tire.slip || 0); n++; sum += s; if (s > DG.slip0) spin++; } });
+      return { up: car.getState().wheels[2].x > 8.3, spin: spin / Math.max(1, n), mean: sum / Math.max(1, n) };
+    };
+    const lm = ledge('L-'), l = ledge('L');
+    check(`${id}: L- climbs a ${Hh} m ledge (0.85 R) with no wheelspin; L lacks the torque`, lm.up && lm.spin < 0.02 && lm.mean < 0.1 && (!l.up || cfg.drivetrain.ranges?.L),   // trucks with their own L range may crawl it (documented)
+      `L- up ${lm.up}, spinning ${n2(lm.spin * 100)} % of tyre-steps, mean patch slip ${n3(lm.mean)} m/s; L up ${l.up}`);
+    // (d) rear-right tyre hanging over a pit on an 8° rock climb, 2WD (rear driven): open diff = it flares to vCap and the truck
+    //     can't climb; rear locker = the grounded tyre drives and it crawls up
+    const sl = 8 * Math.PI / 180, t = Math.tan(sl), rx = cfg.axles[1].mount[0], cap = gearsFor(cfg.drivetrain).L.vCapKmh / 3.6;
+    const pit = lock => {
+      const lv = { ground: [{ surface: 'rock', points: [[-50, 0], [0, 0], [200, 200 * t]] }], zones: [{ x0: 5 + rx - 1, x1: 5 + rx + 1.2, side: 'R', surface: 'rock', dy: -1.4 }] };
+      const { phys, car } = make(lv, { x: 5, y: 5 * t, angle: sl }, cfg);
+      car.controls.brake = 1; run(phys, 1.5); car.controls.brake = 0; const hang = !car.getState().wheels[3].grounded;
+      shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', throttle: 1, fourWD: false, lockR: lock });
+      let fl = 0; run(phys, 2, () => { const s = car.getState(); fl = Math.max(fl, Math.abs((s.wheels[3].omega - s.omega) * R0)); });
+      run(phys, 4); return { hang, dx: car.getState().x - 5, fl };
+    };
+    const op = pit(false), lk = pit(true);
+    check(`${id}: lifted wheel -- open diff flares it to vCap and stalls the climb; locked, it crawls up`, op.hang && op.dx < 0.3 && op.fl > 0.9 * cap && op.fl < 1.1 * cap && lk.dx > 5,
+      `hanging ${op.hang}, open: dx ${n2(op.dx)} m, flare ${n2(op.fl)} m/s (vCap ${n2(cap)}); locked: dx ${n2(lk.dx)} m`);
+  }
+});
+
+// ---- Part 2 (5): variance + impact events ---------------------------------------------------------------------------
+test('part 2 variance + impacts: 1-3 cm micro-noise, ±5 % grip jitter, idle chassis still; bump / droop / rock impact events (no spam at rest)', check => {
+  const V = TUNING.variance;
+  // (a) micro-noise on the tyre lanes: deterministic, ~1-3 cm, flat on average
+  const { phys, car } = make(flat('rock')); run(phys, 0.1);
+  const ln = car.wheels[0].lane, c = ln.chains[0], ys = c.shape.m_vertices.map(v => v.y).filter((y, i) => Math.abs(c.x[i]) < 150);
+  const mx = Math.max(...ys.map(Math.abs)), sd = Math.sqrt(mean(ys.map(y => y * y)));
+  const again = make(flat('rock')).car.wheels[0].lane.chains[0].shape.m_vertices.map(v => v.y).filter((y, i) => Math.abs(c.x[i]) < 150);
+  check('lane micro-noise: peak <= 3 cm, rms 0.5-2 cm, bit-identical run to run', mx <= 0.03 && sd >= 0.005 && sd <= 0.02 && again.every((y, i) => y === ys[i]),
+    `peak ${n3(mx * 100)} cm, rms ${n3(sd * 100)} cm over ${ys.length} vertices`);
+  // (b) grip jitter: each tyre within ±muJitter of the base grip, wheels differ, varies with distance
+  const g = []; shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.6, range: 'L', fourWD: true });
+  run(phys, 6, () => { for (const w of car.wheels) g.push(w.tire.grip / (CFG.wheels.grip ?? 1) - 1); });
+  const gmax = Math.max(...g.map(Math.abs)), gsd = Math.sqrt(mean(g.map(x => x * x)));
+  check(`grip jitter within ±${V.muJitter * 100} % and actually varies`, gmax <= V.muJitter + 1e-9 && gsd > 0.005, `max ${n3(gmax * 100)} %, rms ${n3(gsd * 100)} %`);
+  // (c) no idle chassis shake (user 2026-11-29: ~30 Hz twitch at rest = jitter): idling at rest, body roll / y / pitch are flat (no oscillation, no frame-to-frame flip)
+  const atRest = (on) => { const { phys: p, car: k } = make(flat('rock')); if (!on) k.hc.off = true; run(p, 2.5);
+    const a = { r: [], y: [], p: [] }; run(p, 1.5, () => { const st = k.getState(); a.r.push(st.bodyRoll); a.y.push(st.y); a.p.push(st.angle); });
+    const pp = x => Math.max(...x) - Math.min(...x); return { roll: pp(a.r) * 180 / Math.PI, y: pp(a.y) * 1000, pitch: pp(a.p) * 180 / Math.PI }; };
+  const off = atRest(false), idle = atRest(true);
+  check('idle at rest: chassis flat (roll < 0.01°, pitch < 0.02°, y < 1 mm p-p), same as engine off', idle.roll < 0.01 && idle.pitch < 0.02 && idle.y < 1 && off.roll < 0.01, `idle roll ${n3(idle.roll)}° pitch ${n3(idle.pitch)}° y ${n3(idle.y)} mm; off roll ${n3(off.roll)}°`);
+  // (d) impact events
+  const evs = (lv, sp, rg, thr, secs, cfg = CFG) => {
+    const { phys: p, car: k } = make(lv, sp, cfg); run(p, 1); p.events.length = 0;
+    shiftTo(k, rg); Object.assign(k.controls, { throttle: thr, range: rg, fourWD: true, lockF: true, lockR: true });
+    const out = []; run(p, secs, () => { for (const e of p.events.splice(0)) if (e.type === 'impact') out.push(e); }); return out;
+  };
+  const kind = (a, q) => a.filter(e => e.kind === q);
+  const rest = evs(flat('rock'), { x: 0, y: 0 }, 'L', 0, 4);
+  const jump = evs({ ground: [{ surface: 'dirt', points: [[-50, 1.6], [10, 1.6], [10.05, 0], [200, 0]] }] }, { x: 0, y: 1.6 }, 'H', 1, 6);
+  const rocks = evs({ ground: [{ surface: 'dirt', points: [[-50, 0], [100, 0]] }], logs: [{ x: 6, y: 0.3, r: 0.3, surface: 'rock', density: 2600 }, { x: 11, y: 0.35, r: 0.35, surface: 'rock', density: 2600 }] }, { x: 0, y: 0 }, 'L', 1, 10);
+  const shape = e => e.wheel >= 0 && e.wheel < 4 && typeof e.name === 'string' && e.speed > 0 && e.impulse >= 0;
+  check('at rest: no impact events', rest.length === 0, `${rest.length}`);
+  const bj = kind(jump, 'bump'), dj = kind(jump, 'droop');
+  check(`jump landing: bump-stop impacts above ${V.bumpV} m/s, {wheel, speed, impulse}`, bj.length >= 2 && bj.every(e => e.speed > V.bumpV && e.impulse > 0 && shape(e)),
+    bj.map(e => `${e.name} ${n2(e.speed)} m/s ${e.impulse.toFixed(0)} Ns`).join(', '));
+  check('airborne: one droop clunk per wheel (no chatter)', dj.length >= 2 && dj.length <= 8 && [0, 1, 2, 3].every(w => dj.filter(e => e.wheel === w).length <= 2) && dj.every(shape),
+    `${dj.length} droop events`);
+  const rk = kind(rocks, 'rock');
+  check(`boulders: rock-hit impacts above ${V.rockV} m/s with a per-wheel cooldown, droop not spamming`, rk.length >= 2 && rk.every(e => e.speed > V.rockV && shape(e)) && kind(rocks, 'droop').length <= 8,
+    `${rk.length} rock, ${kind(rocks, 'droop').length} droop`);
+});
+
+// ---- tilt steering: gravity-vector roll (engine/tilt.js, pure; hud.js wires devicemotion / deviceorientation) ------
+const { screenRoll, tiltSteer, TiltFilter, upFromEuler, tiltRoll, TILT } = await import('../engine/tilt.js');
+test('tilt: gravity roll is screen-relative, recline-independent, either landscape side; filter + curve + iOS sign', check => {
+  const D = Math.PI / 180;
+  // device-frame reaction-to-gravity vector (m/s²) of a phone at screen angle a, rolled r (clockwise) in its plane, reclined p
+  const dev = (r, p, a, g = 9.81) => {
+    const sx = -Math.sin(r * D) * Math.cos(p * D), sy = Math.cos(r * D) * Math.cos(p * D), sz = Math.sin(p * D), c = Math.cos(a * D), s = Math.sin(a * D);
+    return [g * (sx * c + sy * s), g * (-sx * s + sy * c), g * sz];
+  };
+  let worst = 0, centre = 0;
+  for (const a of [90, 270]) for (const p of [0, 20, 45, 60, 65]) {
+    for (const r of [-30, -15, -5, 5, 15, 30]) worst = Math.max(worst, Math.abs(screenRoll(...dev(r, p, a), a) - r));
+    centre = Math.max(centre, Math.abs(screenRoll(...dev(0, p, a), a)));
+  }
+  check('roll exact for 0-65° recline on both landscape sides', worst < 0.01 && centre < 1e-9, `worst error ${worst.toExponential(1)}°, centre ${centre.toExponential(1)}°`);
+  const flatEdge = screenRoll(-Math.sin(8 * D), 0, Math.cos(8 * D), 0);
+  check('lying flat: tilting the edges reads the edge tilt (no atan2 blow-up)', Math.abs(flatEdge - 8) < 0.01, `${n3(flatEdge)}°`);
+  const eu = Math.abs(tiltRoll(30, -12, 90) - screenRoll(...upFromEuler(30, -12), 90));
+  check('deviceorientation fallback shares the pipeline', eu < 1e-9 && Number.isFinite(tiltRoll(90, 0, 0)), `diff ${eu}`);
+  const st = [0, 2, TILT.dead, 3, 6, 12, 20, 25, 40].map(d => tiltSteer(d, 25));
+  const mono = st.every((v, i) => !i || v >= st[i - 1]);
+  check('deadzone + curve: 0 inside the deadzone, smooth start, monotonic, full lock at tiltMax, odd',
+    st[2] === 0 && st[3] > 0 && st[3] < 0.01 && mono && st[7] === 1 && st[8] === 1 && tiltSteer(-12, 25) === -st[5],
+    st.map(v => v.toFixed(3)).join(' '));
+  const run2 = (sgn, jitterAmp = 0) => {                       // 2 s held at 15° then a 0.25 s turn to -20°, 60 Hz, seeded jitter
+    const f = new TiltFilter(); let seed = 7, t = 0, rest = [], lag = null;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 2 * jitterAmp;
+    for (let i = 0; i < 180; i++, t += 1 / 60) {
+      const r = i < 120 ? 15 : Math.max(-20, 15 - (i - 120) * 35 / 15);
+      const v = dev(r, 40, 90).map(x => sgn * x + rnd());
+      const out = f.push(...v, t, 90, true);
+      if (i >= 90 && i < 120) rest.push(out);
+      if (lag == null && i > 120 && out < -18) lag = (i - 135) / 60;
+    }
+    return { mean: mean(rest), sd: Math.sqrt(mean(rest.map(x => (x - mean(rest)) ** 2))), lag, inv: f.inv };
+  };
+  const an = run2(1), ios = run2(-1), noisy = run2(1, 0.6), raw = 0.6 / Math.sqrt(3) / 9.81 / Math.cos(40 * D) / D;
+  check('Android sign kept, iOS (gravity, not its reaction) detected + flipped: same roll', an.inv === 1 && ios.inv === -1 && Math.abs(an.mean - 15) < 0.05 && Math.abs(ios.mean - 15) < 0.05,
+    `android ${n3(an.mean)}°, ios ${n3(ios.mean)}°`);
+  check('1€ filter: hand jitter (±0.6 m/s²) damped >= 2.5x at rest, a quick 35° turn lands within 0.15 s', noisy.sd < raw / 2.5 && Math.abs(noisy.mean - 15) < 1 && an.lag != null && an.lag < 0.15,
+    `rest sd ${n3(noisy.sd)}° (raw ~${n3(raw)}°), turn lag ${an.lag == null ? '-' : n3(an.lag)} s`);
+  const f2 = new TiltFilter(), r0 = f2.push(0, 0, 0, 0, 90), r1 = f2.push(NaN, 1, 1, 0.1, 90);
+  check('bad samples (zero / NaN) are ignored', r0 === 0 && r1 === 0 && f2.v === null, `${r0} ${r1}`);
+});
+
+// ---- Part 3 (1): camera spring, impact event -> effect mapping + throttling, particle pool caps, tyre squash ----------
+const FX = await import('../engine/fx.js');
+const P3 = (() => {   // renderer on a stub canvas (no DOM in node): pool / impact / squash logic only
+  const noop = () => {}, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : (k === 'measureText' ? () => ({ width: 10 }) : /Gradient/.test(k) ? () => ({ addColorStop: noop }) : noop), set: (t, k, v) => { t[k] = v; return true; } });
+  return { noop, ctx, cv: { getContext: () => ctx, width: 800, height: 400, style: {}, getBoundingClientRect: () => ({ width: 800, height: 400 }), addEventListener: noop } };
+})();
+if (isNode) Object.assign(globalThis, { window: globalThis, devicePixelRatio: 1, document: { createElement: () => ({ getContext: () => P3.ctx, width: 8, height: 8, style: {} }), documentElement: { clientWidth: 800 } } });
+const P3R = isNode ? new (await import('../engine/renderer.js')).Renderer(P3.cv) : null;
+test('part 3 feel: camera spring math, impact events -> effects (throttled, clamped), pool caps, squash', check => {
+  const T = TUNING.fx, C = T.camera;
+  // camera spring: critically damped = no overshoot to a step; trails a constant-speed target by ~lag
+  const om = FX.omegaForLag(C.lag, C.zeta), s = { x: 0, v: 0 };
+  let over = 0; for (let i = 0; i < 240; i++) { FX.springStep(s, 1, 1 / 60, om, C.zeta); over = Math.max(over, s.x - 1); }
+  check('camera spring: step response converges, no overshoot (critically damped)', over < 1e-6 && Math.abs(s.x - 1) < 1e-3, `overshoot ${over.toExponential(1)}, end ${n3(s.x)}`);
+  const r = { x: 0, v: 0 }, vT = 5; let tgt = 0; for (let i = 0; i < 600; i++) { tgt += vT / 60; FX.springStep(r, tgt, 1 / 60, om, C.zeta); }
+  const lag = (tgt - r.x) / vT;
+  check(`camera lag at constant speed = ${C.lag} s (±10 %)`, Math.abs(lag - C.lag) < 0.1 * C.lag, `lag ${n3(lag)} s`);
+  const big = { x: 0, v: 0 }; FX.springStep(big, 1, 0.05, om, C.zeta);
+  const dd = [{ x: 0, v: 0 }, { x: 0, v: 0 }]; FX.springStep(dd[0], 1, 0.05, om, C.zeta); for (let i = 0; i < 3; i++) FX.springStep(dd[1], 1, 0.05 / 3, om, C.zeta);
+  check('spring step is dt-stable (exact: one 50 ms step = three 17 ms steps)', Math.abs(dd[0].x - dd[1].x) < 1e-9, `${n3(dd[0].x)} vs ${n3(dd[1].x)}`);
+  check('look-ahead: in the direction of travel, ∝ speed, clamped', FX.lookAhead(0) === C.lookBase && FX.lookAhead(4) > FX.lookAhead(1) && FX.lookAhead(100) === C.lookBase + C.lookMax && FX.lookAhead(-3) < FX.lookAhead(0),
+    `${FX.lookAhead(0)} / ${n2(FX.lookAhead(4))} / ${FX.lookAhead(100)} / ${n2(FX.lookAhead(-3))}`);
+  const zoomAt = kmh => { const u = Math.min(1, kmh / TUNING.render.zoomAtKmh); return 1 - (1 - TUNING.render.zoomMin) * u * u * (3 - 2 * u); };
+  check('speed zoom: 1.0x at 0 km/h, 0.75x at 55 km/h, monotonic', zoomAt(0) === 1 && Math.abs(zoomAt(55) - 0.75) < 1e-9 && zoomAt(20) > zoomAt(40), `${zoomAt(0)} ${zoomAt(55)}`);
+  // impact events -> effects
+  const fx = FX.createImpactFx(), ev = (kind, speed, impulse, wheel = 0) => ({ type: 'impact', kind, wheel, speed, impulse });
+  const a = fx.handle(ev('bump', 3, 300), 1), ka = a && a.k;
+  check('bump hit: shake + dust + thud sound + vibrate, strength ∝ speed / impulse', !!a && a.trauma > 0 && a.dust > 0 && a.snd === 'bump' && a.vib === 'thump' && a.vibK > 0.5, a ? `k ${n2(a.k)} trauma ${n2(a.trauma)} dust ${a.dust}` : 'null');
+  fx.reset(); const lo = { ...fx.handle(ev('bump', 1.6, 80), 5) }; fx.reset(); const hi = { ...fx.handle(ev('bump', 3, 300), 5) };
+  check('stronger impact = more shake / dust / vibrate', hi.trauma > lo.trauma && hi.dust >= lo.dust && hi.vibK > lo.vibK, `${n2(lo.trauma)} -> ${n2(hi.trauma)}`);
+  fx.reset(); const huge = fx.handle(ev('rock', 50, 1e6), 9);
+  check('shake clamped (trauma <= shakeMax even for absurd impulses)', huge.trauma <= C.shakeMax + 1e-9 && huge.k === 1, `trauma ${n2(huge.trauma)} <= ${C.shakeMax}`);
+  fx.reset(); const kinds = ['bump', 'droop', 'rock'].map(k => fx.handle(ev(k, 5, 400), 20) && k);
+  check('droop = strap clunk sound, rock = rock hit; each kind fires independently', kinds.join() === 'bump,droop,rock' && fx.handle(ev('droop', 5, 400), 20.03) === null && fx.handle(ev('droop', 5, 400), 20 + T.impact.minGap + 0.001) !== null, kinds.join());
+  fx.reset(); let n = 0; for (let i = 0; i < 100; i++) if (fx.handle(ev('rock', 5, 400), 30 + i * 0.01)) n++;   // 100 events in 1 s
+  check(`throttle: one effect per kind per ${T.impact.minGap * 1000} ms (100 events / 1 s -> ${Math.ceil(1 / T.impact.minGap)} max)`, n >= 10 && n <= Math.ceil(1 / T.impact.minGap) + 1, `${n} of 100`);
+  fx.reset(); check('weak events (k < minK) are dropped; unknown kinds ignored', fx.handle(ev('bump', 0.1, 1), 40) === null && fx.handle({ type: 'impact', kind: 'zzz', speed: 9, impulse: 9 }, 40) === null);
+  // real physics events: a ledge drop must produce a droop/bump effect (event schema still matches the mapping)
+  const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-50, 0.7], [10, 0.7], [10.05, 0], [200, 0]] }] }, { x: 5, y: 0.7 }, VEH_P2.crawler02);
+  Object.assign(car.controls, { throttle: 0.4, range: 'L', fourWD: true }); const fx2 = FX.createImpactFx(); let got = 0, kindsSeen = new Set();
+  run(phys, 8, () => { for (const e of phys.events.splice(0)) if (e.type === 'impact') { const f = fx2.handle(e, phys.time); if (f) { got++; kindsSeen.add(f.snd); } } });
+  check('physics impact events map to effects on a real ledge drop (droop clunk)', got >= 1 && kindsSeen.has('droop'), `${got} effects: ${[...kindsSeen].join()}`);
+  const R = P3R, fxp = R.fx, BLOB = 0;   // renderer K.BLOB
+  for (let i = 0; i < 2000; i++) R._spawn(1, 0, 0, 0, 0, 0, 0, 1, 0.05, 0, 1);
+  check('particle pool never exceeds the tier cap', fxp.n <= R.q.fx, `${fxp.n} <= ${R.q.fx}`);
+  R.fx.n = 0; R.fx.mud = 0; let mudSeen = 0;
+  for (let i = 0; i < 2000; i++) { R._spawn(BLOB, 0, 0, 0, 0, 0, 0, 1, 0.05, 0, 1); mudSeen = R.fx.mud || 0; }
+  check(`mud particle cap ${TUNING.render.mudMax}`, mudSeen <= TUNING.render.mudMax && fxp.n <= R.q.fx, `${mudSeen} mud / ${fxp.n} total`);
+  R.impact({ wheel: 1, trauma: 10, dust: 5 }); check('renderer.impact clamps camera trauma to shakeMax', R.feel.trauma <= C.shakeMax + 1e-9 && R._impDust[1] === 5, `trauma ${n2(R.feel.trauma)}`);
+  const stv = { weightN: 16000, wheels: [0, 1, 2, 3].map(i => ({ load: i === 0 ? 4000 : i === 1 ? 7000 : i === 2 ? 0 : 20000, grounded: i !== 2 })) };
+  for (let i = 0; i < 30; i++) R._sqUpdate(stv, 1 / 60);
+  const q = stv.wheels.map(w => w.sq), Q = T.squash;
+  check(`tyre squash ${Q.min * 100}-${Q.max * 100} % under load: static ~${Q.min * 100} %, heavier up to ${Q.max * 100} % (clamped), airborne 0`,
+    Math.abs(q[0] - Q.min) < 0.003 && q[1] > Q.min && q[1] <= Q.max + 1e-4 && Math.abs(q[3] - Q.max) < 1e-4 && q[2] < 0.001, q.map(n3).join(' '));
+});
+
+// ---- Part 3 (2/3): wheel / mud / dust emission rules, secondary-motion springs --------------------------------------
+test('part 3 visuals: mud spray ∝ slip x depth (L- short clumps, H rooster tail), dust on dry ground, secondary-motion springs', check => {
+  const R = P3R, K = { BLOB: 0, DUST: 1 }, wheelS = (surface, slip, sink = 0.12) => ({ grounded: true, slip, omega: slip / 0.45, radius: 0.45, surface, sink, side: 'L', contacts: [{ x: 0, y: 0, nx: 0, ny: 1 }] });
+  R.surfFx = { mud: { kind: K.BLOB, col: 0, dig: 1 }, bog: { kind: K.BLOB, col: 0, dig: 0.6 }, dirt: { kind: K.DUST, col: 0, dig: 0 } };
+  const emit = (surface, slip, vCap = 16 / 3.6, sink) => {
+    R.fx.n = 0; R.fx.mud = 0; R.fx.acc.fill(0); let n = 0, vx = 0;
+    const v = { angle: 0, vx: 0, vy: 0, winch: {}, wheels: [wheelS(surface, slip, sink), { ...wheelS(surface, 0), grounded: false, contacts: [] }, { ...wheelS(surface, 0), grounded: false, contacts: [] }, { ...wheelS(surface, 0), grounded: false, contacts: [] }], vCap };
+    for (let i = 0; i < 60; i++) { R._emit(v, 1 / 60); }
+    for (let i = 0; i < R.fx.n; i++) vx += Math.abs(R.fx.vx[i]);
+    return { n: R.fx.n, mud: R.fx.mud, vx: R.fx.n ? vx / R.fx.n : 0, vy: (() => { let a = 0; for (let i = 0; i < R.fx.n; i++) a += R.fx.vy[i]; return R.fx.n ? a / R.fx.n : 0; })() };
+  };
+  const s2 = emit('mud', 2), s4 = emit('mud', 4), bog = emit('bog', 4);
+  check('mud spray rate ∝ slip speed (4 m/s ≈ 2x 2 m/s)', s4.mud > 1.5 * s2.mud && s4.mud < 2.6 * s2.mud, `${s2.mud} -> ${s4.mud} clumps/s`);
+  check('mud spray rate ∝ mud depth (dig 1.0 > 0.6)', s4.mud > 1.3 * bog.mud, `${s4.mud} vs ${bog.mud}`);
+  check('no spray below the slip threshold', emit('mud', 0.3).n === 0);
+  const lm = emit('mud', 4, 7 / 3.6), hh = emit('mud', 4, 55 / 3.6);
+  check('L- = short heavy clumps (low, slow), H = long rooster tail (further, higher)', hh.vx > 1.3 * lm.vx && hh.vy > lm.vy, `L- vx ${n2(lm.vx)} vy ${n2(lm.vy)} | H vx ${n2(hh.vx)} vy ${n2(hh.vy)}`);
+  const dust = emit('dirt', 4);
+  check('dust on dry ground when a tyre slips', dust.n > 0 && dust.mud === 0, `${dust.n} puffs`);
+  R.fx.n = 0; R.fx.mud = 0; const flood = { angle: 0, vx: 0, vy: 0, winch: {}, wheels: [0, 1, 2, 3].map(() => wheelS('mud', 40)), vCap: 15 };
+  let peak = 0; for (let i = 0; i < 600; i++) { R._emit(flood, 1 / 60); R._stepFx?.(1 / 60); peak = Math.max(peak, R.fx.mud); }
+  check(`full-throttle mud flood stays inside the pools (mud <= ${TUNING.render.mudMax}, total <= tier cap)`, peak <= TUNING.render.mudMax && R.fx.n <= R.q.fx, `peak mud ${peak}, total ${R.fx.n}/${R.q.fx}`);
+  // secondary motion: antenna whip bends against a forward kick, rings down; crate hops on a vertical kick; clamped, finite
+  R._sec = null; const sv = { angle: 0, vx: 0, vy: 0 }; R._secUpdate(sv, 1 / 60);
+  let tip = 0, ext = 0; for (let i = 0; i < 24; i++) { sv.vx += 0.25; R._secUpdate(sv, 1 / 60); tip = Math.min(tip, R._sec.aX.x); }   // 15 m/s² for 0.4 s
+  for (let i = 0; i < 240; i++) { R._secUpdate(sv, 1 / 60); ext = Math.max(ext, Math.abs(R._sec.aX.x)); }
+  const S = TUNING.fx.sec;
+  check('antenna: leans back (−x) when the truck accelerates, within antMax, then rings down to rest', tip < -0.03 && tip >= -S.antMax - 1e-9 && Math.abs(R._sec.aX.x) < 0.01, `tip ${n3(tip)} m, rest ${n3(R._sec.aX.x)}`);
+  let cy = 0; for (let i = 0; i < 6; i++) { sv.vy += 0.4; R._secUpdate(sv, 1 / 60); if (Math.abs(R._sec.cY.x) > Math.abs(cy)) cy = R._sec.cY.x; } for (let i = 0; i < 300; i++) R._secUpdate(sv, 1 / 60);
+  check('cargo crate bounces on a vertical kick (|y| <= cargoMax) and settles', Math.abs(cy) > 0.005 && Math.abs(cy) <= S.cargoMax + 1e-9 && Math.abs(R._sec.cY.x) < 0.002, `peak ${n3(cy)} m`);
+  check('smoke carried velocity lags the truck (2nd-order) and converges', (() => { R._sec = null; const t = { angle: 0, vx: 0, vy: 0 }; R._secUpdate(t, 1 / 60); t.vx = 10; R._secUpdate(t, 1 / 60); const early = R._sec.mX.x; for (let i = 0; i < 300; i++) R._secUpdate(t, 1 / 60); return early < 3 && Math.abs(R._sec.mX.x - 10) < 0.05; })());
+});
+
+// ---- Part 3 (4/5): audio voicing of impact events (mock AudioContext), mute, per-gear whine, lock / 4WD gating + cues -------
+const AUD = await (async () => {   // recursive-Proxy AudioContext: counts node creation, no sound (node has no WebAudio)
+  const calls = {}, mk = name => new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined : k === Symbol.toPrimitive ? () => 0 : k === 'duration' ? 1 : k === 'getChannelData' ? () => new Float32Array(t.__len || 4800) : mk(name + '.' + String(k))), set: () => true,
+    apply: (t, th, a) => { calls[name] = (calls[name] || 0) + 1; return mk(name + '()'); } });
+  const ctx = new Proxy({ currentTime: 0, sampleRate: 48000, state: 'running' }, { get: (t, k) => k in t ? t[k] : k === 'destination' ? mk('dest') : k === 'createBuffer' ? (c, l, r) => ({ duration: l / r, length: l, sampleRate: r, numberOfChannels: c, getChannelData: () => new Float32Array(l) }) : (...a) => { calls[String(k)] = (calls[String(k)] || 0) + 1; return mk(String(k)); } });
+  const { createAudio } = await import('../engine/audio.js');
+  return { calls, audio: isNode ? createAudio({ context: ctx }) : null };
+})();
+test('part 3 audio + controls: impact sounds (bump thud / strap clunk / rock), mute, gear whine tiers; F-lock needs 4WD, lock engage event, auto-out > 20 km/h', check => {
+  const { calls, audio } = AUD, nodes = () => (calls.createOscillator || 0) + (calls.createBufferSource || 0);
+  audio.unlock();
+  const snd = k => { const n0 = nodes(); const r = audio.impact({ snd: k, k: 0.8 }); return { r, n: nodes() - n0 }; };
+  const b = snd('bump'), d = snd('droop'), r = snd('rock');
+  check('bump-stop thud, droop-strap clunk and rock hit each voice a sound (3 distinct voicings)', b.r && d.r && r.r && b.n > 0 && d.n > 0 && r.n > 0 && !(b.n === d.n && d.n === r.n), `nodes ${b.n} / ${d.n} / ${r.n}`);
+  audio.setMuted(true); const m = snd('bump'); audio.setMuted(false);
+  check('mute silences impacts; unmute restores', m.r === false && m.n === 0 && snd('bump').r === true);
+  const W = TUNING.whine;
+  check('gear whine: clearly different per gear, louder in the low gears, silent in H / N', W['L-'] > W.L && W.L > W['L+'] && W['L+'] > 0 && W.H === 0 && W.N === 0 && W['L-'] / W['L+'] > 1.8, `L- ${W['L-']} L ${W.L} L+ ${W['L+']} H ${W.H}`);
+  // lock gating (vehicle is the authority; HUD mirrors it): F needs 4WD, R free; engage event; auto-out > offKmh, back < onKmh
+  const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, VEH_P2.crawler02); run(phys, 1);
+  const L = TUNING.locks, ev = []; const grab = () => { for (const e of phys.events.splice(0)) ev.push(e.type); };
+  Object.assign(car.controls, { lockF: true, lockR: false, fourWD: false }); run(phys, 0.5, grab); const noF = { lockFOn: car.getState().lockFOn };   // getState() is one reused object
+  car.controls.fourWD = true; run(phys, 0.5, grab); const withF = { lockFOn: car.getState().lockFOn };
+  check('F-lock greyed / inactive without 4WD, engages with 4WD (and fires lock-engage once)', !noF.lockFOn && withF.lockFOn && ev.filter(t => t === 'lock-engage').length === 1, `2WD F ${noF.lockFOn} -> 4WD F ${withF.lockFOn}, events ${ev.filter(t => t === 'lock-engage').length}`);
+  car.controls.lockR = true; car.controls.lockF = false; car.controls.fourWD = false; run(phys, 0.5, grab);
+  check('R lock needs no 4WD', car.getState().lockROn);
+  const chk = (kmh, was) => { car._lockOut = was; car.chassis.setLinearVelocity({ x: kmh / 3.6, y: 0 }); const wv = kmh / 3.6 / CFG.wheels.radius; for (const w of car.wheels) w.body.setAngularVelocity(-wv); run(phys, 0.05, grab); return car.getState().lockAuto; };
+  check(`locks auto-release above ${L.offKmh} km/h (flash flag), stay out until < ${L.onKmh}, back below it`, chk(L.offKmh + 4, false) === true && chk((L.offKmh + L.onKmh) / 2, true) === true && chk(L.onKmh - 6, true) === false, `${chk(24, false)} ${chk(19, true)} ${chk(12, true)}`);
+});
+
+test('part 3 bump-stop events: a 0.9 m drop fires them on most trucks (not only the Jeep), none at gentle driving; cluster ducks', check => {
+  const fxo = FX.createImpactFx(), S = TUNING.fx.sound, row = [], plays = [];
+  for (const [id, cfg] of Object.entries(VEH_P2)) {
+    const lv = { ground: [{ surface: 'rock', points: [[-50, 0.9], [10, 0.9], [10.05, 0], [200, 0]] }] };
+    const { phys: p2, car: c2 } = make(lv, { x: 5, y: 0.9 }, cfg); shiftTo(c2, 'L'); Object.assign(c2.controls, { throttle: 0.5, range: 'L', fourWD: true });
+    const vc = FX.createImpactVoicer(); fxo.reset(); let nb = 0, aud = 0, ducked = 0, kmax = 0;
+    run(p2, 7, () => { for (const e of p2.events.splice(0)) if (e.type === 'impact') { if (e.kind === 'bump') nb++; const f = fxo.handle(e, p2.time); if (f) { kmax = Math.max(kmax, f.k); const pl = vc.plan(f, p2.time, () => 0.5); if (pl) { aud++; if (pl.mul < 1) ducked++; } } } });
+    row.push({ id: id.slice(-2), nb, aud, ducked, kmax }); plays.push(aud);
+  }
+  const fired = row.filter(r => r.nb > 0).length;
+  check('0.9 m ledge drop: bump-stop events on >= 3 of 5 trucks (was the Jeep only)', fired >= 3, row.map(r => `${r.id}:${r.nb}`).join(' '));
+  check('audible impacts per drop <= 6 over all kinds (cooldown + throttle), the later ones ducked ×0.5', Math.max(...plays) <= 6 && row.every(r => r.aud <= 4 || r.ducked >= 1), row.map(r => `${r.id}:${r.aud} (${r.ducked} ducked)`).join(' '));
+  const { phys, car } = make(flat('dirt')); shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.4, range: 'L', fourWD: true }); let n = 0;
+  run(phys, 6, () => { for (const e of phys.events.splice(0)) if (e.type === 'impact' && e.kind === 'bump') n++; });
+  check('no bump events driving gently on flat ground', n === 0, `${n}`);
+});
+
+test('part 3 impact sounds: 4-5 variants per class, pitch ±10 %, per-class cooldown, cluster ducking (x0.5), recorded takes per surface, limiter bus', check => {
+  const S = TUNING.fx.sound; let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  check('every class has 4-5 variants (bump / strap / rock) and a ground layer set per surface (rock / dirt / mud)', ['bump', 'strap', 'rock'].every(c => S.v[c].length >= 4 && S.v[c].length <= 5) && ['rock', 'dirt', 'mud'].every(m => S.under[m].length >= 3), `${['bump', 'strap', 'rock'].map(c => S.v[c].length)}`);
+  const vc = FX.createImpactVoicer(), seen = new Set(), bases = S.v.bump.flat().map(x => x); let t = 0, rep = 0, last = '', dev = 0, devMax = 0;
+  for (let i = 0; i < 80; i++, t += 1) { const p = vc.plan({ snd: 'bump', k: 0.7, mat: 'rock' }, t, rnd); const key = p.layers.map(l => l.take + l.off).join(); seen.add(key); if (key === last) rep++; last = key;
+    const l = p.layers[0], d = Math.min(...bases.filter(x => x[0] === l.take && x[4] === l.off).map(x => Math.abs(l.rate / x[2] - 1))); dev = Math.max(dev, d); if (d > 0.04) devMax++; }
+  check('bump: all 5 variants used, never the same one twice in a row', seen.size >= 5 && rep === 0, `${seen.size} combos, ${rep} repeats`);
+  check('pitch varies within ±10 % of the variant rate (not constant)', dev <= S.pitch + 1e-9 && devMax > 10, `max dev ${(dev * 100).toFixed(1)} %, ${devMax}/80 beyond 4 %`);
+  const peak = (f, now = 0) => { const q = FX.createImpactVoicer(); const p = q.plan(f, now, rnd); return Math.max(...p.layers.map(l => l.g)); };
+  check('volume scales with strength (impulse / speed -> k)', peak({ snd: 'bump', k: 1, mat: 'rock' }) > 1.6 * peak({ snd: 'bump', k: 0.2, mat: 'rock' }), `${peak({ snd: 'bump', k: 0.2 }).toFixed(2)} -> ${peak({ snd: 'bump', k: 1 }).toFixed(2)}`);
+  const timbre = (snd, mat) => { const q = FX.createImpactVoicer(); const p = q.plan({ snd, k: 0.8, mat }, 0, rnd); return p.layers.map(l => l.take).join(); };
+  const tb = { bump: timbre('bump', 'rock'), strap: timbre('droop', 'rock'), rock: timbre('rock', 'rock'), bumpDirt: timbre('bump', 'dirt'), bumpMud: timbre('bump', 'mud'), rockMud: timbre('rock', 'mud') };
+  check('different timbre per class / surface: bump = metal, rock = boulder, dirt under-layer = low-passed boulder, mud = squelch', /metal/.test(tb.bump) && /metal/.test(tb.strap) && /^boulder/.test(tb.rock) && /mud/.test(tb.bumpMud) && /mud/.test(tb.rockMud) && !/mud/.test(tb.bumpDirt) && S.under.dirt.every(v => v[0][3] > 0 && v[0][3] <= 550 && v[0][2] < 0.8), JSON.stringify(tb));
+  const q = FX.createImpactVoicer(), a = q.plan({ snd: 'bump', k: 0.8, mat: 'rock' }, 10, rnd);
+  check('same-class repeat inside the cooldown is dropped, after it plays', q.plan({ snd: 'bump', k: 0.8 }, 10 + S.cool.bump * 0.5, rnd) === null && q.plan({ snd: 'bump', k: 0.8 }, 10 + S.cool.bump + 0.01, rnd) !== null && S.cool.bump >= 0.12 && S.cool.bump <= 0.15, `cool ${S.cool.bump}`);
+  const c = FX.createImpactVoicer(), muls = []; [0, 0.2, 0.4, 0.6, 0.9, 1.1].forEach((tt, i) => muls.push(c.plan({ snd: ['bump', 'rock', 'droop'][i % 3], k: 0.8, mat: 'rock' }, tt, rnd).mul));
+  check('cluster: after 2 impacts within 0.5 s the later ones play at ×0.5; a calm gap restores full level', muls[0] === 1 && muls[1] === 1 && muls[2] === S.cluster.mul && muls[3] === S.cluster.mul && muls[5] === 1, muls.join(' '));
+  const L = S.limiter; check('impact bus has a fast limiter (threshold below 0 dB, ratio >= 8, attack <= 5 ms)', L.thr < -6 && L.ratio >= 8 && L.atk <= 0.005, `${L.thr} dB, ${L.ratio}:1, ${L.atk * 1000} ms`);
+  check('surface classes: rock / mud / dirt', FX.matOf('rock') === 'rock' && FX.matOf('boulder_x') === 'rock' && FX.matOf('mud') === 'mud' && FX.matOf('dirt') === 'dirt' && FX.matOf('gravel') === 'dirt' && FX.matOf('') === 'dirt');
+  const { audio, calls } = AUD; audio.unlock(); audio.reset(); const n0 = (calls.createBufferSource || 0) + (calls.createOscillator || 0);
+  check('audio.impact plays through the planner (sound produced, mute silences)', audio.impact({ snd: 'bump', k: 0.8, mat: 'dirt' }) === true && (calls.createBufferSource || 0) + (calls.createOscillator || 0) > n0);
+});
+
+test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, rocks then settles), idle = chassis still + exhaust cue only', check => {
+  const B = TUNING.fx.body, D = 180 / Math.PI, mk = () => FX.createBodyFx();
+  const base = { on: true, cranking: false, rpm: 800, idleRpm: 800, torque: 0, torqueMax: 400, mass: 1500, speed: 0 };
+  const run1 = (I, secs, each) => { const f = mk(); let t = 0; for (let i = 0; i < secs * 60; i++, t += 1 / 60) { const o = f.step(I, 1 / 60); each && each(o, t); } return f; };
+  // rev tilt: full torque (Te/kg at the reference) -> roll ≈ −revRollDeg (near side up), settles with ≤ ~1 overshoot, no idle shake involved
+  const full = { ...base, rpm: 6000, torque: 0.31 * 1500, torqueMax: 400 }; let minRoll = 0, maxRoll = -9, maxPitch = 0, lift = 0;
+  const f1 = run1(full, 3, o => { minRoll = Math.min(minRoll, o.roll); maxRoll = Math.max(maxRoll, o.roll); maxPitch = Math.max(maxPitch, o.pitch); lift = Math.max(lift, o.dy); });
+  check(`full revs: body rolls near-side UP by ~${B.revRollDeg}° (slight), nose lifts a little, body lifts a few cm`, minRoll * D < -0.75 * B.revRollDeg && minRoll * D > -1.45 * B.revRollDeg && maxPitch > 0 && maxPitch * D < 1.5 && lift > 0.004 && lift < 0.04, `roll ${n2(minRoll * D)}°, pitch ${n2(maxPitch * D)}°, lift ${n3(lift)} m`);
+  check('settles to a steady tilt (no sustained oscillation)', Math.abs(f1.out.roll * D + B.revRollDeg) < 0.5, `end roll ${n2(f1.out.roll * D)}°`);
+  const tilt = (torque, mass) => { let m = 0; run1({ ...full, torque, mass }, 2, o => { m = Math.min(m, o.roll); }); return -m * D; };
+  const buggy = tilt(420, 900), bogger = tilt(520, 2300), truggy = tilt(420, 1350);
+  check('vehicle-appropriate: light high-torque Buggy rocks most, heavy Bogger least, Truggy between', buggy > truggy && truggy > bogger && buggy <= B.revRollDeg * B.fMax * 1.4, `Buggy ${n2(buggy)}°, Truggy ${n2(truggy)}°, Bogger ${n2(bogger)}°`);
+  check('no torque (engine off / idle) = no tilt', (() => { let m = 0; run1({ ...base, on: false, torque: 300 }, 2, o => { m = Math.max(m, Math.abs(o.roll)); }); return m < 1e-9; })());
+  // idle: chassis exactly still (dy / roll / pitch = 0 at idle, cranking, revved w/o torque); only the exhaust cue `idle` moves
+  const amp = (I, secs = 4) => { let c = 0, e = 0; run1(I, secs, (o, t) => { if (t > 1) { c = Math.max(c, Math.abs(o.dy), Math.abs(o.roll), Math.abs(o.pitch)); e = Math.max(e, Math.abs(o.idle)); } }); return { chassis: c, idle: e }; };
+  const idle = amp(base), off = amp({ ...base, on: false }), revved = amp({ ...base, rpm: 3000 }), moving = amp({ ...base, speed: 6 }), crank = amp({ ...base, on: false, cranking: true });
+  check('idle / cranking / off: chassis exactly still (0 px), no idle shake', idle.chassis === 0 && crank.chassis === 0 && off.chassis === 0, `chassis idle ${idle.chassis} crank ${crank.chassis}`);
+  check('idle exhaust cue: present at idle, gone when off, fades with revs, less while driving, stronger cranking', idle.idle > 0.3 && off.idle < 1e-6 && revved.idle < 0.35 * idle.idle && moving.idle < 0.75 * idle.idle && crank.idle > idle.idle, `idle ${n2(idle.idle)} off ${n2(off.idle)} 3000 rpm ${n2(revved.idle)} moving ${n2(moving.idle)} crank ${n2(crank.idle)}`);
+  const big = amp({ ...base, torqueMax: 520 }), small = amp({ ...base, torqueMax: 300 });
+  check('bigger engines wobble the exhaust more', big.idle > small.idle, `${n2(big.idle)} vs ${n2(small.idle)}`);
+  const a = run1({ ...base }, 2).out, b = run1({ ...base }, 2).out;
+  check('deterministic (replays identical)', a.dy === b.dy && a.roll === b.roll);
+});
+
+test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dust / debug overlay draw without errors, pools stay in caps', check => {
+  const R = P3R, lv = LEVELS_P2.level01;
+  for (const id of ['crawler02', 'crawler05']) {
+    const cfg = VEH_P2[id], ph = new PhysicsWorld(lv), car = new Vehicle(ph, cfg, lv.spawn);
+    R.setAtmosphere('day'); R.setLevel({ ...ph.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); R.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    car.startEngine(); Object.assign(car.controls, { throttle: 0.6, range: 'L', fourWD: true });
+    let err = null, dyn;
+    for (let f = 0; f < 40 && !err; f++) {
+      ph.step(1 / 60); dyn = ph.getDynamic(dyn);
+      if (f === 10) R.impact({ wheel: 1, trauma: 0.3, dust: 6, kind: 'bump', k: 0.7 });
+      try { R.draw({ vehicle: car.getState(), dyn, debug: f > 25, cam: f < 20 ? '2D' : '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: ph.time, physMs: 1, physPeak: 2 } }); } catch (e) { err = e; }
+    }
+    check(`${id}: 40 frames (2D then 2.5D, debug overlay) draw without errors; squash + antenna state live`, !err && R._sec && R._sqS && R.fx.n <= R.q.fx, err ? String(err.stack).split('\n').slice(0, 3).join(' | ') : `fx ${R.fx.n}/${R.q.fx}`);
+  }
+});
+
+// ---- spec-00 level-system prep: controls, checkpoints, rough, water, props, signs (levels/dev_prep.json) ----------------
+const DEV = await loadJSON('../levels/dev_prep.json');
+const ROUGH = await import('../engine/rough.js');
+const { valueNoise: PHYS_VN } = await import('../engine/trail.js');
+const { ICONS } = await import('../engine/icons.js');
+/** Simple dev-level driver: the glue's lock path (enforce every step), gas `gas`, the wanted gear or the nearest unlocked one
+ *  (lifts while an H <-> L shift is pending), 4WD + lockers once unlocked; each(s, i) per step (false = stop). */
+function devDrive(lv, cfg, { gas = 0.5, want = 'L', spawn = lv.spawn, each, secs = 120, fourWD = true } = {}) {
+  const { phys, car } = make(lv, spawn, cfg), c = car.controls, locks = new LX.ControlLocks(lv.controls), unlockAt = {};
+  const ctl = speed => { if (fourWD) crawlCtl(locks, c, speed); else locks.enforce(c); c.range = botGear(locks, want); };
+  ctl(0); car._shift(0);
+  run(phys, secs, i => {
+    const s = car.getState();
+    for (const id of locks.update(s.x)) unlockAt[id] = s.x;
+    ctl(s.speed); c.throttle = car.pendingRange ? 0 : gas;
+    if (!s.engineOn && !s.hardcore.cranking && !s.hardcore.dry && !s.hardcore.water) car.startEngine();
+    return each ? each(s, i, { phys, car, locks }) : undefined;
+  });
+  return { phys, car, locks, unlockAt };
+}
+const VEH_ALL = {};
+for (const id of ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05']) VEH_ALL[id] = await loadJSON(`../vehicles/${id}.json`);
+
+test('spec-00 controls: locked controls do nothing, unlocks fire at their x (truck centre) and survive a checkpoint respawn', check => {
+  const L = new LX.ControlLocks(DEV.controls), seq = [39.9, 39.99, 40.0, 41, 94.99, 95.2, 120].map(x => [x, L.update(x).slice()]);
+  check('unit: L- L L+ unlock on the first x >= 40, 4WD + lockers at 95, each once; winch stays locked',
+    !seq[0][1].length && !seq[1][1].length && seq[2][1].join() === 'L-,L,L+' && !seq[3][1].length && !seq[4][1].length && seq[5][1].join() === '4wd,lockR,lockF' && L.isLocked('winch'),
+    seq.map(([x, u]) => `${x}:${u.join('/') || '-'}`).join(' '));
+  const none = new LX.ControlLocks(undefined), done = new LX.ControlLocks(DEV.controls, true);
+  check('no controls key (every shipped level) / unlocksDone flag = nothing locked', !none.locked.size && !done.locked.size && ['level01', 'level02', 'level03', 'level05'].every(id => !LEVELS_P2[id].controls));
+  // pressing every locked control each frame (the glue path: HUD state -> controls -> enforce) == never pressing them
+  const press = (mash) => {
+    const { phys, car } = make(DEV, DEV.spawn, CFG), c = car.controls, lk = new LX.ControlLocks(DEV.controls);
+    run(phys, 3, () => { c.throttle = 0.4; if (mash) Object.assign(c, { fourWD: true, lockF: true, lockR: true, winch: 1, gate: 'L-' }); else c.gate = 'H'; lk.update(car.getState().x); lk.enforce(c); });
+    const s = car.getState(); return { h: phys.hash(), s };
+  };
+  const a = press(false), b = press(true);
+  check('pressing locked 4WD / lockers / winch / L- changes nothing (identical world hash, 2WD H)', a.h === b.h && !b.s.fourWDOn && !b.s.lockFOn && !b.s.lockROn && b.s.gear === 'H' && !b.s.winch.attached, `hash ${a.h} vs ${b.h}, gear ${b.s.gear}`);
+  // driving it: the unlock fires at the right x; the drive then uses it (L, then 4WD + lockers)
+  let snap0 = null, used = {};
+  const r = devDrive(DEV, CFG, { secs: 70, each: (s, i, { car, locks }) => {
+    if (i === 0) snap0 = { car: car.checkpointState(), locked: locks.snapshot() };
+    if (s.gear === 'L') used.L = used.L ?? s.x;
+    if (s.fourWDOn) used.fourWD = used.fourWD ?? s.x;
+    if (s.x > 100) return false;
+  } });
+  const step = 0.05;                                                 // < 1 base step of travel at crawl speed
+  check('unlock fires the first frame the truck centre passes x (L at 40, 4WD at 95); then the truck uses it',
+    r.unlockAt.L >= 40 && r.unlockAt.L < 40 + step && r.unlockAt['4wd'] >= 95 && r.unlockAt['4wd'] < 95 + step && used.L > 40 && used.fourWD > 95,
+    `unlock L ${n3(r.unlockAt.L)} 4wd ${n3(r.unlockAt['4wd'])}, in L from ${n2(used.L)}, 4WD on from ${n2(used.fourWD)}`);
+  // respawn to the spawn snapshot (all locked then): unlocks are permanent for the run
+  r.locks.restore(snap0.locked); r.car.respawn(snap0.car, DEV.spawn.x);
+  check('unlocks survive a checkpoint respawn (restoring an earlier snapshot never re-locks)', !r.locks.isLocked('L') && !r.locks.isLocked('4wd') && r.locks.isLocked('winch'), `locked after respawn: ${r.locks.snapshot().join(',')}`);
+});
+
+test('spec-00 checkpoints: passing one snapshots the truck; hold-RESET respawn restores x +- 0.5 m and the exact snapshot', check => {
+  const ck = LX.checkCheckpoints(DEV);
+  check('content validator: dev_prep checkpoints on slopes <= 8°, nothing rough / wet / soft / no log within 3 m', ck.length === 2 && ck.every(c => c.ok), ck.map(c => `x ${c.x} ${n2(c.slope)}° ${c.why.join('/')}`).join(', '));
+  const bad = LX.checkCheckpoints({ ...DEV, checkpoints: [{ x: 58 }, { x: 150 }] });
+  check('validator flags a checkpoint in the ford and one in a rough zone', bad.every(c => !c.ok), bad.map(c => c.why.join('/')).join(' | '));
+  let cp = null, idx = -1;
+  const cps = DEV.checkpoints;
+  const r = devDrive(DEV, CFG, { secs: 90, each: (s, i, { car, locks }) => {
+    while (idx + 1 < cps.length && s.x >= cps[idx + 1].x) { idx++; cp = { car: car.checkpointState(), locked: locks.snapshot(), at: s.x }; }
+    if (s.x > 126) return false;
+  } });
+  const { phys, car } = r;
+  // wreck it a bit and change the drive selection, then hold-RESET
+  Object.assign(car.hc, { body: 0.5, engine: 0.7 }); car.hc.shock[1] = 0.6; car.hc.fuel -= 0.15; Object.assign(car.controls, { fourWD: false, lockF: false, lockR: false, range: 'H' });
+  run(phys, 1);
+  car._stall('lug'); run(phys, 0.5);                                  // engine dead before the hold-RESET
+  const offBefore = !car.engineRunning();
+  r.locks.restore(cp.locked); car.respawn(cp.car);
+  const runAt0 = car.engineRunning() && !(car.hc.crank > 0);
+  const now = car.checkpointState(), same = JSON.stringify({ ...now, x: 0 }) === JSON.stringify({ ...cp.car, x: 0 });
+  let dmg = 0; run(phys, 2, () => { dmg = Math.max(dmg, car.hc.body - cp.car.hc.body); });
+  check('respawn always starts with the engine running (stalled before, running at once, no crank, still running 2 s later)',
+    offBefore && runAt0 && car.engineRunning(), `off before ${offBefore}, running at respawn ${runAt0}, after 2 s ${car.engineRunning()}`);
+  const s = car.getState();
+  check('snapshot restored exactly (fuel, every damage / heat value, 4WD + lockers, requested + committed gear)', same,
+    `fuel ${n3(cp.car.hc.fuel)} -> ${n3(now.hc.fuel)}, body ${n2(now.hc.body)}, 4WD ${now.fourWD}, gear ${now.cRange}`);
+  check('respawned at the checkpoint x +- 0.5 m, on 4 wheels, upright, mid-lane, no impact damage while settling', Math.abs(s.x - cp.car.x) <= 0.5 && s.wheels.every(w => w.grounded) && Math.abs(s.angle) < 0.2 && Math.abs(s.z) < 0.05 && dmg === 0,
+    `checkpoint x ${n2(cp.car.x)} (passed at ${n2(cp.at)}), now x ${n2(s.x)}, z ${n3(s.z)}, angle ${n2(s.angle * 57.3)}°`);
+});
+
+test('spec-00 rough: deterministic, no collider face over 45°, no step at zone edges, adaptive 1 cm collider; builds fast, step <= +30 %', check => {
+  const A = ROUGH.buildRough(DEV.rough), B = ROUGH.buildRough(clone(DEV.rough));
+  let same = true, edge = 0;
+  for (let x = 120; x < 290; x += 0.037) for (const z of [-1.2, -0.8, 0, 0.5, 0.8, 1.6]) if (ROUGH.roughAt(A, x, z) !== ROUGH.roughAt(B, x, z)) same = false;
+  for (const Z of A) for (const z of [-0.8, 0, 0.8]) edge = Math.max(edge, Math.abs(ROUGH.roughAt(A, Z.x0 + 1e-4, z)), Math.abs(ROUGH.roughAt(A, Z.x1 - 1e-4, z)));
+  // the real tyre-lane colliders of two separate worlds: identical vertices; steepest face inside the rough zones (+ micro-noise)
+  const lanes = () => { const ph = new PhysicsWorld(DEV), out = []; for (const z of [-0.8, 0, 0.8, 1.3]) { const ln = ph.addLane(z, 0.4); out.push(ln.chains.flatMap(c => c ? c.shape.m_vertices.map(v => [v.x, v.y]) : [])); } return out; };
+  const L1 = lanes(), L2 = lanes();
+  let vsame = JSON.stringify(L1) === JSON.stringify(L2), steep = 0, nIn = 0, len = 0;
+  for (const V of L1) for (let i = 1; i < V.length; i++) {
+    const [ax, ay] = V[i - 1], [bx, by] = V[i];
+    if (!DEV.rough.some(q => ax >= q.x0 - 2 && bx <= q.x1 + 2) || bx - ax < 1e-6) continue;
+    steep = Math.max(steep, Math.atan2(Math.abs(by - ay), bx - ax) * 180 / Math.PI);
+    if (DEV.rough.some(q => ax >= q.x0 && bx <= q.x1)) { nIn++; len += bx - ax; }
+  }
+  // adaptive vertices: the physics fit (knot heights, linear between) stays within ROUGH.tol of the true shape at every z, and
+  // every knot is a lane vertex (so the collider line IS the fit, + micro-noise sampled at its vertices)
+  let fitErr = 0, miss = 0, knots = 0;
+  for (let x = 120; x < 290; x += 0.0071) for (const z of [-2.1, -1.2, -0.8, -0.4, 0, 0.3, 0.8, 1.4, 1.9]) fitErr = Math.max(fitErr, Math.abs(ROUGH.roughAt(A, x, z) - ROUGH.roughFitAt(A, x, z)));
+  const vx = new Set(L1[0].map(v => v[0].toFixed(6)));
+  for (const Z of A) for (const x of Z.kx) { knots++; if (!vx.has(x.toFixed(6)) && x > Z.x0 && x < Z.x1) miss++; }
+  check('same seed + input = same heights (two builds, two physics worlds)', same && vsame);
+  check('no collider face steeper than 45° in or around the rough zones (rough + 1-3 cm micro-noise)', steep <= 45 && nIn > 200, `steepest ${n2(steep)}° over ${nIn} edges`);
+  check('adaptive rough vertices: fit within 1 cm of the true bumps at every lane z, every knot a lane vertex, fewer than a 0.1 m grid',
+    fitErr <= ROUGH.ROUGH.tol + 1e-9 && miss === 0 && nIn < len / 0.1, `max error ${(fitErr * 100).toFixed(2)} cm, ${knots} knots (${miss} missing), ${nIn} lane edges over ${n2(len)} m = ${n3(len / nIn)} m mean (0.1 m grid: ${Math.ceil(len / 0.1)})`);
+  check('no step at zone edges (heights fade to 0 at x0 / x1)', edge < 1e-3, `edge height ${edge.toExponential(1)} m`);
+  const sty = A.map(Z => `${Z.style} peak ${n3(Math.max(...Z.C, ...Z.L, ...Z.R))} m, ${Z.crests.length} crests`);
+  check('three styles build (lumps / wave / roots), peaks <= amp', A.length === 3 && A.every((Z, i) => Math.max(...Z.C, ...Z.L, ...Z.R) <= DEV.rough[i].amp + 1e-6), sty.join('; '));
+  // perf: 900 m dummy level with 60 % of its length rough: world + truck build time; sim step vs the same level smooth (report)
+  const pts = []; for (let x = -20; x <= 900; x += 4) pts.push([x, x < 10 ? 0 : 0.8 * Math.sin(x / 23) + 0.4 * Math.sin(x / 7.3)]);
+  const base = { name: 'perf', gravity: [0, -9.81], spawn: { x: 0, y: 0 }, finish: { x: 890 }, ground: [{ surface: 'dirt', points: pts }] };
+  const rough = Array.from({ length: 9 }, (_, k) => ({ x0: 30 + k * 96, x1: 90 + k * 96, amp: 0.18, wave: 1.2, laneBias: 0.7, style: ['lumps', 'wave', 'roots'][k % 3], seed: k + 1 }));
+  const bench = lv => { const t0 = now(), ph = new PhysicsWorld(lv), car = new Vehicle(ph, CFG, lv.spawn), tb = now() - t0; car.startEngine();
+    Object.assign(car.controls, { fourWD: true, lockF: true, lockR: true }); shiftTo(car, 'L'); car.controls.throttle = 0.6;
+    run(ph, 8); const t1 = now(); run(ph, 20); return { tb, ms: (now() - t1) / (20 * SPS), x: car.getState().x }; };
+  bench(base); bench({ ...base, rough });                            // warm-up (JIT)
+  const SM = [], RG = []; for (let k = 0; k < 3; k++) { SM.push(bench(base)); RG.push(bench({ ...base, rough })); }   // interleaved: drift hits both
+  const med = a => a.map(b => b.ms).sort((p, q) => p - q)[1], sm = { ms: med(SM), tb: SM[0].tb }, rg = { ms: med(RG), tb: RG[0].tb, x: RG[0].x };
+  check('900 m level, 60 % rough: world + truck build < 1.5 s; sim step (median of 3, in the first rough zone) <= +30 % over smooth',
+    rg.tb < 1500 && rg.ms <= 1.3 * sm.ms && rg.x > 45,
+    `build ${rg.tb.toFixed(0)} ms (smooth ${sm.tb.toFixed(0)}); step ${n3(rg.ms)} ms vs smooth ${n3(sm.ms)} ms = ${((rg.ms / sm.ms - 1) * 100).toFixed(0)} % more (to x ${n2(rg.x)})`);
+});
+
+test('spec-00 water: grip drops with depth, buoyancy at the box, intake under water stalls; the 0.45 m dev ford stalls no rig', check => {
+  const pool = y => ({ name: 'pool', gravity: [0, -9.81], spawn: { x: 0, y: 0 }, ground: [{ surface: 'dirt', points: [[-50, 0], [200, 0]] }], water: y == null ? [] : [{ x0: -50, x1: 200, y }] });
+  const R = CFG.wheels.radius, rows = [];
+  for (const y of [null, R * 0.5, R, 2 * R]) {
+    const { phys, car } = make(pool(y), { x: 0, y: 0 }); run(phys, 1.5);
+    const g = mean(car.wheels.map(w => w.tire.grip / (car._grip * (1 + TUNING.variance.muJitter * PHYS_VN(w.body.getPosition().x / TUNING.variance.muWave, 7.3 * car.wheels.indexOf(w) + 0.5)))));
+    const s = car.getState(); rows.push({ y, g, d: s.wade ? mean(s.wade.depth) : 0 });
+  }
+  const want = r => 1 - TUNING.water.grip * r.d / (2 * R);
+  check(`grip multiplier = 1 - ${TUNING.water.grip} d/2r per wheel, falling with depth`, rows.every(r => Math.abs(r.g - want(r)) < 0.01) && rows[1].g < rows[0].g && rows[2].g < rows[1].g && rows[3].g < rows[2].g,
+    rows.map(r => `d ${n2(r.d)} m: x${n3(r.g)}`).join(', '));
+  const deep = make(pool(2.4), { x: 0, y: 0 }); let load = 0; run(deep.phys, 2); for (const w of deep.car.wheels) load += w.load;
+  const sd = deep.car.getState(), ev = deep.phys.events.filter(e => e.type === 'stall');
+  check('intake under water: the running engine stalls (cause water, hc.water flag); the fully submerged box carries ~35 % of the weight',
+    sd.hardcore.stalled && sd.hardcore.water && ev.some(e => e.cause === 'water') && Math.abs(load / deep.car.weight - (1 - TUNING.water.buoy)) < 0.05,
+    `stall ${ev.map(e => e.cause)}, wheel load ${n2(load / deep.car.weight)} x weight, sub ${n2(sd.wade.sub)}`);
+  const half = make(pool(1.5), { x: 0, y: 0 }); run(half.phys, 2);
+  check('chassis box partly under (no intake): running, buoyant, no fake pitch (level as when dry)', half.car.engineRunning() && half.car.getState().wade.sub > 0.2 && Math.abs(half.car.getState().angle - make(pool(null), { x: 0, y: 0 }).car.getState().angle) < 0.01);
+  // the dev ford (12 m, 0.45 m deep): every truck crosses it in L (2WD: 4WD is still locked there) without stopping, no stall;
+  // stopped in the middle it drives out in L with 4WD
+  const f0 = DEV.water[0], rs = [];
+  for (const [id, cfg] of Object.entries(VEH_ALL)) {
+    let vmin = 99, st = false, dmax = 0, out = false;
+    devDrive(DEV, cfg, { secs: 50, spawn: { x: 30, y: groundY(DEV, 30) }, each: s => {
+      if (s.x > f0.x0 && s.x < f0.x1) vmin = Math.min(vmin, s.speed);
+      if (s.hardcore.stalled) st = true; if (s.wade) dmax = Math.max(dmax, ...s.wade.depth);
+      if (s.x > f0.x1 + 6) { out = true; return false; }
+    } });
+    const mid = (f0.x0 + f0.x1) / 2, { car } = make({ ...DEV, controls: undefined }, { x: mid, y: groundY(DEV, mid) }, cfg);
+    Object.assign(car.controls, { fourWD: true }); shiftTo(car, 'L'); car.controls.throttle = 0.6;
+    let esc = false; run(car.phys, 30, () => { if (car.getState().x > f0.x1 + 4) { esc = true; return false; } });
+    rs.push({ id, out, st, vmin, dmax, esc, stuckAt: car.getState().x });
+  }
+  check('0.45 m dev ford: every truck crosses in L without stopping or stalling; stopped mid-ford, L + 4WD drives out',
+    rs.every(r => r.out && !r.st && r.vmin > 0.1 && r.esc), rs.map(r => `${r.id} ${r.out ? 'ok' : 'STUCK'} vmin ${n2(r.vmin * 3.6)} km/h${r.st ? ' STALL' : ''} wheel ${n2(r.dmax)} m, mid-ford ${r.esc ? 'out' : 'stuck x ' + n2(r.stuckAt)}`).join('; '));
+});
+
+test('spec-00 props + signs: visual only (zero physics bodies), deterministic fill + clear ranges, validators, render smoke', check => {
+  const strip = { ...DEV, props: undefined, propFill: undefined, propClear: undefined, signs: undefined, scenery: undefined };
+  const bodies = lv => { const ph = new PhysicsWorld(lv); new Vehicle(ph, CFG, lv.spawn); return ph.world.getBodyCount(); };
+  check('props / propFill / signs create zero bodies', bodies(DEV) === bodies(strip), `${bodies(DEV)} vs ${bodies(strip)}`);
+  const P = LX.buildProps(DEV), P2 = LX.buildProps(clone(DEV));
+  const inClear = P.filter(p => p.fill && DEV.propClear.some(c => p.x >= c.x0 && p.x <= c.x1 && c.layers.includes(p.layer)));
+  const edgeH = Math.max(...P.filter(p => /edge/.test(p.layer)).map(p => LX.PROP_KINDS[p.kind].h * p.s));
+  check('propFill deterministic, never inside a propClear range for its layer, edge props <= the smallest wheel radius',
+    JSON.stringify(P) === JSON.stringify(P2) && !inClear.length && edgeH <= LX.EDGE_MAX_H + 1e-9 && P.length > 100, `${P.length} props, tallest edge prop ${n2(edgeH)} m`);
+  const sg = LX.checkSigns(DEV, ICONS), bad = LX.checkSigns({ signs: [{ x: 1, layer: 'near', icon: 'nope', text: 'THIRTEEN CHAR' }, { x: 2, layer: 'far', icon: 'flag', text: 'lower' }] }, ICONS);
+  check('signs validator: text <= 12 uppercase, icon exists, layer edgeFar | far (dev signs pass, bad ones flagged)', sg.length === 2 && sg.every(g => g.ok) && bad.every(g => !g.ok), bad.map(g => g.why.join('/')).join(' | '));
+  // stub-canvas render smoke at the props / signs / ford / rough spots, 2D + 2.5D
+  const R = P3R; let err = null, fade = null, drawn = 0;
+  for (const x of [47, 58, 92, 118, 150, 195, 255]) {
+    const ph = new PhysicsWorld(DEV), car = new Vehicle(ph, CFG, { x, y: groundY(DEV, x) });
+    R.setAtmosphere('day'); R.setLevel({ ...ph.getStatic(), logDefs: DEV.logs || [], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look }); R.setCheckpoints(DEV.checkpoints);
+    let dyn; car.startEngine();
+    for (let f = 0; f < 24 && !err; f++) {
+      ph.step(1 / 60); dyn = ph.getDynamic(dyn);
+      if (f === 5) R.checkpointPass(0);
+      try { R.draw({ vehicle: car.getState(), dyn, cam: f < 6 ? '2D' : '2.5D', dt: 1 / 60, info: {} }); drawn++; } catch (e) { err = e; }
+    }
+    if (x === 92) fade = R.props.find(p => p.layer === 'near' && p.x === 92).a;
+  }
+  check('2D + 2.5D frames with props, signs, checkpoint flags, water and rough decor draw without errors; a tall near prop over the truck fades to ~30 %',
+    !err && drawn === 7 * 24 && fade != null && fade < 0.4 && R.signs.length === 2 && R.water.length === 1 && R.rough.length === 3,
+    err ? String(err.stack).split('\n').slice(0, 3).join(' | ') : `${drawn} frames, near pine alpha ${n2(fade)}`);
+});
+
+// ---- summary -----------------------------------------------------------------------------------
+const failed = results.filter(r => !r.ok);
+out('');
+out(`${results.length - failed.length}/${results.length} tests passed${failed.length ? ' — FAILED: ' + failed.map(f => f.name).join('; ') : ''}`);
+if (isNode) process.exitCode = failed.length ? 1 : 0;
+export { results };
