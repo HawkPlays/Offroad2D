@@ -80,7 +80,8 @@
     const BEST_KEY = 'o2d.bests';
     const loadBests = () => { try { const b = JSON.parse(store.get(BEST_KEY) || '{}'); return b && typeof b === 'object' ? b : {}; } catch (_) { return {}; } };
     const hud = createHud($('hud'), {
-      onRecover: () => { if (!car) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); } recoverRun(); },
+      onRecover: () => { if (!car) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
+        if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); } recoverRun(); },
       onFailReset: () => { if (!car) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } failed = null; recoverRun(); },
       onRestart: () => { if (!car) return; start(); hud.toast(T.restart); },
       onPlayAgain: () => start(),
