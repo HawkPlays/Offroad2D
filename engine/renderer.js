@@ -1659,9 +1659,10 @@ export class Renderer {
   _tz(lz) {
     const t = this._T;
     this._z(0);
-    if (!t.sr) { this.ctx.transform(t.a, t.b, 0, 1, t.xc * (1 - t.a) + t.zc * C30 + lz * t.bx, -t.b * t.xc - t.zc * S30 + lz * t.by); return; }
-    // edge tip-over roll r about the truck's long axis at chassis height yA: y' = yA + (y - yA)cos r - lz sin r, depth' = lz cos r + (y - yA) sin r
-    const sr = t.sr, cr = t.cr, yA = t.yA, e0 = t.xc * (1 - t.a) + t.zc * C30, f0 = -t.b * t.xc - t.zc * S30, d = cr + sr * t.by;
+    if (!t.sr) { this.ctx.transform(t.a, t.b, 0, 1, t.xc * (1 - t.a) + t.zc * C30 + lz * t.bx, -t.b * t.xc - t.zc * S30 + lz * t.by + t.dy); return; }
+    // edge tip-over roll r about the truck's long axis at chassis height yA: y' = yA + (y - yA)cos r - lz sin r, depth' = lz cos r + (y - yA) sin r;
+    // + dy (vehicle rollDy): the axis drops as the truck pivots about the rim edge
+    const sr = t.sr, cr = t.cr, yA = t.yA, e0 = t.xc * (1 - t.a) + t.zc * C30, f0 = -t.b * t.xc - t.zc * S30 + t.dy, d = cr + sr * t.by;
     this.ctx.transform(t.a, t.b, sr * t.bx, d, e0 + lz * cr * t.bx - yA * sr * t.bx, f0 + yA - lz * sr + lz * cr * t.by - yA * d);
   }
 
@@ -1679,7 +1680,7 @@ export class Renderer {
     t.a = c + s * C30; t.b = -s * S30; t.bx = C30 * c - s; t.by = -c * S30; t.xc = v.x; t.zc = v.z || 0;
     t.Dx = t.bx / t.a; t.Dy = t.by - t.b * t.Dx;                     // local depth vector in pre-transform coords
     t.cy = c; t.sy = s; t.ang = v.angle;
-    const r = v.roll || 0; t.sr = Math.abs(r) > 1e-4 ? Math.sin(r) : 0; t.cr = Math.cos(r); t.yA = v.y;   // edge tip-over roll (_tz)
+    const r = v.roll || 0; t.r = r; t.sr = Math.abs(r) > 1e-4 ? Math.sin(r) : 0; t.cr = Math.cos(r); t.yA = v.y; t.dy = v.rollDy || 0;   // edge tip-over roll (_tz)
     if (t.sr) this._rollDz(t);
     // body roll (render only: physics is planar): solid axles tilt with the lane heights under their tyres (left vs right
     // hub height); the sprung body follows BODY_ROLL of the mean axle tilt. Far side (lz < 0) higher = positive roll.
@@ -1690,7 +1691,8 @@ export class Renderer {
       if (nl && nr && hl > 0) { d += Math.atan2(yl / nl - yr / nr, 2 * hl); n++; }
     }
     const phy = v.bodyRoll != null;                                   // Part 2: physics body roll (vehicle sRoll) replaces the render-only estimate
-    const brT = t.sr ? 0 : phy ? clamp(v.bodyRoll, -0.45, 0.45) : n ? clamp(BODY_ROLL * d / n, -0.35, 0.35) : 0;
+    // (physics body roll is held while tipping: the sprung parts draw edge roll + body roll, so the lean carries into the tip)
+    const brT = phy ? clamp(v.bodyRoll, -0.45, 0.45) : t.sr ? 0 : n ? clamp(BODY_ROLL * d / n, -0.35, 0.35) : 0;
     // the sprung body lags the axles and sways past them before it settles (~1.4 Hz, under-damped): mass, not a rigid toy
     const S = this._brS || (this._brS = { x: brT, v: 0 }), dt = this._fdt || 0;
     if (t.sr || this.showroom || phy) { S.x = brT; S.v = 0; }
@@ -2862,7 +2864,7 @@ export class Renderer {
         ctx.fillStyle = '#3a3c41'; ctx.beginPath(); ctx.arc(x, y, 0.17, 0, TAU); ctx.fill();
       }
       const sr0 = tf.sr, cr0 = tf.cr, Dx0 = tf.Dx, Dy0 = tf.Dy;      // body roll: the sprung parts tilt, hubs / axles don't
-      if (tf.br) { tf.sr = Math.sin(tf.br); tf.cr = Math.cos(tf.br); tf.Dx = Dx0; tf.Dy = Dy0; this._rollDz(tf); this._dz = [tf.Dx, tf.Dy]; }
+      if (tf.br) { const rb = (tf.r || 0) + tf.br; tf.sr = Math.sin(rb); tf.cr = Math.cos(rb); tf.Dx = Dx0; tf.Dy = Dy0; this._rollDz(tf); this._dz = [tf.Dx, tf.Dy]; }
       this._body3(v);                                                // (rolled depth vector: caps, rig decor and the window agree)
       tf.sr = sr0; tf.cr = cr0; tf.Dx = Dx0; tf.Dy = Dy0;
       this._dz = D0; this._z(0);

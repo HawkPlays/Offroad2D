@@ -2,7 +2,7 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
-import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise, buildEdges, edgeTypeAt, edgeHasLip } from './trail.js';
+import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise, buildEdges, edgeTypeAt, edgeHasLip, edgeOffset } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
@@ -438,8 +438,12 @@ export class PhysicsWorld {
     const T = TRAIL, Z = this.dyZones, z = lane.z, w = lane.w, xf = this.groundBody.getTransform(), bp = this.world.m_broadPhase;
     // a yawed / steered tyre meets a shelf or step with its footprint line: zones sampled at z + (x − hub x)·tan heading, |dx| ≤ R
     const th = lane.h ? Math.tan(lane.h) : 0, lx = lane.x, lr = lane.r || 0;
-    const lipOn = lane.foot !== false && edgeHasLip(this.edgeTypeAt(lane.x, z)), R = this.rough;
+    const lipOn = edgeHasLip(this.edgeTypeAt(lane.x, z)), R = this.rough;
     const hwT = Math.max(0, w / 2 - T.treadIn);
+    // drop past the rim: instant going out (the tyre just hangs), rising back from riseFrom at most riseV (a hanging tyre steered back
+    // in is lifted by the rim, not teleported up through it); a full refill (lane placed) or lane.drop cleared (reset) snaps
+    const d0 = lane.belly ? 0 : edgeDrop(T, z), dPrev = lane.drop;
+    const drop = lane.drop = xl <= -INF || !(dPrev >= 0) || d0 >= dPrev ? d0 : Math.max(d0, Math.min(dPrev, TUNING.tip.riseFrom) - TUNING.tip.riseV * FIXED_DT);
     let ext = -1;                                                    // planck aabbExtension to restore (lane edges re-fatten by LANE_AABB only)                      // tread edges sample raised zones (see laneOffset)                    // edge lip under the whole tread, not just its centre line
     for (let r = 0; r < lane.chains.length; r++) {
       const c = lane.chains[r];
@@ -452,9 +456,9 @@ export class PhysicsWorld {
       let lo = n, top = -1;
       for (i = Math.max(0, i - 1); i < n; i++) {   // + the vertex on each side: a long edge through the window moves whole
         const zq = th ? z + Math.max(-lr, Math.min(lr, x[i] - lx)) * th : z;
-        if (lane.belly) {                                            // chassis belly: highest surface across its width (no ruts / drop)
-          let m = 0;
-          for (let k = -2; k <= 2; k++) m = Math.max(m, laneOffset(T, Z, x[i], c.y0[i], zq + k * lane.belly / 2));
+        if (lane.belly) {                                            // chassis belly: highest surface across its width (no ruts / drop,
+          let m = 0;                                                 // no raised edge (berm / lip): the edge never holds the truck by its frame)
+          for (let k = -2; k <= 2; k++) { const zk = zq + k * lane.belly / 2; m = Math.max(m, laneOffset(T, Z, x[i], c.y0[i], zk) - Math.max(0, edgeOffset(T, Z.edges, x[i], zk))); }
           const y = c.y0[i] + m;
           if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
           if (x[i] > xr) break;
@@ -463,7 +467,7 @@ export class PhysicsWorld {
         // 1-3 cm micro-noise (TUNING.variance, trail top only) + level rough zones (rough.js): pure functions of (x, z), cached
         // per vertex while the lane z stays within LANE_DZ of where they were computed (< 0.3 mm height change)
         if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0) + (R ? roughFitAt(R, x[i], z) : 0); NZz[i] = z; }
-        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + (lipOn ? lipUnder(T, zq, w) - lipAt(T, zq) : 0) - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
+        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + (lipOn ? lipUnder(T, zq, w) - lipAt(T, zq) : 0) - drop - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }

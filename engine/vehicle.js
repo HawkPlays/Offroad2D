@@ -25,16 +25,16 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.35, grace: 1
 //             yaw, user 2026-11-30: a released lane change keeps drifting until steered back); parked = wheels hold their angle
 //   berm      nose easing toward straight while held by the edge lip or sliding along a side wall (rad/s per m/s)
 //   (edge lip: nothing holds the truck; only a level `edges` type 'barrier' stops a tyre's outer edge at the crest, _lipCross)
-//   tipH      centre-of-mass height for the edge tip-over (m): one side's tyres past the rim -> roll about the other side's
+//   tipH      centre-of-mass height for the edge tip-over (m): the truck pivots about the rim edge once its centre is past it
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
 export const DEFAULT_STEER = { maxYaw: 20 * DEG, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
-// committed fall: commit = share of the static tip angle atan(halfTrack / tipH) past which it can't come back; vz = minimum
-// drift away from the trail (m/s, decays vzDrag /s); spin0 = minimum roll rate at commit, spinUp = roll acceleration while falling
-// up to spinMax (rad/s), the roll easing to a stop at rollMax (a heavy truck drops nearly straight down, tilted onto its
-// side, instead of tumbling flat: the 2.5D frame can't draw a body rolled past ~60°); vxKeep / spinKeep = share of the
-// forward speed / pitch spin kept at the commit; the nose then pitches down toward noseDown rad (≤ noseRate rad/s)
-export const FALL = { commit: 0.75, vz: 0.35, vzDrag: 1.6, spin0: 0.9, spinUp: 0.7, spinMax: 1.6, rollMax: 0.8, rollMaxFar: 0.55, vxKeep: 0.45, spinKeep: 0.3, noseDown: 0.95, noseRate: 1.3, zOut: 2.2 };
+// committed fall (after the tip-over, _lateral / _startFall): released at commit·rollMax of roll (far side rollMaxFar: tipping
+// away from the camera shows the underside -- less); the roll keeps its rate, then eases to a stop at rollMax (decel ≥ rollDecel
+// rad/s², a heavy truck drops nearly straight down tilted onto its side: the 2.5D frame can't draw a body rolled past ~60°).
+// Sideways: the pivot speed carries on, + azOut m/s² outward (≤ zOut m/s) until z passes rim + halfTrack + 0.3, then decays
+// vzDrag /s. Forward speed decays vxDrag /s; the nose pitches toward noseDown rad (≤ noseRate rad/s). Nothing is snapped.
+export const FALL = { commit: 0.5, rollDecel: 3, rollMax: 0.8, rollMaxFar: 0.55, azOut: 3, zOut: 2.2, vzDrag: 1.6, vxDrag: 1.2, noseDown: 0.95, noseRate: 1.3 };
 export const DIVE = { gain: 0.75, v0: 2, v1: 11, max: 9, tau: 0.06, ease: 0.08 };   // H brake nose-dive (_brakeDive); per truck `dive {}`
 export const FALL_DEPTH = 1.2;   // chassis this far under the trail ground while over the rim = fell off (event 'fell-off')
 
@@ -278,7 +278,7 @@ export class Vehicle {
     this.steerCfg = { ...DEFAULT_STEER, ...(cfg.steer || {}) };
     this.diveCfg = { ...DIVE, ...(cfg.dive || {}) };
     this.z = clamp(this.spawn.z, -TRAIL.half, TRAIL.half);   // trail position (m, + = right / near)
-    this.roll = 0; this.rollV = 0; this.drift = 0; this.fell = false; this.offEdge = false;   // edge tip-over (+ roll = right side down)
+    this.roll = 0; this.rollV = 0; this.tip = null; this.rollDy = 0; this.fell = false; this.offEdge = false;   // edge tip-over (+ roll = right side down)
     this.yaw = 0;               // heading (rad, + = nose right)
     this.steerAngle = 0;        // front-wheel steer angle (rad)
     this.vz = 0;                // lateral speed (m/s)
@@ -470,7 +470,6 @@ export class Vehicle {
       w.tire.z = w.lane.z = w.z;
       w.tire.h = this.yaw + (w.axle === 0 ? this.steerAngle : 0);   // tyre heading: its footprint's z shifts along x (physics _preSolve)
       w.lane.x = w.body.getPosition().x; if (!(Math.abs(w.tire.h - (w.lane.h || 0)) < 0.012)) w.lane.h = w.tire.h; w.lane.r = this.cfg.wheels.radius;
-      w.lane.foot = Math.abs(this.roll) < 0.02;                     // tipping over the edge: inner tyres pivot, no lip bump under them
     }
     const bl = this.belly; bl.z = this.z; bl.h = this.yaw; bl.x = this.chassis.getPosition().x;
   }
@@ -478,22 +477,26 @@ export class Vehicle {
   /** Steering / heading / trail position (kinematic layer over the planck x-y plane), then sync anchors + lanes. */
   _lateral(dt) {
     const S = this.steerCfg, T = TRAIL, vx = this.chassis.getLinearVelocity().x;
-    if (this.falling) {                                               // committed fall: tumble + drift away, planck gravity drops it
-      const f = this.falling;
+    if (this.falling) {                                               // committed fall: every rate carries on from the tip (no snap)
+      const f = this.falling, sd = f.side;
       f.t += dt;
-      const rMax = f.side < 0 ? FALL.rollMaxFar : FALL.rollMax;      // far side: tipping away from the camera shows the underside -- less
-      const left = rMax - Math.abs(this.roll);                        // tilts on over the edge, settles at rMax
-      this.rollV = f.side * Math.min(FALL.spinMax, Math.abs(this.rollV) + FALL.spinUp * dt, Math.max(0, 2.5 * left));
-      this.roll = f.side * Math.min(rMax, Math.abs(this.roll + this.rollV * dt));
-      f.vz *= Math.exp(-FALL.vzDrag * dt);
-      // tipping off carries the whole truck past the edge (its tyres were outside the rim when it committed): ease z out to
-      // just beyond rim + half track, so nothing of it drops 'through' the trail (far side: it goes down behind the cliff)
-      const zt = f.side * (TRAIL.rim + this.halfTrack + 0.3), dz = clamp(zt - this.z, -FALL.zOut * dt, FALL.zOut * dt);
-      const out = Math.sign(dz) === f.side ? dz : 0;
-      this.vz = f.vz + out / dt; this.z += f.vz * dt + out;
+      // roll: keeps its rate, eases to a stop at rMax (decelerates only as hard as needed, at least FALL.rollDecel)
+      const rMax = sd < 0 ? FALL.rollMaxFar : FALL.rollMax, r = Math.abs(this.roll), left = rMax - r;
+      let w = Math.abs(this.rollV);
+      if (left <= 1e-6) w = 0;
+      else if (w * w > 2 * FALL.rollDecel * left) w = Math.max(0, w - w * w / (2 * left) * dt);
+      this.roll = sd * Math.min(rMax, r + w * dt); this.rollV = sd * w;
+      // sideways: the pivot's outward speed carries on, pushed out until the truck is clear of the rim (never drops 'through'
+      // the trail; far side: it goes down behind the cliff), then it decays
+      const zt = TRAIL.rim + this.halfTrack + 0.3;
+      if (sd * this.z < zt) f.vz = sd * Math.min(FALL.zOut, sd * f.vz + FALL.azOut * dt);
+      else f.vz *= Math.exp(-FALL.vzDrag * dt);
+      this.vz = f.vz; this.z += f.vz * dt;
       this.yaw *= Math.exp(-0.5 * dt);
-      // heavy front end: the nose drops as it goes over (pitch toward −noseDown in the travel direction, eased spin)
-      const A = this.chassis, dirX = this.reverse ? -1 : 1, aTgt = -dirX * FALL.noseDown, da = aTgt - A.getAngle();
+      // forward speed bleeds off; heavy front end: the nose drops as it goes over (pitch toward −noseDown, eased spin)
+      const A = this.chassis, dirX = this.reverse ? -1 : 1, aTgt = -dirX * FALL.noseDown, da = aTgt - A.getAngle(), kx = Math.exp(-FALL.vxDrag * dt);
+      const v = A.getLinearVelocity(); A.setLinearVelocity(Vec2(v.x * kx, v.y));
+      for (const q of this.wheels) { const u = q.body.getLinearVelocity(); q.body.setLinearVelocity(Vec2(u.x * kx, u.y)); }
       A.setAngularVelocity(A.getAngularVelocity() + (clamp(2.2 * da, -FALL.noseRate, FALL.noseRate) - A.getAngularVelocity()) * Math.min(1, 3 * dt));
       this._lateralSync();
       this._edgeSync();
@@ -513,7 +516,7 @@ export class Vehicle {
     this.yawRate = (this.yawRate || 0) + (yr0 - (this.yawRate || 0)) * (1 - Math.exp(-dt / Math.max(1e-3, S.yawLag)));
     let yaw = clamp(this.yaw + this.yawRate * dt, -S.maxYaw, S.maxYaw);
     const yawFree = yaw;
-    let vz = vx * Math.tan(yaw), z = this.z + vz * dt;
+    let vz = vx * Math.tan(yaw), z = (this.tip ? this.z - this.tip.sw : this.z) + vz * dt;   // tipping: from the base z (swing added below)
     // the heading turns about the REAR axle (bicycle model: the rear tyres roll along the heading and track inside the
     // fronts), not the chassis centre -- turning about the centre swung the rear tyres sideways out into boulders / shelves
     // when steering away from them (rear clipped the wall, the truck got thrown or stuck)
@@ -532,25 +535,32 @@ export class Vehicle {
       if (sd * (zTry - (this.z + vx * Math.tan(this.yaw) * dt)) > 1e-9) yaw = this.yaw;   // held: the heading never creeps deeper into it (creep + ease = sawtooth)
       if (this._lipCross(z, yaw)) yaw = this._easeOut(z, yaw, ease, (zz, yy) => this._lipCross(zz, yy));
     }
-    // edge tip-over: every tyre of one side past the rim (its lane has dropped away) -> the truck rolls about the other
-    // side's contact line (gravity torque, from rest: no snap); the centre swings out with it. Both sides over = airborne:
-    // the roll and sideways drift carry on while planck gravity drops the body (chassis ground contact released, _edgeSync).
-    const rim = T.rim, out = side => this.wheels.every(w => Math.sign(w.lz) !== side || Math.abs(w.z) > rim + 0.15 * T.dropW);
-    let oR = out(1), oL = out(-1);
-    if (!oR && !oL) { const t = this._tipSide(); if (t > 0) oR = true; else if (t < 0) oL = true; }   // diagonal hang
-    if (oR !== oL) {
-      const sd = oR ? 1 : -1, ht = this.halfTrack, h = S.tipH, r = Math.abs(this.roll);
-      this.rollV += sd * 9.81 * ht / (ht * ht + h * h) * Math.cos(Math.min(r, Math.PI / 2)) * dt;
-      this.drift = (h * Math.cos(r) - ht * Math.sin(r)) * this.rollV;   // pivot on the inner tyres: centre z swings out
-      // past the balance point (centre of mass outside the inner tyres) it's gone: commit to the fall
-      if (r > Math.atan2(ht, h) * FALL.commit) this._startFall(sd);
-    } else if (!oR) { this.rollV = 0; this.roll *= Math.exp(-6 * dt); this.drift = 0; }
-    this.roll = clamp(this.roll + this.rollV * dt, -2.6, 2.6);
-    if (Math.abs(this.roll) >= 2.6) this.rollV = 0;
-    if (this.drift) { z += this.drift * dt; vz += this.drift; }
+    // edge tip-over (TUNING.tip). Support = the tyres on the trail top + the belly where it rests on the rim, so hanging tyres
+    // (one, two of a side, a diagonal) only droop: the truck tips only once its centre of mass is past the rim edge by `margin`
+    // (the point of no return; decided from geometry, never from contacts that flicker as the truck rocks on 3 tyres). Latched:
+    // a started tip never flips back. Then it pivots about the rim edge from rest (rigid body: I = m(ρ² + a² + h²)); the centre's
+    // swing and the drawn drop (rollDy) are closed-form in the roll -- no drift integration that could ratchet out.
+    if (!this.tip) { const sd = Math.sign(z) || 1; if (sd * z > T.rim + TUNING.tip.margin) this._startTip(sd); }
+    if (this.tip) {
+      // the drive's own sideways motion carries on (base z, no velocity step at the start); the pivot swing is added on top
+      const p = this.tip, sd = p.side, h = p.h, r0 = Math.abs(this.roll);
+      p.zb = z;
+      const a = Math.max(0, sd * p.zb - T.rim);                       // centre of mass past the pivot (rim edge)
+      let w = Math.abs(this.rollV);
+      w += 9.81 * (a * Math.cos(r0) + h * Math.sin(r0)) / ((this.halfTrack ** 2 + h * h) / 3 + a * a + h * h) * dt;
+      const r = r0 + w * dt;
+      this.roll = sd * r; this.rollV = sd * w;
+      const sw = sd * (a * (Math.cos(r) - 1) + h * Math.sin(r));        // pivot swing of the centre (0 at r = 0)
+      z = p.zb + sw; vz += dt > 0 ? (sw - p.sw) / dt : 0; p.sw = sw;
+      const dy0 = this.rollDy, dy1 = h * (Math.cos(r) - 1) - a * Math.sin(r);
+      p.dyV = dt > 0 ? (dy1 - dy0) / dt : 0;                          // drawn drop rate (handed to planck at the release)
+      this.rollDy = dy1;
+      // release: planck takes over the drop as drawn so far (dy0) at its current rate -- this step's drop is planck's integration
+      if (r >= FALL.commit * (sd < 0 ? FALL.rollMaxFar : FALL.rollMax)) { this.rollDy = dy0; this._startFall(sd); }
+    }
     // side walls (a partial log / boulder a tyre or the chassis already overlaps in x-y, a lateral rise taller than
     // S.wallStep): the truck slides along them -- z holds, then the heading change too, and the nose eases straight
-    if (this._zBlocked(z, yaw)) {
+    if (!this.tip && this._zBlocked(z, yaw)) {
       const k = Math.min(S.berm * Math.abs(vx), S.bermMax) * dt, ease = yaw > 0 ? Math.max(0, yaw - k) : Math.min(0, yaw + k);
       const sd = Math.sign(z - this.z), zTry = z;
       z = this.z; vz = 0; held = true;
@@ -575,31 +585,6 @@ export class Vehicle {
     return this.yaw;
   }
 
-  /** Diagonal hang over the edge: a tyre is past the rim and the centre of mass (chassis centre, trail z) lies outside the
-   *  support polygon of the tyres still grounded on the trail -> the side it tips toward (+1 / -1), else 0. */
-  _tipSide() {
-    const lim = TRAIL.rim + 0.15 * TRAIL.dropW;
-    if (!this.wheels.some(w => Math.abs(w.z) > lim)) return 0;
-    const cx = this.chassis.getWorldCenter().x, pts = [];
-    for (const w of this.wheels) if (w.body.getUserData().contacts?.length && Math.abs(w.z) <= lim) pts.push([w.body.getPosition().x - cx, w.z]);
-    const side = Math.sign(this.z) || 1;
-    if (pts.length < 3) return pts.length && this.wheels.some(w => Math.abs(w.z) > lim && Math.sign(w.z) === side) ? side : 0;
-    // convex hull (<= 4 points, monotone chain) then point-in-polygon: tips only when the centre is 12 cm outside
-    pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
-    for (const p of pts) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
-    for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
-    const H = lo.slice(0, -1).concat(up.slice(0, -1));                // counter-clockwise: inside = left of every edge
-    if (H.length < 3) return side;
-    const P = [0, this.z];
-    for (let i = 0; i < H.length; i++) {
-      const a = H[i], b = H[(i + 1) % H.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-      // clearly outside the support polygon (12 cm): on 3 tyres the centre sits on the diagonal -- a real truck stays up
-      if (cr(a, b, P) / L < -0.12) return side;
-    }
-    return 0;
-  }
-
   /** Would trail position (z, yaw) carry a tyre's outer edge outward across the crest of a 'barrier' edge (from inside it)? */
   _lipCross(z, yaw) {
     const L = TRAIL.lipZ - this.tyreWidth / 2, s1 = Math.sin(yaw), c1 = Math.cos(yaw), s0 = Math.sin(this.yaw), c0 = Math.cos(this.yaw), P = this.phys;
@@ -610,9 +595,10 @@ export class Vehicle {
     return false;
   }
 
-  /** Past the rim nothing holds the truck up: a tyre beyond rim + dropW collides only with its own (dropped) lane, the chassis
-   *  past the rim with nothing -- releasing contacts never pushes, so the body just falls. Fell = chassis FALL_DEPTH under
-   *  the trail ground while over the rim (event 'fell-off' once; recover() / reset() bring it back). */
+  /** Past the rim nothing holds the truck up: a tyre beyond rim + dropW collides only with its own (dropped) lane (back on
+   *  once inside by TUNING.tip.offHyst: no filter flip-flop at the boundary), the chassis -- once tipping -- with nothing.
+   *  Releasing contacts never pushes, so the body just falls. Fell = chassis FALL_DEPTH under the trail ground while over the
+   *  rim (event 'fell-off' once; recover() / reset() bring it back). */
   _edgeSync() {
     const T = TRAIL, rim = T.rim, P = this.phys;
     if (this.falling) {                                               // contacts already released: only watch for the fell-off depth
@@ -620,14 +606,21 @@ export class Vehicle {
       if (!this.fell && c.y < P.groundAt(c.x) - FALL_DEPTH) { this.fell = true; this._event('fell-off', { side: this.falling.side > 0 ? 'R' : 'L', x: c.x, z: this.z }); }
       return;
     }
+    const zOff = rim + T.dropW, hy = TUNING.tip.offHyst, zH = rim + 0.15 * T.dropW;
+    let hn = 0, hf = 0;                                               // hanging tyres per side (past the rim: no ground; hysteresis)
     for (const w of this.wheels) {
-      const off = Math.abs(w.z) > rim + T.dropW;
+      w.hang = w.hang ? Math.abs(w.z) > zH - hy : Math.abs(w.z) > zH;
+      if (w.hang) { if (w.z > 0) hn++; else hf++; }
+    }
+    this._hangSide = hn ? 1 : hf ? -1 : 0;
+    for (const w of this.wheels) {
+      const off = w.offEdge ? Math.abs(w.z) > zOff - hy : Math.abs(w.z) > zOff;
       if (off === !!w.offEdge) continue;
       w.offEdge = off;
       const f = w.body.getFixtureList();
       f.setFilterData({ groupIndex: -1, categoryBits: CAT.VEHICLE, maskBits: off ? w.lane.bit : (0xffff & ~(CAT.GROUND | LANES)) | w.lane.bit });
     }
-    const off = Math.abs(this.z) > rim;
+    const off = !!this.tip;                                           // the belly rests on the rim until the tip-over starts
     if (off !== this.offEdge) {
       this.offEdge = off;
       for (let f = this.chassis.getFixtureList(); f; f = f.getNext()) f.setFilterData({ groupIndex: -1, categoryBits: CAT.VEHICLE, maskBits: off ? 0 : this._bellyMask });
@@ -638,25 +631,38 @@ export class Vehicle {
     }
   }
 
-  /** Clear the edge state (reset / recover): level, contacts restored. */
-  /** Commit to falling off side sd (+1 near / -1 far): every contact released (body + tyres), the roll keeps its spin and
-   *  speeds up, the truck drifts away from the trail; planck gravity takes it down. 'fell-off' fires FALL_DEPTH under the trail. */
+  /** Start the tip-over toward side sd (+1 near / -1 far): pivot about the rim edge from rest (I = m(ρ² + a² + h²), ρ² ≈ (ht² + h²)/3,
+   *  a = centre of mass past the rim). h = chassis origin height above the trail top (the renderer rolls the body about it). */
+  _startTip(sd) {
+    let gy = 0, n = 0;
+    for (const w of this.wheels) if (Math.abs(w.z) <= TRAIL.rim) { gy += w.body.getPosition().y - this.cfg.wheels.radius; n++; }
+    const h = clamp(n ? this.chassis.getPosition().y - gy / n : this.steerCfg.tipH, 0.3, 2);
+    this.tip = { side: sd, h, zb: this.z, sw: 0, dyV: 0 };
+    this.rollV = 0; this.rollDy = 0;
+  }
+
+  /** Release at the end of the tip (sd +1 near / -1 far): every contact off (body + tyres); the drawn drop (rollDy) and its rate
+   *  move into the planck bodies (position + velocity), the roll and sideways speed carry on -- the hand-over shows no step. */
   _startFall(sd) {
-    this.falling = { side: sd, t: 0, vz: sd * Math.max(FALL.vz, Math.abs(this.drift || 0)) };
-    this.rollV = sd * Math.max(Math.abs(this.rollV), FALL.spin0);
+    this.falling = { side: sd, t: 0, vz: this.vz };
     const off = { groupIndex: -1, categoryBits: CAT.VEHICLE, maskBits: 0 };
     for (let f = this.chassis.getFixtureList(); f; f = f.getNext()) f.setFilterData(off);
     for (const w of this.wheels) { w.offEdge = true; w.body.getFixtureList().setFilterData(off); }
     this.offEdge = true;
-    const v = this.chassis.getLinearVelocity();                      // tipping over the lip: no upward kick, most forward speed lost
-    this.chassis.setLinearVelocity(Vec2(v.x * FALL.vxKeep, Math.min(v.y, 0)));   // to the edge: a heavy truck drops ~straight down
-    this.chassis.setAngularVelocity(this.chassis.getAngularVelocity() * FALL.spinKeep);
-    for (const w of this.wheels) { const u = w.body.getLinearVelocity(); w.body.setLinearVelocity(Vec2(u.x * FALL.vxKeep, Math.min(u.y, 0))); }
+    const dy = this.rollDy, dyV = this.tip ? this.tip.dyV : 0;
+    for (const b of [this.chassis, ...this.wheels.map(w => w.body)]) {
+      const p = b.getPosition(), v = b.getLinearVelocity();
+      b.setTransform(Vec2(p.x, p.y + dy), b.getAngle());
+      b.setLinearVelocity(Vec2(v.x, v.y + dyV));
+    }
+    this.rollDy = 0;
   }
 
+  /** Clear the edge state (reset / recover): level, contacts restored. */
   _edgeClear() {
     if (this.falling) { this.falling = null; for (const w of this.wheels) w.offEdge = true; this.offEdge = true; }   // flags flipped: _edgeSync re-applies every filter
-    this.roll = 0; this.rollV = 0; this.drift = 0; this.fell = false;
+    this.roll = 0; this.rollV = 0; this.tip = null; this.rollDy = 0; this.fell = false;
+    for (const w of this.wheels) { w.lane.drop = null; w.hang = false; }   // lanes snap back to the trail top (no rate-limited rise)
     this.z = clamp(this.z, -TRAIL.half, TRAIL.half);
     this._lateralSync(); this._edgeSync();
   }
@@ -672,10 +678,6 @@ export class Vehicle {
       if (BR.length && Math.abs(zn) > Math.abs(zo)) {                   // bridge deck: the rope rails are walls for the tyres
         const px = w.body.getPosition().x;
         for (const br of BR) if (px > br.x0 - 0.3 && px < br.x1 + 0.3 && Math.abs(zn) + hw > br.rail - 0.06) return true;
-      }
-      if (edgeDrop(TRAIL, zo) > 0.01 && zn < zo === zo > 0) {          // tyre over the lip heading back in: the trail top is a wall
-        const p = w.body.getPosition(), yb = p.y - R, ze = zn + Math.sign(zn - zo) * hw;   // once it hangs lower than wallStep
-        if (P.groundAt(p.x) + laneOffset(TRAIL, Z, p.x, yb, ze) - edgeDrop(TRAIL, ze) - yb > Math.max(S.wallStep, 1.3 * R)) return true;   // a drooped tyre (3 wheels down) still climbs back over the edge
       }
       const p = w.body.getPosition();
       for (const b of L) {                                   // partial log: newly overlapping in z while touching in x-y
@@ -1308,8 +1310,9 @@ export class Vehicle {
       tau -= (F + c0 * xv) * w.lz;
     }
     // body roll (TUNING.suspension): corner forces about the centre line, gravity tipping over the contact line (COM height),
-    // cornering (a_lat = vx · yaw rate), idle engine shake; frozen level while falling / tipping off the edge
-    if (this.falling || Math.abs(this.roll) > 0.02) { this.sRollV = 0; this.sRoll *= Math.exp(-6 * h); return; }
+    // cornering (a_lat = vx · yaw rate), idle engine shake; held where it was while tipping / falling off the edge (the drawn
+    // roll = edge roll + body roll, so the lean carries straight into the tip: no snap back to level)
+    if (this.falling || this.tip) { this.sRollV = 0; return; }
     const M = A.getMass(), g = Math.abs(this.phys.gravity.y), up = qc;   // chassis up · world up
     let hy = 0; for (let i = 0; i < 4; i++) hy += this.wheels[i].body.getPosition().y;
     const hc0 = clamp(cA.y - hy / 4 + this.cfg.wheels.radius, 0.2, 1.6);
@@ -1322,6 +1325,11 @@ export class Vehicle {
       if (k > 0) shake = this.rollI * w2 * w2 * V.shakeRoll * k * Math.sin(2 * Math.PI * this._shakePh);
     }
     tau += M * g * up * hc0 * sr - M * vA.x * (this.yawRate || 0) * hc0 + shake;
+    // a tyre hanging over the edge (past the rim, w.hang): the body leans toward it at most TUNING.tip.hangLean (corner sags, then the
+    // frame rests on the rim; no belly slam, no diagonal see-saw to the roll limit)
+    // -- a stiff, damped stop (4 Hz, ζ 0.7), never a clamp: the lean can't snap when the second tyre goes over
+    const hl = TUNING.tip.hangLean, sd = this._hangSide;
+    if (sd && sd * this.sRoll > hl) { const k = this.rollI * 631.7; tau -= sd * k * (sd * this.sRoll - hl) + 2 * 0.7 * Math.sqrt(k * this.rollI) * this.sRollV; }
     this.sRollV += tau / this.rollI * h;
     this.sRoll += this.sRollV * h;
     if (Math.abs(this.sRoll) > S.rollMax) { this.sRoll = Math.sign(this.sRoll) * S.rollMax; this.sRollV = 0; }
@@ -1571,7 +1579,7 @@ export class Vehicle {
     st.upsideDown = Math.cos(st.angle) < 0;
     // edge: roll (+ = right side down), chassis over the rim, fell (FALL_DEPTH under), edgeGap = rim - outermost tyre edge |z|
     let eg = Infinity; for (const w of this.wheels) eg = Math.min(eg, TRAIL.rim - Math.abs(w.z) - this.tyreWidth / 2);
-    st.roll = this.roll; st.offEdge = this.offEdge || this.wheels.some(w => w.offEdge); st.fell = this.fell; st.edgeGap = eg; st.falling = !!this.falling;
+    st.roll = this.roll; st.rollDy = this.rollDy; st.tipping = !!this.tip; st.offEdge = this.offEdge || this.wheels.some(w => w.offEdge); st.fell = this.fell; st.edgeGap = eg; st.falling = !!this.falling;
     st.bodyRoll = this.sRoll; st.bodyRollV = this.sRollV;           // suspension body roll (rad, + = near / right side down)
     st.z = this.z; st.yaw = this.yaw; st.vz = this.vz; st.steer = this.steerAngle; st.steerMax = this.steerCfg.maxSteer; st.steerInput = c.steer || 0;
     const hc = this.hc, hs = st.hardcore || (st.hardcore = {});
