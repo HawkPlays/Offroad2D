@@ -1222,6 +1222,43 @@ test('L- descent: every rig, 2WD + 4WD, gas held or released holds <= 7 km/h on 
   check.report('mean / max km/h after 3 s', rows.join(', '));
 });
 
+// ---- 12c. slope hold (stiction): stopped on a slope, in gear off the gas / braked, it stays put -----------------------------
+/** Stopped (braked 2 s, settled) on a `deg` rock incline (facing up), then `mode` for 1 s settle + 10 s: x / z drift (m). */
+function parkDrift(cfg, deg, mode, extra = {}, yaw = 0) {
+  const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 20;
+  const { phys, car } = make(slope(deg, 'rock', extra), { x, y: (x - SLOPE_X0) * t, angle: deg * Math.PI / 180 }, cfg);
+  if (yaw) { car.yaw = yaw; car._lateralSync(); }
+  const rg = mode === 'brake' ? 'L' : mode;
+  shiftTo(car, rg); Object.assign(car.controls, { brake: 1, throttle: 0, range: rg });
+  run(phys, 2);
+  car.controls.brake = mode === 'brake' ? 1 : 0;
+  run(phys, 1);
+  const s0 = car.getState(), x0 = s0.x, z0 = s0.z;
+  run(phys, 10);
+  const s = car.getState();
+  return { dx: s.x - x0, dz: s.z - z0 };
+}
+const RIGS_ALL = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'];
+test('slope hold: stopped on 10 / 20 / 30° rock, every rig, braked or in gear (L- / L / L+ / H) off the gas: drift <= 2 cm in 10 s', check => {
+  const bad = { brake: [], gear: [] }, worst = { brake: 0, gear: 0 };
+  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [10, 20, 30]) for (const mode of ['brake', 'L-', 'L', 'L+', 'H']) {
+    const d = parkDrift(VEHICLES[id], deg, mode), k = mode === 'brake' ? 'brake' : 'gear', m = Math.hypot(d.dx, d.dz);
+    worst[k] = Math.max(worst[k], m);
+    if (m > 0.02) bad[k].push(`${id} ${deg}° ${mode}: ${n3(d.dx)} m`);
+  }
+  check('braked (all four brakes, near-standstill stiction up to the tyre grip): <= 2 cm', !bad.brake.length, bad.brake.join('; ') || `worst ${n3(worst.brake)} m`);
+  check('in gear, no gas, no brake: the engine static hold (L- strongest ... H weakest) keeps it within 2 cm', !bad.gear.length, bad.gear.join('; ') || `worst ${n3(worst.gear)} m`);
+});
+test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked or in L- / H: z drift <= 2 cm in 10 s', check => {
+  const bad = []; let worst = 0;
+  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of ['brake', 'L-', 'H']) {
+    const d = parkDrift(VEHICLES[id], deg, mode, { laneOffset: [[-200, 0.6], [400, 0.6]] }, yaw);
+    worst = Math.max(worst, Math.abs(d.dz));
+    if (Math.abs(d.dz) > 0.02 || Math.abs(d.dx) > 0.02) bad.push(`${id} ${deg}° yaw ${yaw} ${mode}: dz ${n3(d.dz)} dx ${n3(d.dx)} m`);
+  }
+  check('no sideways (z) or fore-aft drift > 2 cm', !bad.length, bad.join('; ') || `worst |dz| ${n3(worst)} m`);
+});
+
 // ---- 13. soft terrain: wheelspin digs ruts -------------------------------------------------------
 test('soft terrain: wheelspin digs ruts into mud (collider sinks), gentle crawl stays on top', check => {
   const tethered = (level = flat('mud')) => {        // rope to a post behind the truck: full throttle spins in place
@@ -1340,7 +1377,7 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
   {
     const { phys, car } = make(flat(), { x: 0, y: 0, z: -T.half });
     run(phys, 1);
-    shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.5, fourWD: true, range: 'L', steer: 1 });   // L half gas ~11 km/h
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 0.5, fourWD: true, range: 'L+', steer: 1 });   // L+ half gas ~11.5 km/h
     let maxYaw = 0, lead = 0, zMax = -9, front = 0;
     run(phys, 1.6, () => {
       const s = car.getState();
@@ -1429,9 +1466,9 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
   {
     const { phys, car } = make(flat('mud', { zones: [{ surface: 'rock', side: 'R' }] }));
     run(phys, 1);
-    car.winch.attach({ x: -6, y: 0.9 });   // 4H: the Low caps (L+ 15 km/h) limit how fast a tyre can spin
-    shiftTo(car, 'H'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'H' });
-    run(phys, 4);
+    car.winch.attach({ x: -6, y: 0.9 });
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'L+' });
+    run(phys, 8);                          // 8 s: the L+ cap (15 km/h, was 30) halves the spin speed and the dig rate
     const s = car.getState(), at = (w, z) => phys.rutDepthAt(w.x, z);
     const L = [s.wheels[0], s.wheels[2]].map(w => at(w, w.z)), R = [s.wheels[1], s.wheels[3]].map(w => at(w, w.z));
     check('left (mud) lanes rut under the spinning left tyres', L.every(d => d > 0.15), L.map(n3).join('/'));
@@ -1459,7 +1496,7 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
       });
       return { s: car.getState(), yMax, edge, low, zIn };
     };
-    const crawlC = { throttle: 0.8, fourWD: true, lockF: true, lockR: true, range: 'L-' };   // ~6 km/h (L at 0.6 gas is ~12.5 km/h now)
+    const crawlC = { throttle: 0.8, fourWD: true, lockF: true, lockR: true, range: 'L-' };   // ~5 km/h
     const straight = lane(0, crawlC), beside = lane(0.9, crawlC);
     check('boulder in the left lane: a centred crawl stalls against it', straight.s.x < BX - 0.5, `x ${n2(straight.s.x)} m (boulder at ${BX} m)`);
     check('steered right of it (z 0.9) the truck rolls past untouched', beside.s.x > BX + 6 && beside.edge > rk.z1, `x ${n2(beside.s.x)} m, left tyre edge >= ${n3(beside.edge)} m`);
@@ -1468,7 +1505,7 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
     const wall = lane(0.9, { ...crawlC, steerAt: BX - 3 });
     check('steering into it alongside: it is a side wall, tyres never slide into its lane', wall.edge > rk.z1 - 0.02 && wall.s.x > BX + 4,
       `left tyre edge >= ${n3(wall.edge)} m (wall ${rk.z1}), x ${n2(wall.s.x)} m`);
-    const shelf = lane(0.9, { ...crawlC, steerAt: 6 }, 14, flat('rock', { zones: [{ x0: 7, x1: 20, surface: 'rock', z1: -0.45, dy: 0.9 }] }));
+    const shelf = lane(0.9, { ...crawlC, steerAt: 6 }, 18, flat('rock', { zones: [{ x0: 7, x1: 20, surface: 'rock', z1: -0.45, dy: 0.9 }] }));
     check('tall shelf (dy 0.9) beside the lane: steering into it holds z, no tyre falls through its collider; past it the truck turns in',
       shelf.zIn > 0.3 && shelf.low > 0.2 && shelf.s.x > 18 && shelf.s.z < 0, `z >= ${n3(shelf.zIn)} m alongside, lowest hub ${n3(shelf.low)} m, then z ${n3(shelf.s.z)} m at x ${n2(shelf.s.x)} m`);
   }

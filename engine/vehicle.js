@@ -458,7 +458,7 @@ export class Vehicle {
     this._4wd = false; this.fourWDPending = false;   // 4WD engaged / requested but waiting (too fast, or a wheel spinning in the air)
     this._lockOut = false; this.lockAuto = false;    // e-locker auto-out above TUNING.locks.offKmh (HUD flashes while requested)
     this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
-    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Th: 0, vHold: 0, alpha: 0 };   // per-step drive request, applied per sub-step
+    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Th: 0, vHold: 0, Ts: 0, alpha: 0 };   // per-step drive request, applied per sub-step
   }
 
   /** Chassis z span [lo, hi] at world x for trail pose (z, yaw): centre z + xl·sin yaw ± halfTrack·cos yaw (xl = chassis-local x). */
@@ -1106,6 +1106,8 @@ export class Vehicle {
     // descent governor (gear holdG, L- = hill-descent control): running engine in gear only; holds the cap, never brakes below it
     D.Th = on && connected ? Math.max(Tb, (gear.holdG || 0) * this.weight * cfg.wheels.radius) : Tb;
     D.vHold = on && connected && gear.holdG ? kmh(gear.vCapKmh) / cfg.wheels.radius : 0;
+    // static hold in gear off the gas (TUNING gears staticG): the driven wheels' joint motors near standstill (wheel loop below)
+    D.Ts = connected && gear.staticG ? Math.max(Tb, gear.staticG * this.weight * cfg.wheels.radius) : Tb;
     if (on && a > 0.001 && connected) {
       // shaft ceiling (wheel rad/s): the gear's vCap; Low / R: the pedal asks for part of it (rpm request, LOW_PEDAL)
       let sRed = Math.min(e.redlineRpm * Math.PI / 30 / G, kmh(gear.vCapKmh) / cfg.wheels.radius);
@@ -1121,7 +1123,17 @@ export class Vehicle {
     else this._rpmTarget = Math.max(e.idleRpm, a > 0.001 ? rpmEff : rpmShaft);
 
     // wheel load + surface from last step's contacts; brakes + rolling resistance (x hard-ground 4WD / locker drag, x mud sink)
-    const F4 = T.fourWD, nLock = (dl.lockF ? 1 : 0) + (dl.lockR ? 1 : 0), R = cfg.wheels.radius;
+    const F4 = T.fourWD, nLock = (dl.lockF ? 1 : 0) + (dl.lockR ? 1 : 0), R = cfg.wheels.radius, ST = T.stiction;
+    // in-gear static hold off the gas (TUNING gears staticG, stiction): near standstill (driven tread < vStatic, smoothstep) the
+    // engine holds the driven wheels through their joint motors, like a brake (the driveline's velocity target alone left a
+    // steady 1-2 cm/s solver creep); overpowered, the wheels turn past vStatic and the hold fades to engine braking
+    const drvW = dl.driven(), vSh = Math.abs(this.shaftSpeed()) * R;
+    let kS = 0;
+    const winching = !!(this.winch && this.winch.attached && this.winch.reel > 0);   // reeling in: the drivetrain is left free
+    if (this._drv.mode !== 1 && this._drv.Ts > this._drv.Tb && drvW.length && !winching) {
+      const u = clamp(1 - vSh / ST.vStatic, 0, 1); kS = u * u * (3 - 2 * u);
+    }
+    const Tst = kS * this._drv.Ts / Math.max(1, drvW.length);
     const VA = T.variance;
     for (let wi = 0; wi < 4; wi++) {
       const w = this.wheels[wi], recs = w.body.getUserData().contacts;
@@ -1144,7 +1156,14 @@ export class Vehicle {
         else w.sink = 0;
       } else w.sink = 0;
       w.rr = rr;
-      w.joint.setMaxMotorTorque(brake * cfg.brakes.torque * w.brakeBias + rr * w.load * R);
+      // brake stiction (TUNING.stiction): near standstill the brake holds up to the tyre's own grip (x brakeK): no creep
+      let Tbr = brake * cfg.brakes.torque * w.brakeBias;
+      if (brake > 0) {
+        const vt = Math.abs(w.body.getAngularVelocity() - this.chassis.getAngularVelocity()) * R, k = clamp(1 - vt / ST.vStatic, 0, 1);
+        if (k > 0) { let mu = 0; for (let i = 0; i < recs.length; i++) if (recs[i].mu > mu) mu = recs[i].mu;
+          Tbr = Math.max(Tbr, Tbr + (brake * ST.brakeK * mu * w.load * R - Tbr) * k * k * (3 - 2 * k)); }
+      }
+      w.joint.setMaxMotorTorque(Math.max(Tbr, drvW.includes(wi) ? Tst : 0) + rr * w.load * R);
     }
     if (this.phys.water && this.phys.water.length) this._water(dt);   // spec-00 level water: grip, buoyancy, drag, intake stall
     this._brakeDive(dt, brk, rng);

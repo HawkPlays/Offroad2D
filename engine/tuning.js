@@ -39,14 +39,20 @@ export const TUNING = {
   //   holdG    descent governor (L- = hill-descent control): extra hold-back budget (g) used ONLY to keep the driven shaft (diff carrier)
   //            at the gear's cap (gas on: the pedal's ceiling; gas off: vCap). Off the gas brakeG still brakes toward a stop.
   //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to redKmh (engine pitch per gear)
+  //   staticG  in gear, off the gas, near standstill (driven tread < stiction.vStatic): the engine's static hold (g of the truck's
+  //            weight at the wheels) on the driven wheels (their joint motors, shared). L- strongest; H (torque converter) weakest
   gears: {
-    'L-': { torque: 5.0, vCapKmh: 6.2, redKmh: 7,  ramp: 0.6,  brakeG: 0.25, holdG: 0.6 },
-    L:    { torque: 3.0, vCapKmh: 10,  redKmh: 16, ramp: 0.4,  brakeG: 0.18 },
-    'L+': { torque: 1.8, vCapKmh: 15,  redKmh: 30, ramp: 0.25, brakeG: 0.10 },
-    H:    { torque: 1.0, vCapKmh: 55, ramp: 0.12, brakeG: 0.04 },
-    R:    { torque: 3.0, vCapKmh: 10, ramp: 0.4,  brakeG: 0.18, ratioOf: 'L' },
+    'L-': { torque: 5.0, vCapKmh: 6.2, redKmh: 7,  ramp: 0.6,  brakeG: 0.25, holdG: 0.6, staticG: 1.0 },
+    L:    { torque: 3.0, vCapKmh: 10,  redKmh: 16, ramp: 0.4,  brakeG: 0.18, staticG: 0.8 },
+    'L+': { torque: 1.8, vCapKmh: 15,  redKmh: 30, ramp: 0.25, brakeG: 0.10, staticG: 0.6 },
+    H:    { torque: 1.0, vCapKmh: 55, ramp: 0.12, brakeG: 0.04, staticG: 0.55 },
+    R:    { torque: 3.0, vCapKmh: 10, ramp: 0.4,  brakeG: 0.18, staticG: 0.8, ratioOf: 'L' },
     N:    { torque: 0,   vCapKmh: 0,  ramp: 0.12, brakeG: 0 },
   },
+  // stiction (near-zero-speed static holds): below vStatic (m/s of tread speed relative to the chassis) a braked wheel holds
+  // with brake x brakeK x (tyre mu x load x r) on top of its dynamic brake torque (blended out by vStatic: braking distances
+  // unchanged), so the tyre's grip -- not the brake -- is the limit; the gear's staticG holds the driven wheels the same way
+  stiction: { vStatic: 0.15, brakeK: 2 },
   // H lug penalty: below lugKmh of driven tread speed (engine rpm in H; a truck stuck with its wheels spinning fast is not lugging) the H torque is × lugMul (ramps back to 1 over lugBlendKmh above it: no 2.5× torque step);
   // on a climb steeper than sputterDeg with > sputterGas throttle it also sputters (power × (1 − sputterCut) in ~0.1 s slots)
   lug: { lugKmh: 15, lugMul: 0.4, lugBlendKmh: 2, sputterDeg: 15, sputterGas: 0.5, sputterChance: 0.45, sputterCut: 0.35 },
