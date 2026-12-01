@@ -31,22 +31,23 @@ export const TUNING = {
 
   // -- gearing: every gear = wheel-torque multiplier (× the truck's own H wheel torque) + a SURFACE-SPEED CAP -------------
   //   vCap     no driven wheel spins faster than vCap / r (per wheel: an unloaded open-diff wheel flares up to it, no further);
-  //            Low gears: the SAME cap for every rig (L- 6.2 / L 10 / L+ 15 km/h; capped lower only if redKmh is lower)
-  //   redKmh   rpm mapping of a Low gear: the wheel speed at redline (× the truck's drivetrain.ranges speed). Above vCap, so
-  //            the governed top speed sits below redline (realistic revs + fuel); the Low pedal spans idle .. vCap
+  //            Low gears: the SAME cap for every rig (L- 6.2 / L 10 / L+ 15 km/h) and the rpm map puts redline AT the cap:
+  //            full gas on the flat reaches the rev limiter at the gear's top speed (Low pedal spans idle .. redline = vCap)
   //   ramp     s for the applied throttle to rise 0 -> 1 (release is instant)
   //   brakeG   in-gear engine braking (g of the whole truck's weight, at the wheels) when off the gas / over the cap
   //   holdG    descent governor (L- = hill-descent control): extra hold-back budget (g) used ONLY to keep the driven shaft (diff carrier)
   //            at the gear's cap (gas on: the pedal's ceiling; gas off: vCap). Off the gas brakeG still brakes toward a stop.
-  //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to redKmh (engine pitch per gear)
+  //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to vCap (engine pitch per gear)
+  //   revFuel  × the fuel rev term (burn ~ rpm²) in that gear: Low ranges redline at their cap, so a crawl runs high revs;
+  //            this keeps a careful crawl at ~15-45 % of a tank per level (tests 'content' fuel)
   //   staticG  in gear, off the gas, near standstill (driven tread < stiction.vStatic): the engine's static hold (g of the truck's
   //            weight at the wheels) on the driven wheels (their joint motors, shared). L- strongest; H (torque converter) weakest
   gears: {
-    'L-': { torque: 5.0, vCapKmh: 6.2, redKmh: 7,  ramp: 0.6,  brakeG: 0.25, holdG: 0.6, staticG: 1.0 },
-    L:    { torque: 3.0, vCapKmh: 10,  redKmh: 16, ramp: 0.4,  brakeG: 0.18, staticG: 0.8 },
-    'L+': { torque: 1.8, vCapKmh: 15,  redKmh: 30, ramp: 0.25, brakeG: 0.10, staticG: 0.6 },
+    'L-': { torque: 5.0, vCapKmh: 6.2, ramp: 0.6,  brakeG: 0.25, holdG: 0.6, staticG: 1.0, revFuel: 0.5 },
+    L:    { torque: 3.0, vCapKmh: 10,  ramp: 0.4,  brakeG: 0.18, staticG: 0.8, revFuel: 0.5 },
+    'L+': { torque: 1.8, vCapKmh: 15,  ramp: 0.25, brakeG: 0.10, staticG: 0.6, revFuel: 0.5 },
     H:    { torque: 1.0, vCapKmh: 55, ramp: 0.12, brakeG: 0.04, staticG: 0.55 },
-    R:    { torque: 3.0, vCapKmh: 10, ramp: 0.4,  brakeG: 0.18, staticG: 0.8, ratioOf: 'L' },
+    R:    { torque: 3.0, vCapKmh: 10, ramp: 0.4,  brakeG: 0.18, staticG: 0.8, ratioOf: 'L', revFuel: 0.5 },
     N:    { torque: 0,   vCapKmh: 0,  ramp: 0.12, brakeG: 0 },
   },
   // stiction (near-zero-speed static holds): below vStatic (m/s of tread speed relative to the chassis) a braked wheel holds

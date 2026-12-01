@@ -14,11 +14,11 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
   - Why the motors, not the DrivelineJoint: its velocity target left a steady 1-2 cm/s solver creep (wheels + tyre patches); the wheel-joint motors (like the brakes) hold exactly.
   - Cross-slope: z moves only as vx·tan(yaw), so a held truck never drifts sideways (test 'cross-slope hold').
 - L- descent governor (hill-descent control, gear key `holdG` 0.6 g, L- only): a separate hold-back budget on the diff carrier (mean driven shaft, `DrivelineJoint.holdW`), not per wheel (per-wheel braking through an open diff spins one wheel backward). Gas on: holds the pedal's ceiling. Gas off: `brakeG` brakes toward a stop (stops on grades up to ~14°); steeper, the governor catches at vCap. Running engine in gear only.
-- Why: `brakeG` 0.25 g alone holds only to asin 0.25 ≈ 14.5°; L01's first downhill (x 66–71, rock) is 21.8° (needs ~0.37 g). Every rig, 2WD/4WD, gas on/off holds ~5.1–6.1 km/h (C01 redline-limited 5.3 cap) to 22° on rock; 2WD on 24° rock is rear-grip limited.
-- rpm mapping (`_ratio`): Low gears/R redline at `redKmh` (L+ 30, L 16, L- 7 × the truck's `ranges` speed; R = L's), ABOVE the cap: a governed Low top speed runs below redline (realistic revs, fuel as before the 2026-12-01 cap cut). A Low cap is lowered only where redKmh is below it (C01 L- 5.3). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
-- Per-truck `drivetrain.ranges {L+|L|L-: {speed, torque, brake}}` = MULTIPLIERS on the stock gear entry (`speed` scales `redKmh`, the rpm map, not the cap) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
+- Why: `brakeG` 0.25 g alone holds only to asin 0.25 ≈ 14.5°; L01's first downhill (x 66–71, rock) is 21.8° (needs ~0.37 g). Every rig, 2WD/4WD, gas on/off holds ~5–6.2 km/h to 22° on rock; 2WD on 24° rock is rear-grip limited.
+- rpm mapping (`_ratio`): Low gears/R redline AT the cap (L+ 15, L 10, L- 6.2 km/h, every rig; R = L's): full gas on the flat reaches the rev limiter at the range's top speed (test 'drivetrain defaults'). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
+- Per-truck `drivetrain.ranges {L+|L|L-: {torque, brake}}` = MULTIPLIERS on the stock gear entry (no `speed`: caps + rpm map are the same for every rig) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
 - Old per-truck `lowMult/lowSpeed/lowBrake/engineBrake` + `RANGE_CFG` are no longer used.
-- Low pedal = rpm request: ceiling = idle + (rpm at the cap − idle)·gas^`LOW_PEDAL` 0.6 (full pedal = the cap). R (no redKmh): idle .. redline, capped at 10 km/h.
+- Low pedal = rpm request: ceiling = idle + (redline − idle)·gas^`LOW_PEDAL` 0.6 (full pedal = redline = the cap). R the same at 10 km/h.
 - H lug (`TUNING.lug`): < 15 km/h torque ×0.4 (back to 1 by 17), + sputter slots on climbs > 15° (`sputter` state → misfire sound/pops).
 
 ## Shifting (`TUNING.shift`, `_shiftRule`)
@@ -37,7 +37,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 
 ## Fuel
 - `hc.fuel` 1→0 (`DEFAULT_FUEL`, per truck `fuel {}`).
-- burn/s = (idle + rev·(rpm/redline)²·thr + spin·min(slip/spinRef,1)·thr) / `fuel.tank`.
+- burn/s = (idle + rev·`revFuel`·(rpm/redline)²·thr + spin·min(slip/spinRef,1)·thr) / `fuel.tank`. Gear `revFuel` 0.5 in L-/L/L+/R (they redline at the cap, so a crawl runs high revs), 1 in H/N. Planned crawl: 16–36 % per level (Buggy most).
 - Tank evens out per-truck burn: C01 1.1, Buggy 0.6, Truggy 0.75, Fango 0.8 (C01 / Fango keep the content crawl ≤ 45 % with L capped at 10 km/h).
 - Every level starts full (no level `tank`, no jerry cans in content; `cans` support kept in code).
 - Spin term ×0.35 while the winch reels in.

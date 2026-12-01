@@ -18,7 +18,7 @@
 - `spec-00 …` (5 tests on `levels/dev_prep.json`): control locks, checkpoints, rough (fit ≤ 1 cm, knots present, step ≤ +30 %, median of 3), water, props/signs.
 - Content (per level × truck): 5 stages, ≥ 245 m, flats, anchors ahead of tagged obstacles, manifest mirror, stats.
   - Crawl bot: 4WD + both locks, gear by terrain (L- on faces > ~26° / pitch > 11°, else L), gas eased only on SUSTAINED slip (λ > 0.3 for 0.3 s; `O2D_BOTMODE=off|old|sustained`), steers with `linePlanner` (partial rock logs + dy ≥ 0.3 shelves = walls; `climb` zones not). `O2D_SIMLIMIT` 330 s per run; `[crawl]` progress line.
-  - Crawl must finish with ≥ 10 % fuel (`CRAWL_FUEL`), crawl uses 10–35 % per level (42 % if winched), winch-free unless `winchOk` (bot winches only after 12 s without 0.3 m progress, `O2D_BOTWINCH`).
+  - Crawl must finish with ≥ 10 % fuel (`CRAWL_FUEL`), crawl uses 5–45 % per level (now 16–36 %), winch-free unless `winchOk` (bot winches only after 12 s without 0.3 m progress, `O2D_BOTWINCH`).
   - The same crawl WITHOUT steering never finishes (walls in both lanes, ≥ 3 kinds).
   - Full-gas mashing burns ≥ 2× fuel per metre; 2WD-H masher never finishes; 4WD-H-locked masher fails or pays snap/overheat/shock ≥ 0.8.
   - Bots (`crawlCtl`/`botGear`) use each control from the frame it unlocks; mashers never use a locked control.

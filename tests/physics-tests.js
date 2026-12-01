@@ -1034,7 +1034,7 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
   for (const id of order) for (const b of Object.values(mashRuns[id] || {})) if (b.t > 20) mashPer.push(b.used / b.t);
   const runsAll = order.flatMap(id => Object.values(fuelRuns[id] || {})), usedAll = runsAll.map(b => b.used), avg = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
   const perTruck = () => { const m = {}; for (const id of order) for (const [v, b] of Object.entries(fuelRuns[id] || {})) (m[v] ||= []).push(Math.round(b.used * 100)); return Object.entries(m).map(([v, a]) => `${v} ${Math.min(...a)}-${Math.max(...a)}`).join(', '); };
-  check('fuel: no jerry cans / start tanks; a careful crawl uses 5-45 % of a full tank per level (per-truck ranges differ: faster Low ranges burn less, crawler01 more; hard sanity: never < 3 % or > 50 %), full-gas mashing burns >= 1.8x faster',
+  check('fuel: no jerry cans / start tanks; a careful crawl uses 5-45 % of a full tank per level (Buggy burns most; hard sanity: never < 3 % or > 50 %), full-gas mashing burns >= 1.8x faster',
     order.every(id => !(LEVELS[id].cans || []).length && (LEVELS[id].tank ?? 1) === 1) && runsAll.every(b => b.used >= 0.05 && b.used <= 0.45 && b.used > 0.03 && b.used < 0.5) && avg(mashPer) >= 1.8 * avg(per),
     `crawl used ${Math.round(Math.min(...usedAll) * 100)}-${Math.round(Math.max(...usedAll) * 100)} % (avg ${Math.round(avg(usedAll) * 100)} %; ${perTruck()}); per minute crawl ${(avg(per) * 6000).toFixed(1)} %, mash ${(avg(mashPer) * 6000).toFixed(1)} %`);
   // tutorial = visual only: each stage glows the controls it needs (no banner text); the key glows at spawn
@@ -1090,7 +1090,7 @@ test('archetypes: crawler Low torque + braking, bogger trans spike + heavy tyres
 });
 
 // ---- 12c. default drivetrain, H / L+ / L / L- ranges, fuel ------------------------------------------
-test('drivetrain defaults 2WD/H; L+ / L / L- capped 15 / 10 / 6.2 km/h (below redline), torque 1.4 / 2 / 3x, rising engine braking; fuel punishes revs', check => {
+test('drivetrain defaults 2WD/H; L+ / L / L- capped 15 / 10 / 6.2 km/h (= redline, every rig), torque 1.4 / 2 / 3x, rising engine braking; fuel punishes revs', check => {
   {
     const { car } = make(flat()), s = car.getState();
     check('fresh truck: 2WD, F/R lockers open, gear H, full tank', !s.fourWD && !s.lockF && !s.lockR && s.gear === 'H' && s.range === 'H' && s.fuel === 1, `${s.gear} ${s.fourWD ? '4WD' : '2WD'}`);
@@ -1135,14 +1135,30 @@ test('drivetrain defaults 2WD/H; L+ / L / L- capped 15 / 10 / 6.2 km/h (below re
   }
   const f = o => ['L+', 'L', 'L-'].map(r => `${r} ${n2(o[r])}`).join(', ');
   const G = gearsFor(CFG.drivetrain);   // the truck's own ranges (crawler01 L / L- tuned)
-  check('surface-speed caps = the truck\'s own gears (L+ 15, L 10, L- 6.2 for every rig; lower only where ranges x redKmh is lower)', ['L+', 'L', 'L-'].every(r => Math.abs(top[r] - G[r].vCapKmh) < Math.max(1, 0.06 * G[r].vCapKmh)), `${f(top)} km/h`);
+  check('surface-speed caps = the truck\'s own gears (L+ 15, L 10, L- 6.2 for every rig)', ['L+', 'L', 'L-'].every(r => Math.abs(top[r] - G[r].vCapKmh) < Math.max(1, 0.06 * G[r].vCapKmh)), `${f(top)} km/h`);
+  // full gas on the flat: every rig reaches the rev limiter at each Low range's top speed (rpm map = the cap)
+  {
+    const rows = [];
+    for (const id of ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05']) {
+      const cfg = VEHICLES[id];
+      for (const r of ['L-', 'L', 'L+']) {
+        const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg);
+        shiftTo(car, r); Object.assign(car.controls, { throttle: 1, fourWD: true, range: r }); run(phys, 6);
+        const s = car.getState();
+        rows.push({ id, r, v: s.speed * 3.6, rpm: s.rpm / cfg.engine.redlineRpm, cap: car.gears[r].vCapKmh });
+      }
+    }
+    check('full gas on the flat: every rig, every Low range at redline (>= 97 %) at its cap (L- 6.2 / L 10 / L+ 15, -6 %)',
+      rows.every(o => o.rpm >= 0.97 && o.v > 0.94 * o.cap && o.v < o.cap + 0.3 && o.cap === TUNING.gears[o.r].vCapKmh),
+      rows.map(o => `${o.id} ${o.r} ${n2(o.v)} ${Math.round(o.rpm * 100)}%`).join(', '));
+  }
   check('torque multipliers = the truck\'s gears (stock L+ 1.8, L 3.0, L- 5.0 x ranges) x torqueScale x H', ['L+', 'L', 'L-'].every(r => Math.abs(mult[r] - G[r].torque * (CFG.drivetrain.torqueScale ?? 1)) < 1e-9), f(mult));
   {  // per-truck ranges: multipliers on the stock gear; no key = stock (same object); H / R / N never change
-    const GS = TUNING.gears, r2 = gearsFor({ ranges: { 'L-': { speed: 0.5, torque: 2, brake: 3 } } }), none = gearsFor({});
-    const { car } = make(flat('rock'), { x: 0, y: 0 }, { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: { 'L-': { speed: 0.5, torque: 2 } } } });
+    const GS = TUNING.gears, r2 = gearsFor({ ranges: { 'L-': { torque: 2, brake: 3 } } }), none = gearsFor({});
+    const { car } = make(flat('rock'), { x: 0, y: 0 }, { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: { 'L-': { torque: 2 } } } });
     const st = make(flat('rock'), { x: 0, y: 0 }, { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: undefined } }).car;
-    check('drivetrain.ranges: override scales redKmh (rpm map; cap = min(stock cap, redKmh)) / torque / brakeG of that range only; no key = TUNING.gears exactly',
-      none === GS && r2['L-'].redKmh === GS['L-'].redKmh * 0.5 && r2['L-'].vCapKmh === Math.min(GS['L-'].vCapKmh, GS['L-'].redKmh * 0.5) && r2['L-'].torque === GS['L-'].torque * 2 && r2['L-'].brakeG === GS['L-'].brakeG * 3
+    check('drivetrain.ranges: override scales torque / brakeG of that range only (cap = rpm map stays stock); no key = TUNING.gears exactly',
+      none === GS && r2['L-'].vCapKmh === GS['L-'].vCapKmh && r2['L-'].torque === GS['L-'].torque * 2 && r2['L-'].brakeG === GS['L-'].brakeG * 3
         && r2.L === GS.L && r2.H === GS.H && r2.R === GS.R && st.gears === GS
         && Math.abs(car.gearScale('L-') / st.gearScale('L-') - 2) < 1e-9 && Math.abs(car.gearScale('L') - st.gearScale('L')) < 1e-9
         && car.gears.R.vCapKmh === GS.R.vCapKmh && car.gears.R.torque === GS.R.torque, `L- vCap ${r2['L-'].vCapKmh} km/h, torque ${r2['L-'].torque}`);

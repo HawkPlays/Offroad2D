@@ -95,8 +95,8 @@ const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5
 // braking in g. Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H keeps the truck's highRatio unless
 // that would pass the 55 km/h cap. Shifts (TUNING.shift): L- / L / L+ any time; H <-> L at <= 8 km/h and off the gas; into / out
 // of R at <= 3.5 km/h; too fast / gas on = pendingRange (commits once allowed).
-/** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {speed, torque, brake}} applied (multipliers on redKmh =
- *  the rpm mapping / torque / brakeG; the governor cap vCapKmh stays the stock one unless redKmh drops below it). H, R, N stay stock. */
+/** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {torque, brake}} applied (multipliers on torque / brakeG).
+ *  The cap vCapKmh (= redline: the rpm map) is the same for every rig. H, R, N stay stock. */
 export function gearsFor(dt) {
   const G = TUNING.gears, r = dt && dt.ranges;
   if (!r) return G;
@@ -104,8 +104,7 @@ export function gearsFor(dt) {
   for (const k of ['L+', 'L', 'L-']) {
     const m = r[k]; if (!m) continue;
     const g = G[k];
-    const red = (g.redKmh ?? g.vCapKmh) * (m.speed ?? 1);
-    out[k] = { ...g, redKmh: red, vCapKmh: Math.min(g.vCapKmh, red), torque: g.torque * (m.torque ?? 1), brakeG: g.brakeG * (m.brake ?? 1) };
+    out[k] = { ...g, torque: g.torque * (m.torque ?? 1), brakeG: g.brakeG * (m.brake ?? 1) };
   }
   return out;
 }
@@ -114,9 +113,9 @@ export const SHIFT_SPEED = kmh(TUNING.shift.revKmh);   // m/s: near-stop gate (d
 /** HUD H-gate slots (controls.gate): forward ranges, N (no drive: the engine free-revs, the truck rolls free) and R (reverse, L+ gearing). */
 export const GATES = ['H', 'L+', 'L', 'L-', 'N', 'R'];
 // Low gears + R: the pedal is an rpm request (part throttle = part revs): shaft ceiling rpm = idle + (rpm at vCap - idle) x a^LOW_PEDAL
-// (rpm map: redline at the gear's redKmh). H: the pedal is torque, the cap is the gear's vCap.
+// (rpm map: redline at the gear's vCap: full gas on the flat = rev limiter at the cap). H: the pedal is torque, the cap is the gear's vCap.
 export const LOW_PEDAL = 0.6;
-// Fuel (per truck `fuel {}`): burn/s = idle + rev * (rpm/redline)^2 * throttle + spin * min(wheelspin / spinRef, 1) * throttle
+// Fuel (per truck `fuel {}`): burn/s = idle + rev * gear revFuel * (rpm/redline)^2 * throttle + spin * min(wheelspin / spinRef, 1) * throttle
 //   tank      capacity multiplier: burn per fraction scales by 1 / tank (light buggy / thirsty V8 = smaller effective tank)
 // Start fill = level `tank` (default 1); `cans` pickups add fuel (see _cans); reset() refills to the level's start fill.
 export const DEFAULT_FUEL = { idle: 0.00012, rev: 0.0036, spin: 0.005, spinRef: 3, tank: 1 };   // 2026-11-23: careful crawl ~15-25 % per level, full gas ~4x faster
@@ -1042,7 +1041,7 @@ export class Vehicle {
     const d = this.cfg.drivetrain, e = this.cfg.engine, G = this.gears;
     if (key === 'N') key = this._range;
     const g = G[key] || G.H, src = g.ratioOf ? G[g.ratioOf] : g;
-    const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.redKmh ?? src.vCapKmh);
+    const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.vCapKmh);
     return key === 'H' ? Math.max(d.highRatio, capRatio) : capRatio;
   }
 
@@ -1153,9 +1152,9 @@ export class Vehicle {
     if (on && a > 0.001 && connected) {
       // shaft ceiling (wheel rad/s): the gear's vCap; Low / R: the pedal asks for part of it (rpm request, LOW_PEDAL)
       let sRed = Math.min(e.redlineRpm * Math.PI / 30 / G, kmh(gear.vCapKmh) / cfg.wheels.radius);
-      if (low) {                      // pedal span: idle .. the cap (gears with an rpm map redKmh above the cap), else idle .. redline
-        const sIdle = e.idleRpm * Math.PI / 30 / G, sTop = gear.redKmh ? sRed : e.redlineRpm * Math.PI / 30 / G;
-        sRed = Math.min(sRed, sIdle + Math.max(0, sTop - sIdle) * Math.pow(a, LOW_PEDAL));
+      if (low) {                      // pedal span: idle .. the cap (= redline)
+        const sIdle = e.idleRpm * Math.PI / 30 / G;
+        sRed = Math.min(sRed, sIdle + Math.max(0, sRed - sIdle) * Math.pow(a, LOW_PEDAL));
       }
       D.mode = 1; D.sgn = sgn; D.sRed = sRed; D.Tw = Tw; D.alpha = Te / (e.inertia * G);   // free-rev shaft acceleration
     } else D.mode = 0;
@@ -1556,7 +1555,8 @@ export class Vehicle {
     let spin = 0;
     for (const wh of this.wheels) spin = Math.max(spin, Math.abs(DIR * (wh.body.getAngularVelocity() - w) * R - v));
     const reel = this.winch && this.winch.attached && this.controls.winch ? 0.35 : 1;   // the drum does the pulling: tyres only paddle
-    hc.fuel = Math.max(0, hc.fuel - (F.idle + F.rev * r * r * thr + F.spin * reel * Math.min(spin / F.spinRef, 1) * thr) * k4 * dt / F.tank);
+    const kr = (this.gears[this.gearKey()] || {}).revFuel ?? 1;   // Low / R redline at the cap: rev term scaled per gear
+    hc.fuel = Math.max(0, hc.fuel - (F.idle + F.rev * kr * r * r * thr + F.spin * reel * Math.min(spin / F.spinRef, 1) * thr) * k4 * dt / F.tank);
     if (hc.fuel <= 0) { hc.dry = true; this._event('out-of-fuel'); this._stall('fuel'); }
   }
 
