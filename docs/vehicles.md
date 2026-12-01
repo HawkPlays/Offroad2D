@@ -7,12 +7,12 @@ New truck = one JSON in `vehicles/` + a `content.json` `vehicles` entry mirrored
 - Display names are dumb/lovable and give a rough image of the truck: Grandpa's Goat, Mud Hippo, Cage Frog, Redline Rhino, Lost Italian.
 
 ## Trucks
-- `crawler01` olive Jeep (C01): strongest Low (L = 4.4× H), best lowBrake, H tops at 43 km/h.
-- `crawler02` orange Bogger: fastest trans, H 40 km/h, all Low ranges faster.
-- `crawler03` blue Buggy: H tops at 55 km/h, quicker L/L-, tank 0.6, most rev tilt.
-- `crawler04` red V8 Truggy (barracuda sound), 1.35 t, H 55 km/h, tuned only via its JSON, quicker L/L-, tank 0.75.
-- `crawler05` purple Fango GT lifted wedge supercar (style wedge, 83 km/h H, weak Low, rally bank sound, tank 0.77, L+ ×0.8, winch 24 kN for L01 x 243.8).
-- L- top speeds (km/h): 5.5 / 11.1 / 10.1 / 8.9 / 6.6.
+- `crawler01` olive Jeep (C01): strongest Low (L = 4.4× H), best lowBrake, H tops at 43 km/h, tank 1.1.
+- `crawler02` orange Bogger: fastest trans, H 40 km/h, Low ranges rev lower (taller rpm map).
+- `crawler03` blue Buggy: H tops at 55 km/h, taller L/L- rpm map, tank 0.6, most rev tilt.
+- `crawler04` red V8 Truggy (barracuda sound), 1.35 t, H 55 km/h, tuned only via its JSON, taller L/L- rpm map, tank 0.75.
+- `crawler05` purple Fango GT lifted wedge supercar (style wedge, 83 km/h H, weak Low, rally bank sound, tank 0.8, L+ rpm map ×0.8, winch 24 kN for L01 x 243.8).
+- Low caps are the same for every rig (L+ 15, L 10, L- 6.2 km/h; C01 L- 5.3, redline-limited). `ranges` speed sets each rig's rpm map: redline at L- 5.3 / 10.6 / 9.5 / 8.5 / 6.4 km/h (C01 / Bogger / Buggy / Truggy / Fango).
 
 ## Truck JSON
 - `name`, `chassis {mass, inertia, com, friction, shapes [{kind frame|hood|cab|bed, points ≤ 8 convex}]}`, `wheels`, `axles` ×2 front-first (mount, shockTop, linkPivot, `suspension`), `engine {…torqueCurve, redlineRpm}`, `drivetrain {lowRatio, highRatio, highTorque?, torqueScale?, ranges?, efficiency}`, `brakes`, `winch`, `intakeY?`.

@@ -35,8 +35,8 @@
 - Drive reaction on the chassis = `driveReaction` 0.35 × wheel torque (DrivelineJoint `rho`).
 - Per gear extra chassis torque (`TUNING.weight.gearMul` L- 4.1 / L 1.3 / L+ 1.1 / H 1 / R 1.3, `_pitchTorque`): (gearMul − 1)·0.35·T, low-passed per gear (`pitchTau` L- 0.2 s … H 0.04).
 - Faded out as the nose is already up (`pitchFade` 4°→15°): unfaded L- stalled the Bogger on L01 x 244 and the Truggy on L02 x 22.
-- On the gas T = COMMANDED wheel torque after the soft limiter (`_demT`); the L- governor trims delivered torque, so delivered torque barely lifted. Target: L- lift > L lift > H. Off the gas: delivered torque (engine braking).
-- Engine braking also dives (`weight.engBrake`: gain[gear] L- 1 … H 0.4 × Tb/R × COM height, smoothstep 0.05..0.5 m/s, eased 0.15 s).
+- On the gas T = COMMANDED wheel torque after the soft limiter (`_demT`); the L- governor trims delivered torque, so delivered torque barely lifted. Target: L- lift > L lift > H. Off the gas: delivered engine-braking torque, but only as much as the truck really decelerates (`_ebWheelT`, low-passed `_diveA`).
+- Engine braking also dives (`weight.engBrake`: gain[gear] L- 1 … H 0.4 × min(Tb/R, m·real decel) × COM height, smoothstep 0.05..0.5 m/s, eased 0.15 s). A steady descent (no decel) does not dive: the fixed Tb dive unloaded the rear and 2WD slid down L01's 21.8° slope.
 - Render-only pitch: `getState().pitchDyn` = body angle − axle-hub line; the renderer draws `angle + (TUNING.render.pitchGain 1.2 − 1)·pitchDyn`. Physics untouched.
 
 ## Terrain variance

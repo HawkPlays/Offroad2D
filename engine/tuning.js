@@ -30,14 +30,19 @@ export const TUNING = {
   },
 
   // -- gearing: every gear = wheel-torque multiplier (× the truck's own H wheel torque) + a SURFACE-SPEED CAP -------------
-  //   vCap     no driven wheel spins faster than vCap / r (per wheel: an unloaded open-diff wheel flares up to it, no further)
+  //   vCap     no driven wheel spins faster than vCap / r (per wheel: an unloaded open-diff wheel flares up to it, no further);
+  //            Low gears: the SAME cap for every rig (L- 6.2 / L 10 / L+ 15 km/h; capped lower only if redKmh is lower)
+  //   redKmh   rpm mapping of a Low gear: the wheel speed at redline (× the truck's drivetrain.ranges speed). Above vCap, so
+  //            the governed top speed sits below redline (realistic revs + fuel); the Low pedal spans idle .. vCap
   //   ramp     s for the applied throttle to rise 0 -> 1 (release is instant)
   //   brakeG   in-gear engine braking (g of the whole truck's weight, at the wheels) when off the gas / over the cap
-  //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to vCap (engine pitch per gear)
+  //   holdG    descent governor (L- = hill-descent control): extra hold-back budget (g) used ONLY to keep the driven shaft (diff carrier)
+  //            at the gear's cap (gas on: the pedal's ceiling; gas off: vCap). Off the gas brakeG still brakes toward a stop.
+  //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to redKmh (engine pitch per gear)
   gears: {
-    'L-': { torque: 5.0, vCapKmh: 7,  ramp: 0.6,  brakeG: 0.25 },
-    L:    { torque: 3.0, vCapKmh: 16, ramp: 0.4,  brakeG: 0.18 },
-    'L+': { torque: 1.8, vCapKmh: 30, ramp: 0.25, brakeG: 0.10 },
+    'L-': { torque: 5.0, vCapKmh: 6.2, redKmh: 7,  ramp: 0.6,  brakeG: 0.25, holdG: 0.6 },
+    L:    { torque: 3.0, vCapKmh: 10,  redKmh: 16, ramp: 0.4,  brakeG: 0.18 },
+    'L+': { torque: 1.8, vCapKmh: 15,  redKmh: 30, ramp: 0.25, brakeG: 0.10 },
     H:    { torque: 1.0, vCapKmh: 55, ramp: 0.12, brakeG: 0.04 },
     R:    { torque: 3.0, vCapKmh: 10, ramp: 0.4,  brakeG: 0.18, ratioOf: 'L' },
     N:    { torque: 0,   vCapKmh: 0,  ramp: 0.12, brakeG: 0 },
@@ -129,7 +134,7 @@ export const TUNING = {
   //   rest into the ground): nose lifts under drive (L- most, slowly with its ramp), dips under engine braking
   //   gearMul   per-gear multiplier on that reaction (extra torque on top of driveReaction, applied to the chassis only):
   //             Low gears lift the nose more (L- most), H unchanged; pitchTau = low-pass (s) of the extra torque per gear: L- builds slowly
-  //   engBrake  engine-braking dive (same path as the H brake dive, _brakeDive): nose-down torque = gain[gear] x mass x brakeG*g x COM height,
+  //   engBrake  engine-braking dive (same path as the H brake dive, _brakeDive): nose-down torque = gain[gear] x mass x min(brakeG*g, real decel) x COM height,
   //             faded in with speed (smoothstep v0..v1 m/s, crawl speeds count), eased by `ease` s; gain = per-gear scale (L- strongest)
   weight: { driveReaction: 0.35,
     gearMul: { 'L-': 4.1, L: 1.3, 'L+': 1.1, H: 1.0, R: 1.3, N: 1 },

@@ -5,13 +5,15 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 ## Gears (`TUNING.gears`)
 - Wheel torque = gear multiplier × the truck's own H torque: H 1, L+ 1.8, L 3, L- 5, R = L 3.
 - × the truck's `drivetrain.torqueScale` on Low gears + R only (C01 1.467 → L = 4.4× H, Bogger 1.26, Buggy 0.92, Truggy 1.17, Fango 1.1).
-- Per-WHEEL surface-speed cap vCap: H 55, L+ 30, L 16, L- 7, R 10 km/h. DrivelineJoint `capW`: the fastest driven wheel ≤ vCap/r; an unloaded open-diff wheel flares to it, no further.
+- Per-WHEEL surface-speed cap vCap: H 55, L+ 15, L 10, L- 6.2, R 10 km/h (Low caps: same for every rig). DrivelineJoint `capW`: the fastest driven wheel ≤ vCap/r; an unloaded open-diff wheel flares to it, no further.
 - Throttle ramp L- 0.6 … H 0.12 s, release instant. Glue passes the raw pedal.
 - Engine braking `brakeG` × weight at the wheels: 0.25/0.18/0.10/0.04 g; dead engine ×3. With gas the governor also holds back past the ceiling.
-- rpm mapping (`_ratio`): Low gears/R redline at vCap (engine pitch per gear). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
-- Per-truck `drivetrain.ranges {L+|L|L-: {speed, torque, brake}}` = MULTIPLIERS on the stock gear entry (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
+- L- descent governor (hill-descent control, gear key `holdG` 0.6 g, L- only): a separate hold-back budget on the diff carrier (mean driven shaft, `DrivelineJoint.holdW`), not per wheel (per-wheel braking through an open diff spins one wheel backward). Gas on: holds the pedal's ceiling. Gas off: `brakeG` brakes toward a stop (stops on grades up to ~14°); steeper, the governor catches at vCap. Running engine in gear only.
+- Why: `brakeG` 0.25 g alone holds only to asin 0.25 ≈ 14.5°; L01's first downhill (x 66–71, rock) is 21.8° (needs ~0.37 g). Every rig, 2WD/4WD, gas on/off holds ~5.1–6.1 km/h (C01 redline-limited 5.3 cap) to 22° on rock; 2WD on 24° rock is rear-grip limited.
+- rpm mapping (`_ratio`): Low gears/R redline at `redKmh` (L+ 30, L 16, L- 7 × the truck's `ranges` speed; R = L's), ABOVE the cap: a governed Low top speed runs below redline (realistic revs, fuel as before the 2026-12-01 cap cut). A Low cap is lowered only where redKmh is below it (C01 L- 5.3). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
+- Per-truck `drivetrain.ranges {L+|L|L-: {speed, torque, brake}}` = MULTIPLIERS on the stock gear entry (`speed` scales `redKmh`, the rpm map, not the cap) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
 - Old per-truck `lowMult/lowSpeed/lowBrake/engineBrake` + `RANGE_CFG` are no longer used.
-- Low/R pedal = rpm request: ceiling = idle + (redline − idle)·gas^`LOW_PEDAL` 0.6 of the gear's cap.
+- Low pedal = rpm request: ceiling = idle + (rpm at the cap − idle)·gas^`LOW_PEDAL` 0.6 (full pedal = the cap). R (no redKmh): idle .. redline, capped at 10 km/h.
 - H lug (`TUNING.lug`): < 15 km/h torque ×0.4 (back to 1 by 17), + sputter slots on climbs > 15° (`sputter` state → misfire sound/pops).
 
 ## Shifting (`TUNING.shift`, `_shiftRule`)
@@ -31,13 +33,13 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 ## Fuel
 - `hc.fuel` 1→0 (`DEFAULT_FUEL`, per truck `fuel {}`).
 - burn/s = (idle + rev·(rpm/redline)²·thr + spin·min(slip/spinRef,1)·thr) / `fuel.tank`.
-- Tank evens out per-truck burn: Buggy 0.6, Truggy 0.75, Fango 0.77.
+- Tank evens out per-truck burn: C01 1.1, Buggy 0.6, Truggy 0.75, Fango 0.8 (C01 / Fango keep the content crawl ≤ 45 % with L capped at 10 km/h).
 - Every level starts full (no level `tank`, no jerry cans in content; `cans` support kept in code).
 - Spin term ×0.35 while the winch reels in.
 - 0 → `dry` (power 0, `out-of-fuel`). Recover keeps fuel, reset refills.
 
 ## Hardcore rules (always on; per truck `hardcore {}` = keys of `DEFAULT_HARDCORE`)
-- Bind: a locked diff on gripping rock (`bindMu`) at high throttle/speed builds axle stress → 1 snaps the shaft (`axle-snap`).
+- Bind: a locked diff on gripping rock (`bindMu`) at high throttle/speed builds axle stress → 1 snaps the shaft (`axle-snap`). No bind load while the L- descent governor holds back (gas held on a governed descent: delivered torque against the drive ≥ half the engine-brake torque).
 - 4WD centre bind heats the transfer case → 2WD until cool.
 - Redline > 70 % gas heats the engine → limp (low ranges ×`engineLowGain` 0.25). Overheat steam rises off the bonnet.
 - Torque converter (4H): tread < `bogSpeed` under > 25 % gas → bog: rpm = `tcStallRpm`, wheel torque ≤ grade-holding torque of `bogAngle`° (×(1+`tcRollback`) rolling back), k² blend to full 4H at `lockSpeed`. Bog heats `transTemp` (×`transSteepGain` > `transSteepDeg`); at 1 4H drive = 0 until < `transRecover`.

@@ -95,7 +95,8 @@ const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5
 // braking in g. Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H keeps the truck's highRatio unless
 // that would pass the 55 km/h cap. Shifts (TUNING.shift): L- / L / L+ any time; H <-> L at <= 8 km/h and off the gas; into / out
 // of R at <= 3.5 km/h; too fast / gas on = pendingRange (commits once allowed).
-/** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {speed, torque, brake}} applied (multipliers on vCapKmh / torque / brakeG). H, R, N stay stock. */
+/** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {speed, torque, brake}} applied (multipliers on redKmh =
+ *  the rpm mapping / torque / brakeG; the governor cap vCapKmh stays the stock one unless redKmh drops below it). H, R, N stay stock. */
 export function gearsFor(dt) {
   const G = TUNING.gears, r = dt && dt.ranges;
   if (!r) return G;
@@ -103,7 +104,8 @@ export function gearsFor(dt) {
   for (const k of ['L+', 'L', 'L-']) {
     const m = r[k]; if (!m) continue;
     const g = G[k];
-    out[k] = { ...g, vCapKmh: g.vCapKmh * (m.speed ?? 1), torque: g.torque * (m.torque ?? 1), brakeG: g.brakeG * (m.brake ?? 1) };
+    const red = (g.redKmh ?? g.vCapKmh) * (m.speed ?? 1);
+    out[k] = { ...g, redKmh: red, vCapKmh: Math.min(g.vCapKmh, red), torque: g.torque * (m.torque ?? 1), brakeG: g.brakeG * (m.brake ?? 1) };
   }
   return out;
 }
@@ -111,8 +113,8 @@ export const RANGES = ['H', 'L+', 'L', 'L-'];
 export const SHIFT_SPEED = kmh(TUNING.shift.revKmh);   // m/s: near-stop gate (direction changes); H <-> L uses TUNING.shift.hiLoKmh
 /** HUD H-gate slots (controls.gate): forward ranges, N (no drive: the engine free-revs, the truck rolls free) and R (reverse, L+ gearing). */
 export const GATES = ['H', 'L+', 'L', 'L-', 'N', 'R'];
-// Low gears + R: the pedal is an rpm request (part throttle = part revs): shaft ceiling rpm = idle + (redline - idle) x a^LOW_PEDAL
-// (redline = the gear's vCap). H: the pedal is torque, the cap is the gear's vCap.
+// Low gears + R: the pedal is an rpm request (part throttle = part revs): shaft ceiling rpm = idle + (rpm at vCap - idle) x a^LOW_PEDAL
+// (rpm map: redline at the gear's redKmh). H: the pedal is torque, the cap is the gear's vCap.
 export const LOW_PEDAL = 0.6;
 // Fuel (per truck `fuel {}`): burn/s = idle + rev * (rpm/redline)^2 * throttle + spin * min(wheelspin / spinRef, 1) * throttle
 //   tank      capacity multiplier: burn per fraction scales by 1 / tank (light buggy / thirsty V8 = smaller effective tank)
@@ -148,6 +150,9 @@ class DrivelineJoint extends planck.Joint {
     this.maxImp = 0;
     this.initImp = 0;                 // impulse applied up-front (full engine torque)
     this.capW = 0;                    // per-wheel surface-speed cap (rad/s relative to the chassis, > 0 = active; sign = sgn)
+    this.holdW = 0;                   // descent governor: shaft hold speed (rad/s, > 0 = active; sign = holdSgn)
+    this.holdSgn = 1;
+    this.holdImp = 0;                 // its hold-back budget (N*m*s, >= 0); the target + per-wheel cap use minImp / maxImp
     this.sgn = 1;                     // drive direction of the cap
     this.imp = [0, 0, 0, 0];          // per-wheel net driveline impulse this step (forward +)
     this.motorImp = 0;
@@ -233,7 +238,11 @@ class DrivelineJoint extends planck.Joint {
           if (sg > 0 ? lc < l : lc > l) l = lc;
         }
       }
-      const acc = clamp(this.motorImp + l, this.minImp, this.maxImp);
+      let acc = clamp(this.motorImp + l, this.minImp, this.maxImp);
+      if (this.holdW > 0) {           // descent governor: holds the SHAFT (diff carrier, as engine braking does) at holdW with its own
+        const sg = this.holdSgn, H = this.holdImp, ca = this.motorImp + (sg * this.holdW - this._shaft()) / this._K;   // budget holdImp
+        if (sg > 0 ? ca < acc : ca > acc) acc = sg > 0 ? Math.max(ca, Math.min(acc, -H)) : Math.min(ca, Math.max(acc, H));
+      }
       l = acc - this.motorImp;
       if (l !== 0) this._motor(l);
     }
@@ -449,7 +458,7 @@ export class Vehicle {
     this._4wd = false; this.fourWDPending = false;   // 4WD engaged / requested but waiting (too fast, or a wheel spinning in the air)
     this._lockOut = false; this.lockAuto = false;    // e-locker auto-out above TUNING.locks.offKmh (HUD flashes while requested)
     this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
-    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, alpha: 0 };   // per-step drive request, applied per sub-step
+    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Th: 0, vHold: 0, alpha: 0 };   // per-step drive request, applied per sub-step
   }
 
   /** Chassis z span [lo, hi] at world x for trail pose (z, yaw): centre z + xl·sin yaw ± halfTrack·cos yaw (xl = chassis-local x). */
@@ -991,7 +1000,7 @@ export class Vehicle {
     const d = this.cfg.drivetrain, e = this.cfg.engine, G = this.gears;
     if (key === 'N') key = this._range;
     const g = G[key] || G.H, src = g.ratioOf ? G[g.ratioOf] : g;
-    const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.vCapKmh);
+    const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.redKmh ?? src.vCapKmh);
     return key === 'H' ? Math.max(d.highRatio, capRatio) : capRatio;
   }
 
@@ -1094,10 +1103,16 @@ export class Vehicle {
     const Tb = this.neutral ? 0 : gear.brakeG * this.weight * cfg.wheels.radius * (on ? 1 : 3);
     const D = this._drv;
     D.Tb = Tb;
+    // descent governor (gear holdG, L- = hill-descent control): running engine in gear only; holds the cap, never brakes below it
+    D.Th = on && connected ? Math.max(Tb, (gear.holdG || 0) * this.weight * cfg.wheels.radius) : Tb;
+    D.vHold = on && connected && gear.holdG ? kmh(gear.vCapKmh) / cfg.wheels.radius : 0;
     if (on && a > 0.001 && connected) {
       // shaft ceiling (wheel rad/s): the gear's vCap; Low / R: the pedal asks for part of it (rpm request, LOW_PEDAL)
       let sRed = Math.min(e.redlineRpm * Math.PI / 30 / G, kmh(gear.vCapKmh) / cfg.wheels.radius);
-      if (low) sRed = Math.min(sRed, (e.idleRpm + (e.redlineRpm - e.idleRpm) * Math.pow(a, LOW_PEDAL)) * Math.PI / 30 / G);
+      if (low) {                      // pedal span: idle .. the cap (gears with an rpm map redKmh above the cap), else idle .. redline
+        const sIdle = e.idleRpm * Math.PI / 30 / G, sTop = gear.redKmh ? sRed : e.redlineRpm * Math.PI / 30 / G;
+        sRed = Math.min(sRed, sIdle + Math.max(0, sTop - sIdle) * Math.pow(a, LOW_PEDAL));
+      }
       D.mode = 1; D.sgn = sgn; D.sRed = sRed; D.Tw = Tw; D.alpha = Te / (e.inertia * G);   // free-rev shaft acceleration
     } else D.mode = 0;
     if (hc.crank > 0) this._rpmTarget = e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
@@ -1240,18 +1255,29 @@ export class Vehicle {
     let grounded = 0; for (const w of this.wheels) if (w.body.getUserData().contacts.length) grounded++;
     const ok = grounded >= 3 && !this.falling && !this.offEdge;
     const m = W.gearMul[key] ?? 1, tau = W.pitchTau[key] ?? 0.05;
-    const pf = W.pitchFade, up = clamp((A.getAngle() - pf[0]) / (pf[1] - pf[0]), 0, 1), drive = ok && m !== 1 ? (1 - up * up * (3 - 2 * up)) * (m - 1) * this.driveline.rho * (this._drv.mode === 1 ? this._demT || 0 : this.wheelTorque) : 0;   // on the gas: the engine's commanded torque (the reaction is engine torque x ratio, a governor / cap that trims the delivered torque does not remove it); off: delivered (engine braking)
+    const pf = W.pitchFade, up = clamp((A.getAngle() - pf[0]) / (pf[1] - pf[0]), 0, 1), drive = ok && m !== 1 ? (1 - up * up * (3 - 2 * up)) * (m - 1) * this.driveline.rho * (this._drv.mode === 1 ? this._demT || 0 : this._ebWheelT(sg)) : 0;   // on the gas: the engine's commanded torque (the reaction is engine torque x ratio, a governor / cap that trims the delivered torque does not remove it); off: delivered (engine braking)
     this._gearT = (this._gearT || 0) + (drive - (this._gearT || 0)) * Math.min(1, dt / tau);
     let eb = 0;
     if (ok && !this.neutral && a <= 0.05 && this._drv.Tb > 0) {
       const k = clamp((Math.abs(vF) - E.v0) / (E.v1 - E.v0), 0, 1), f = k * k * (3 - 2 * k);
       let hy = 0; for (const wh of this.wheels) hy += wh.body.getPosition().y;
       const h = clamp(A.getWorldCenter().y - hy / 4 + this.cfg.wheels.radius, 0.3, 1.4);
-      eb = -sg * (E.gain[key] ?? 0) * this._drv.Tb / this.cfg.wheels.radius * h * f;     // Tb/R = engine-brake force (N): m x brakeG g
+      // Tb/R = engine-brake force (N): m x brakeG g, but only as much as the truck really decelerates (low-passed, _brakeDive):
+      // a steady descent held by the engine brake / descent governor does not dive (it would unload the rear tyres)
+      const Fb = Math.min(this._drv.Tb / this.cfg.wheels.radius, this.mass * clamp(-(this._diveA || 0) * sg, 0, Infinity));
+      eb = -sg * (E.gain[key] ?? 0) * Fb * h * f;
     }
     this._ebT = (this._ebT || 0) + (eb - (this._ebT || 0)) * Math.min(1, dt / E.ease);
     const t = this._gearT + this._ebT;   // + = nose up (forward drive torque reacts nose-up, like the DrivelineJoint rho term)
     if (Math.abs(t) > 1) A.applyTorque(t, true);
+  }
+
+  /** Off-gas delivered wheel torque for the pitch extras: engine braking counts only as far as the truck really decelerates
+   *  (low-passed, _brakeDive), so a steady descent held by the engine brake / descent governor does not pitch nose-down. */
+  _ebWheelT(sg) {
+    const T = this.wheelTorque || 0;
+    if (T * sg >= 0) return T;
+    return -sg * Math.min(Math.abs(T), this.mass * clamp(-(this._diveA || 0) * sg, 0, Infinity) * this.cfg.wheels.radius);
   }
 
   /** Tyre / suspension solve, once per world sub-step (physics SUBSTEPS: 2 x per base step = 240 Hz): spring + damper rates from
@@ -1269,8 +1295,11 @@ export class Vehicle {
       // gas on: up to Tw forward; past the ceiling (downhill / gas eased) the engine holds back with its engine braking
       dl.minImp = sg > 0 ? -D.Tb * h : -D.Tw * h;
       dl.maxImp = sg > 0 ? D.Tw * h : D.Tb * h;
+      dl.holdW = D.Th > D.Tb ? D.sRed : 0; dl.holdSgn = sg; dl.holdImp = D.Th * h;   // past the ceiling: the governor budget
     } else {
-      dl.target = 0; dl.capW = 0; dl.initImp = 0; dl.minImp = -D.Tb * h; dl.maxImp = D.Tb * h;   // off the gas: in-gear engine braking
+      dl.target = 0; dl.initImp = 0; dl.minImp = -D.Tb * h; dl.maxImp = D.Tb * h;   // off the gas: in-gear engine braking toward a stop
+      // descent governor off the gas: where brakeG cannot stop it (steep descent), the driven shaft is held at vCap
+      dl.capW = 0; dl.holdW = D.vHold; dl.holdSgn = this.shaftSpeed() < 0 ? -1 : 1; dl.holdImp = D.Th * h;
     }
     this._suspension(h);
   }
@@ -1472,7 +1501,10 @@ export class Vehicle {
     };
     const W = this.wheels;
     const gF = Math.min(grip(W[FL]), grip(W[FR])), gR = Math.min(grip(W[RL]), grip(W[RR]));
-    const thr = on && dl.driven().length ? this._thr : 0;
+    // gas held while the descent governor (gear holdG: L-) holds back (delivered wheel torque against the drive direction, at
+    // least half the engine-brake torque; the small trims at the cap on the flat do not count) is not mashing
+    const holding = this._drv.mode === 1 && !!(this.gears[this.gearKey()] || {}).holdG && this.wheelTorque * this._drv.sgn < -0.5 * this._drv.Tb;
+    const thr = on && dl.driven().length && !holding ? this._thr : 0;
     const load = thr * this.power * Math.min(1 + Math.abs(this.forwardSpeed()) / H.bindSpeed, H.bindCap);
     const wear = (v, bind, free, gain, cool) =>
       bind > free ? v + (bind - free) * gain * dt : Math.max(0, v - cool * (1 - bind / free) * dt);
