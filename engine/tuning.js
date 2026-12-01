@@ -103,9 +103,9 @@ export const TUNING = {
   //   margin    the truck tips once its centre (trail z) is this far past the rim (m): hanging tyres alone only droop
   //   offHyst   a tyre past rim + dropW loses every collider but its lane; it gets them back only this far inside (m)
   //   hangLean  a tyre hanging over that side: the body lean toward it stops here (rad; the frame rests on the rim, no belly slam)
-  //   riseV / riseFrom  a tyre lane coming back in rises from at most riseFrom m down (just under a hanging tyre) at <= riseV m/s:
-  //             a hanging tyre steered back in is lifted by the rim, not teleported up through it
-  tip: { margin: 0.06, offHyst: 0.05, hangLean: 0.12, riseV: 1.0, riseFrom: 1.2 },
+  //   rimPen    a sideways move (not along the heading) that would sink a returning tyre this far (m, beyond its soft-tyre
+  //             deflection tMax) into the rim face is refused: the face stops it (vehicle _zBlocked)
+  tip: { margin: 0.06, offHyst: 0.05, hangLean: 0.12, rimPen: 0.02 },
 
   // -- corner suspension (vehicle.js _suspension): a rigid chassis on 4 corner springs (near / far per axle) -> heave, pitch
   //   (planck chassis) and roll (vehicle DOF). Every number is DERIVED per truck from its chassis mass, COM and axle x:

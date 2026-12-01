@@ -13,7 +13,7 @@
 - `make(level, spawn, cfg)`, `flat(surface)`, `run(phys, s, cb)` (cb returning false stops), `shiftTo(car, r)` = lift-shift via the legacy `controls.range`.
 
 ## Coverage
-- Core: chassis, drivetrain, ranges + fuel, H-gate shifting (a request above its gate pends and commits once allowed), winch, determinism, hardcore, ignition/stall, crash stall + reverse, recover on a boulder, ruts, lateral (yaw/z, split-mu, log), trail edges, edge hang (1 tyre parked 10 s, 2 of a side reverse back, centre past the rim falls smoothly), steering holds its angle, idle at rest, tilt, start screen, water entry.
+- Core: chassis, drivetrain, ranges + fuel, H-gate shifting (a request above its gate pends and commits once allowed), winch, determinism, hardcore, ignition/stall, crash stall + reverse, recover on a boulder, ruts, lateral (yaw/z, split-mu, log), trail edges, edge hang (1 tyre parked 10 s braked + in neutral = no movement, 2 of a side reverse back, 2 truly hanging reverse without sinking into the rim, centre past the rim falls smoothly), steering holds its angle, idle at rest, tilt, start screen, water entry.
 - Part 3 (`part 3 …`): spring maths, look-ahead/zoom, impact mapping + throttle, ledge-drop events, pool caps (stub-canvas Renderer), squash, mud ∝ slip × depth, L- vs H tail, secondary springs, audio impact voicings + mute (mock context), lock UI.
 - `spec-00 …` (5 tests on `levels/dev_prep.json`): control locks, checkpoints, rough (fit ≤ 1 cm, knots present, step ≤ +30 %, median of 3), water, props/signs.
 - Content (per level × truck): 5 stages, ≥ 245 m, flats, anchors ahead of tagged obstacles, manifest mirror, stats.

@@ -134,7 +134,7 @@ export function laneOffset(T, zones, x, y, z, zq = z, hw = 0) {   // zq: z the z
   // hw (physics tyre lanes): raised zones are also sampled at the tread edges z ± hw (hw = half width − T.treadIn): a tyre whose
   // tread overlaps a shelf / step by more than ~treadIn rides on it or meets its face (r13: centre-line-only let a tyre drive
   // along 0.2 m INSIDE a 0.9 m wall shelf; the renderer, rightly, hid it behind the rock = 'transparent boulder clipping')
-  let off = edgeOffset(T, zones.edges, x, zq) + (zones.camber ? camberAt(zones.camber, x, z) : 0);
+  let off = edgeOffset(T, zones.edges, x, z) + (zones.camber ? camberAt(zones.camber, x, z) : 0);
   for (let i = 0; i < zones.length; i++) {
     const q = zones[i];
     if (!q.dy || y < q.y0 || y > q.y1) continue;

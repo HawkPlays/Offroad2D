@@ -606,15 +606,18 @@ export class Vehicle {
       if (!this.fell && c.y < P.groundAt(c.x) - FALL_DEPTH) { this.fell = true; this._event('fell-off', { side: this.falling.side > 0 ? 'R' : 'L', x: c.x, z: this.z }); }
       return;
     }
-    const zOff = rim + T.dropW, hy = TUNING.tip.offHyst, zH = rim + 0.15 * T.dropW;
+    // a tyre is judged by its load-bearing tread (inner edge, |z| − hwT; physics _laneFill drops its lane by the same line): it
+    // rests on the rim until that edge is past it
+    const zOff = rim + T.dropW, hy = TUNING.tip.offHyst, zH = rim + 0.15 * T.dropW, hwT = this._hwT();
     let hn = 0, hf = 0;                                               // hanging tyres per side (past the rim: no ground; hysteresis)
     for (const w of this.wheels) {
-      w.hang = w.hang ? Math.abs(w.z) > zH - hy : Math.abs(w.z) > zH;
+      const ze = Math.abs(w.z) - hwT;
+      w.hang = w.hang ? ze > zH - hy : ze > zH;
       if (w.hang) { if (w.z > 0) hn++; else hf++; }
     }
     this._hangSide = hn ? 1 : hf ? -1 : 0;
     for (const w of this.wheels) {
-      const off = w.offEdge ? Math.abs(w.z) > zOff - hy : Math.abs(w.z) > zOff;
+      const ze = Math.abs(w.z) - hwT, off = w.offEdge ? ze > zOff - hy : ze > zOff;
       if (off === !!w.offEdge) continue;
       w.offEdge = off;
       const f = w.body.getFixtureList();
@@ -635,7 +638,7 @@ export class Vehicle {
    *  a = centre of mass past the rim). h = chassis origin height above the trail top (the renderer rolls the body about it). */
   _startTip(sd) {
     let gy = 0, n = 0;
-    for (const w of this.wheels) if (Math.abs(w.z) <= TRAIL.rim) { gy += w.body.getPosition().y - this.cfg.wheels.radius; n++; }
+    for (const w of this.wheels) if (Math.abs(w.z) - this._hwT() <= TRAIL.rim) { gy += w.body.getPosition().y - this.cfg.wheels.radius; n++; }
     const h = clamp(n ? this.chassis.getPosition().y - gy / n : this.steerCfg.tipH, 0.3, 2);
     this.tip = { side: sd, h, zb: this.z, sw: 0, dyV: 0 };
     this.rollV = 0; this.rollDy = 0;
@@ -658,18 +661,21 @@ export class Vehicle {
     this.rollDy = 0;
   }
 
+  /** Load-bearing half width of a tyre tread (the rounded shoulder, TRAIL.treadIn, carries nothing): physics lanes use the same. */
+  _hwT() { return Math.max(0, this.tyreWidth / 2 - TRAIL.treadIn); }
+
   /** Clear the edge state (reset / recover): level, contacts restored. */
   _edgeClear() {
     if (this.falling) { this.falling = null; for (const w of this.wheels) w.offEdge = true; this.offEdge = true; }   // flags flipped: _edgeSync re-applies every filter
     this.roll = 0; this.rollV = 0; this.tip = null; this.rollDy = 0; this.fell = false;
-    for (const w of this.wheels) { w.lane.drop = null; w.hang = false; }   // lanes snap back to the trail top (no rate-limited rise)
+    for (const w of this.wheels) w.hang = false;
     this.z = clamp(this.z, -TRAIL.half, TRAIL.half);
     this._lateralSync(); this._edgeSync();
   }
 
   /** Would trail pose (z, yaw) push a tyre or the chassis sideways into a wall? Only moves that enter one count. */
   _zBlocked(z, yaw) {
-    const P = this.phys, S = this.steerCfg, cy = Math.cos(yaw), sy = Math.sin(yaw), R = this.cfg.wheels.radius, hw = this.tyreWidth / 2;
+    const P = this.phys, S = this.steerCfg, cy = Math.cos(yaw), sy = Math.sin(yaw), R = this.cfg.wheels.radius, hw = this.tyreWidth / 2, hwT = this._hwT();
     const Z = P.dyZones, L = P.zLogs;
     const BR = P.bridges || [];
     for (const w of this.wheels) {
@@ -691,6 +697,12 @@ export class Vehicle {
       for (let i = 0; ZP && i < ZP.length; i++) {
         const q = ZP[i], ovN = Math.min(zn + hw, q.zs.hi) - Math.max(zn - hw, q.zs.lo), ovO = Math.min(zo + hw, q.zs.hi) - Math.max(zo - hw, q.zs.lo);
         if (ovN > 0 && ovO <= 0 && p.x + R > q.x0 && p.x - R < q.x1 && p.y - R < q.y1 && p.y + R > q.y0) return true;
+      }
+      if (Math.abs(zn) < Math.abs(zo) && Math.abs(zo) - hwT > TRAIL.rim) {   // a hanging tyre swept back in sideways (steering, the
+        // yaw pivot -- not rolling along its heading, where the lane's rim face is met as a step in x): the face stops it unless its
+        // tread already clears the rim top (it never passes through the face)
+        const x = p.x, g = P.groundAt(x), yN = g + laneOffset(TRAIL, Z, x, g, zn) - edgeDrop(TRAIL, Math.abs(zn) - hwT);
+        if (p.y - R < yN - w.tire.tMax - TUNING.tip.rimPen) return true;
       }
       if (Z.length) {                                        // lateral rise under the tyre's leading edge
         const ze = zn + Math.sign(zn - zo) * hw, yb = p.y - R;

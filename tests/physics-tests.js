@@ -1439,7 +1439,7 @@ const quiet = fn => { const V = TUNING.variance || {}, a = V.noiseAmp; V.noiseAm
 
 // ---- Part 2 (1): two-lane terrain ---------------------------------------------------------------------------------
 // ---- trail edge types (level `edges`): lip (default, no hold) | shoulder | barrier | cliff ---------------------------------------
-test('trail edges: lip never holds (tyre climbs, rolls back, rolls off); shoulder leans out; barrier holds; cliff is flat', check => {
+test('trail edges: lip never holds (tyre climbs, stays put in neutral, rolls off); shoulder leans out; barrier holds; cliff is flat', check => {
   const D2R = Math.PI / 180, T = TRAIL, TR = TRAILMOD;
   const lvl = type => flat('rock', type ? { edges: [{ x0: -300, x1: 600, side: 'both', type }] } : {});
   const L = (car, ctl) => { shiftTo(car, 'L'); Object.assign(car.controls, { fourWD: true, range: 'L', ...ctl }); };
@@ -1476,7 +1476,8 @@ test('trail edges: lip never holds (tyre climbs, rolls back, rolls off); shoulde
     check('lip: no hold -- a tyre crosses the crest at 80 % steer with the heading still at its limit, and the truck falls',
       tCross > 0 && yawAtCross > 19.9 * D2R && minVz > 0.2 && fell, `crossed at ${n2(tCross)} s, yaw ${n2(yawAtCross / D2R)}°, slowest lateral speed near the crest ${n2(minVz)} m/s, fell ${fell}`);
   }
-  // (d) lip: a tyre that has climbed the face rolls back down when the drive lets go (neutral); in L engine braking still holds it
+  // (d) lip: a tyre that has climbed the face stays there when the drive lets go: in L the engine brake holds it; in NEUTRAL nothing
+  //     drives it either (the berm + lip profile is lateral, sampled at the hub z: its side slope is no fore-aft ramp)
   for (const free of [false, true]) {
     const { phys, car } = make(lvl(null), { x: 0, y: 0, z: 0.5 });
     run(phys, 1); L(car, { throttle: 0.06, steer: 1 });
@@ -1487,8 +1488,8 @@ test('trail edges: lip never holds (tyre climbs, rolls back, rolls off); shoulde
     run(phys, 3);
     const end = q();
     if (!free) check('lip: throttle released in L, the engine brake holds the tyre on the face', up.x - end.x < 0.3, `x ${n2(up.x)} -> ${n2(end.x)}`);
-    else check('lip: the tyre climbed the face (hub above its far-side partner) and rolls back down once the drive lets go (neutral)',
-      up.fy - up.ly > 0.05 && up.x - end.x > 0.5 && end.z < up.z - 0.2 && end.fz < up.fz - 0.2, `up: hub +${n2(up.fy - up.ly)} m, x ${n2(up.x)} z ${n2(up.z)}; end: x ${n2(end.x)} z ${n2(end.z)}`);
+    else check('lip: the tyre climbed the face (hub above its far-side partner) and stays there in neutral (no self-driving: < 5 cm)',
+      up.fy - up.ly > 0.05 && Math.abs(up.x - end.x) < 0.05 && Math.abs(end.z - up.z) < 0.05, `up: hub +${n2(up.fy - up.ly)} m, x ${n2(up.x)} z ${n2(up.z)}; end: x ${n2(end.x)} z ${n2(end.z)}`);
   }
   // (e) barrier: the old hold -- the outer tyre edge never crosses the crest however long steering is held, no fall; only on its own side
   for (const [side, steer] of [['both', 1], ['near', 1], ['near', -1]]) {
@@ -1520,22 +1521,24 @@ test('trail edges: lip never holds (tyre climbs, rolls back, rolls off); shoulde
   }
 });
 // ---- edge hang vs tip-over: hanging tyres only droop; the truck tips only with its centre of mass past the rim -----------------
-test('edge hang: one tyre hanging parked 10 s stays put; two of a side hanging reverses back; centre past the rim falls smoothly', check => {
-  const T = TRAIL, ids = Object.keys(VEHICLES).sort(), dt = FIXED_DT;
+test('edge hang: one tyre hanging parked 10 s stays put (braked + neutral); two of a side hanging reverse back without sinking into the rim; centre past the rim falls smoothly', check => {
+  const T = TRAIL, TR = TRAILMOD, ids = Object.keys(VEHICLES).sort(), dt = FIXED_DT;
   const dmg = s => s.hardcore.body + s.hardcore.shock.reduce((a, b) => a + b, 0);
-  /** Park the truck with its yaw so the given tyres (wheel indices) sit `dz` past the rim; the others stay on the trail. */
-  const park = (id, yaw, wi, dz) => {
+  /** Park the truck with its yaw so the given tyre (wheel index) sits `dz` past the rim (edge: its load-bearing tread edge, |z| −
+   *  (width/2 − treadIn), which decides whether it rests on the rim; else its centre); the others stay on the trail. */
+  const park = (id, yaw, wi, dz, edge = false) => {
     const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, VEHICLES[id]);
     const q = car.wheels[wi];
-    car.yaw = yaw; car.z = T.rim + dz - (q.lx * Math.sin(yaw) + q.lz * Math.cos(yaw)); car._lateralSync(); car._edgeSync();
+    car.yaw = yaw; car.z = T.rim + dz + (edge ? car._hwT() : 0) - (q.lx * Math.sin(yaw) + q.lz * Math.cos(yaw)); car._lateralSync(); car._edgeSync();
     car.controls.brake = 1;
     return { phys, car };
   };
   const nearF = 1, nearR = 3;                                        // wheel order: front far, front near, rear far, rear near
-  // (a) one tyre hanging (front near, 0.2 m past the rim, the other three on the trail), parked 10 s: no tip, no damage, no jitter
+  // (a) one tyre hanging (front near, its load-bearing tread 0.2 m past the rim, the other three on the trail), parked 10 s: no tip,
+  //     no damage, no jitter
   {
     const rows = ids.map(id => {
-      const { phys, car } = park(id, 0.3, nearF, 0.2);
+      const { phys, car } = park(id, 0.3, nearF, 0.2, true);
       let z0 = null, tip = false, rollV = 0, bodyV = 0, hangTouch = 0, fell = false;
       run(phys, 10, i => {
         const s = car.getState();
@@ -1548,6 +1551,24 @@ test('edge hang: one tyre hanging parked 10 s stays put; two of a side hanging r
         d: `${id}: tip ${tip}, dmg ${n3(dmg(s))}, body roll rate ${n3(bodyV)} rad/s, hanging tyre contact steps ${hangTouch}, z drift after settling ${n3(s.z - z0)} m` };
     });
     check('(a) one tyre hanging, parked 10 s: no tip / fall, no damage, the hanging tyre just droops (no contact), roll rate ~0, z stays (every truck)',
+      rows.every(r => r.ok), rows.filter(r => !r.ok).map(r => r.d).join('; ') || rows.map(r => r.d).slice(0, 2).join('; '));
+  }
+  // (a2) one tyre hanging (front near heading out / rear near heading in, load-bearing tread 0.2 m past the rim), gearbox in NEUTRAL,
+  //      brake off, 10 s: nothing but gravity + tyre contact acts, the centre is over the trail -> it doesn't move, no damage
+  {
+    const rows = [];
+    for (const [wi, yaw] of [[nearF, 0.3], [nearR, -0.3]]) for (const id of ids) {
+      const { phys, car } = park(id, yaw, wi, 0.2, true);
+      run(phys, 1);
+      car.controls.brake = 0; car.controls.gate = 'N';
+      const s0 = car.getState(), x0 = s0.x, z0 = s0.z, yaw0 = s0.yaw;
+      let tip = false, vMax = 0;
+      run(phys, 10, () => { const s = car.getState(); tip = tip || s.tipping || s.falling || s.fell; vMax = Math.max(vMax, Math.abs(s.vx)); });
+      const s = car.getState(), dx = s.x - x0, dz = s.z - z0;
+      rows.push({ ok: !tip && car.gearKey() === 'N' && Math.abs(dx) < 0.01 && Math.abs(dz) < 0.01 && Math.abs(s.yaw - yaw0) < 1e-3 && dmg(s) === 0,
+        d: `${id} ${wi === nearF ? 'front' : 'rear'}: moved x ${n3(dx)} z ${n3(dz)} m (peak ${n3(vMax)} m/s), gear ${car.gearKey()}, tip ${tip}, dmg ${n3(dmg(s))}` });
+    }
+    check('(a2) one tyre hanging (front or rear), NEUTRAL, brake off, 10 s: no movement (< 1 cm), no damage (every truck)',
       rows.every(r => r.ok), rows.filter(r => !r.ok).map(r => r.d).join('; ') || rows.map(r => r.d).slice(0, 2).join('; '));
   }
   // (b) both near tyres hanging (0.1 m past the rim, heading 0.15 rad out), centre of mass over the trail: it rests (no tip, no
@@ -1567,6 +1588,34 @@ test('edge hang: one tyre hanging parked 10 s stays put; two of a side hanging r
     });
     check('(b) two near tyres hanging, centre over the trail: rests without tipping or damage, then reverses back onto the trail (every truck)',
       rows.every(r => r.ok), rows.filter(r => !r.ok).map(r => r.d).join('; ') || rows.map(r => r.d).slice(0, 2).join('; '));
+  }
+  // (b2) both near tyres truly hanging (load-bearing treads past the rim, heading 0.15 rad out), reversed back (R, 4WD, lockers): a
+  //      returning tyre meets the rim face as geometry (climbs it or is stopped), never passes through it -- its bottom never sinks
+  //      more than 2 cm into the ground under it (rim top / lip under the tread, drop by the load-bearing edge), beyond its own
+  //      soft-tyre deflection (contact force / kt, at most tMax)
+  {
+    const rows = ids.map(id => {
+      const { phys, car } = park(id, 0.15, nearR, 0.1, true);
+      const hwT = car._hwT(), hung = car.wheels[nearF].hang && car.wheels[nearR].hang;
+      run(phys, 3);
+      car.controls.brake = 0;
+      Object.assign(car.controls, { fourWD: true, lockF: true, lockR: true, gate: 'R', throttle: 0.4 });
+      let pen = 0, at = '';
+      run(phys, 6, i => {
+        const s = car.getState();
+        for (let k = 0; k < 4; k++) {
+          const o = s.wheels[k], z = o.z, info = car.axleInfo[o.axle];
+          const g = TR.edgeOffset(T, null, o.x, z) + TR.lipUnder(T, z, car.tyreWidth) - TR.lipAt(T, z) + (Math.abs(z) < T.edge ? TR.microNoise(o.x, z) : 0) - TR.edgeDrop(T, Math.abs(z) - hwT);
+          let F = 0; for (const c of o.contacts) F += c.force;
+          const p = g - (o.y - o.radius) - Math.min(info.tMax, F / info.kt);
+          if (p > pen) { pen = p; at = `tyre ${k} at z ${n3(z)}, t ${n2(i * dt)} s`; }
+        }
+      });
+      const s = car.getState(), back = s.wheels.every(w => Math.abs(w.z) < T.rim - 0.3 && w.grounded);
+      return { id, ok: hung && pen <= 0.02 && !s.tipping && !s.fell, d: `${id}: hung ${hung}, max sink ${n3(pen)} m${at ? ` (${at})` : ''}, ${back ? 'back on the trail' : `stopped by the rim face (z ${n2(s.z)})`}` };
+    });
+    check('(b2) two near tyres truly hanging, reversed back: no tyre sinks into the rim face / ground under it (<= 2 cm beyond its soft-tyre deflection) (every truck)',
+      rows.every(r => r.ok), rows.map(r => r.d).join('; '));
   }
   // (c) driven (4WD L, lockers, 80 % steer) until the centre is past the rim: tips from rest, falls; the hand-over from the lane
   //     physics to the free fall is smooth -- drawn height (y + rollDy), z and drawn roll (edge + body) change rate without a step
