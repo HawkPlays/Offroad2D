@@ -1,6 +1,7 @@
 # Tests (`tests/physics-tests.js`, node)
 
 ## Running
+- Output is terse: one `PASS|FAIL  name` line per test plus a final count. Check detail prints only for failing tests, or for all with `--verbose` (or `O2D_VERBOSE=1`).
 - Related tests only: `node tests/physics-tests.js --only <words>` (comma list or repeated `--only`; matches tests whose name contains any word), e.g. `--only H-gate`, `--only water,start screen`.
 - Regex filter: `O2D_ONLY=<regex>` (e.g. `O2D_ONLY=^content`, `O2D_ONLY=spec-00`). The two-lane test name contains 'content'.
 - Full suite: ~33 min on the phone. Run it in the background; exit 1 on any FAIL. Only for major changes or before merging a branch.

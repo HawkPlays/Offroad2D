@@ -43,6 +43,7 @@ const ONLY_WORDS = (() => {
   }
   return w.length ? w : null;
 })();
+const VERBOSE = !isNode || process.argv.includes('--verbose') || !!process.env.O2D_VERBOSE;   // terse by default: check detail only for FAILing tests (or --verbose)
 const VEH_ONLY = isNode && process.env.O2D_VEH ? new RegExp(process.env.O2D_VEH, 'i') : null;
 const DIAG = isNode && !!process.env.O2D_DIAG;   // dev: per-second crawl-bot trace
 const CRAWL_ONLY = isNode && !!process.env.O2D_CRAWL;   // dev: content test runs only the planned crawl bot (results of the other checks meaningless)
@@ -74,6 +75,7 @@ function test(name, fn) {
   const ok = !error && checks.some(c => !c.info) && checks.every(c => c.ok);
   results.push({ name, ok });
   out(`${ok ? 'PASS' : 'FAIL'}  ${name}`);
+  if (ok && !VERBOSE) return;
   for (const c of checks) out(`      ${c.info ? 'info' : c.ok ? 'ok  ' : 'FAIL'} ${c.label}${c.detail ? '  [' + c.detail + ']' : ''}`);
   if (error) out(`      EXCEPTION ${error && error.stack ? error.stack : error}`);
 }

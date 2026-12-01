@@ -37,6 +37,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `tools/make-playtest.sh` deletes tests/, tools/, refs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/)
+- Read only the docs/ files the task needs.
 - `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for any glue or flow change.
 - `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for anything about driving or the engine.
 - `physics-tuning.md`: TUNING keys, stepping, patched planck, tyres, suspension, weight transfer, ruts, logs, bridges, water physics. Read before touching physics numbers.
