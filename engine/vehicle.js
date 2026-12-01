@@ -96,7 +96,7 @@ const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5
 // surface-speed cap vCap (H 55, L+ 30, L 16, L- 7, R 10 km/h: no driven wheel spins past vCap / r), throttle ramp, engine
 // braking in g. Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H keeps the truck's highRatio unless
 // that would pass the 55 km/h cap. Shifts (TUNING.shift): L- / L / L+ any time; H <-> L at <= 8 km/h and off the gas; into / out
-// of R at <= 3.5 km/h; slightly too fast = pendingRange (commits once allowed), well too fast = 'shift-blocked' (H-gate only).
+// of R at <= 3.5 km/h; too fast / gas on = pendingRange (commits once allowed).
 /** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {speed, torque, brake}} applied (multipliers on vCapKmh / torque / brakeG). H, R, N stay stock. */
 export function gearsFor(dt) {
   const G = TUNING.gears, r = dt && dt.ranges;
@@ -447,7 +447,6 @@ export class Vehicle {
     if (this.driveline) { this.driveline.fourWD = false; this.driveline.lockF = false; this.driveline.lockR = false; }
     this._range = 'H'; this.pendingRange = null;     // committed transfer-case range + a shift waiting for its gate (speed / gas)
     this._gate = 'H'; this._gRev = false; this.neutral = false;   // H-gate shifter (controls.gate): committed slot, direction of the last drive slot
-    this._blocked = null;                            // H-gate slot refused at speed ('shift-blocked'): ignored until another request
     this._thr = 0;                                   // applied throttle (per-gear ramp up, instant release)
     this._4wd = false; this.fourWDPending = false;   // 4WD engaged / requested but waiting (too fast, or a wheel spinning in the air)
     this._lockOut = false; this.lockAuto = false;    // e-locker auto-out above TUNING.locks.offKmh (HUD flashes while requested)
@@ -837,7 +836,7 @@ export class Vehicle {
     const c = this.controls;
     c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.range = s.range; if (s.gate != null) c.gate = s.gate;
     c.throttle = 0; c.brake = 0; c.winch = 0; c.steer = 0;
-    this._range = s.cRange; this._gate = s.cGate; this._gRev = s.gRev; this.pendingRange = null; this._blocked = null;
+    this._range = s.cRange; this._gate = s.cGate; this._gRev = s.gRev; this.pendingRange = null;
     this.neutral = c.gate != null && this._gate === 'N'; this.reverse = c.gate != null ? this._gRev : !!c.reverse;
     this._4wd = s.fourWDOn; this.fourWDPending = false; this._thr = 0;
     const dl = this.driveline; dl.fourWD = this._4wd && !hc.xferHot; dl.lockF = this._4wd && c.lockF; dl.lockR = c.lockR;
@@ -971,23 +970,16 @@ export class Vehicle {
     else this.pendingRange = want;
   }
 
-  /** H-gate: into N always instant (and N back to the slot it came from); other slots by _shiftRule. A request a little above
-   *  its speed gate (<= pendBand x) or with the gas on waits as pendingRange (gate pulses); well above it is BLOCKED:
-   *  event 'shift-blocked' (HUD springs the knob back, grind), ignored until the next different request. */
+  /** H-gate: into N always instant (and N back to the slot it came from); other slots by _shiftRule. A request outside its
+   *  gate (too fast, or gas on for H <-> L) waits as pendingRange (gate pulses) and commits once the gate allows it. */
   _shiftGate(want, pedal) {
-    if (want === this._gate) { this.pendingRange = null; this._blocked = null; return; }
-    if (want === this._blocked) return;
-    this._blocked = null;
+    if (want === this._gate) { this.pendingRange = null; return; }
     if (want === 'N') { this._gate = 'N'; this.pendingRange = null; this.neutral = true; return; }
     const S = TUNING.shift, rev = want === 'R', r = rev ? TUNING.gears.R.ratioOf : want;
     const rule = this._shiftRule(this._range, this._gRev, r, rev), v = this._shiftSpeed();
     if (!rule || (v <= rule.lim && (!rule.gas || pedal <= S.offGas))) {
       this._gate = want; this.pendingRange = null; this._range = r; this._gRev = rev;
-    } else if (v <= rule.lim * S.pendBand) this.pendingRange = want;
-    else {
-      this._blocked = want; this.pendingRange = null;
-      this._event('shift-blocked', { want, gate: this._gate, kmh: v * 3.6, limit: rule.lim * 3.6 });
-    }
+    } else this.pendingRange = want;
     this.neutral = this._gate === 'N';
   }
 

@@ -48,9 +48,9 @@ export const TUNING = {
 
   // -- shifting (H-gate slots and the legacy controls.range) ---------------------------------------------------------------
   //   L- / L / L+ swap any time, at any speed. H <-> any L: |v| <= hiLoKmh AND gas <= offGas. Into / out of R: |v| <= revKmh.
-  //   A request above its gate waits as pendingRange (gate pulses) while |v| <= gate × pendBand; faster = BLOCKED
-  //   (event 'shift-blocked', the HUD knob springs back to the engaged slot) — re-request once slow enough.
-  shift: { hiLoKmh: 8, offGas: 0.05, revKmh: 3.5, pendBand: 1.5 },
+  //   A request outside its gate waits as pendingRange (gate pulses) at any speed and commits once the gate allows it
+  //   (never refused: a refuse-above-1.5x rule was a regression, user 2026-12-01).
+  shift: { hiLoKmh: 8, offGas: 0.05, revKmh: 3.5 },
 
   // -- 4WD (part-time: the centre locks with it — there is no separate centre-lock control) --------------------------------
   //   Off = rear-driven only, fronts free-roll. Toggle any time up to maxKmh, except while a wheel is airborne AND

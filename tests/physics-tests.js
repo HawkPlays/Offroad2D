@@ -324,7 +324,7 @@ test('crash stall + reverse: head-on into a wall stalls, a ramp at speed does no
 });
 
 // ---- 6c. H-gate shifter (controls.gate: H L+ L L- N R) --------------------------------------------
-test('H-gate: N instant; L-/L/L+ any time; H<->L <= 8 km/h off the gas; R near-stop; pending just above a gate, blocked well above', check => {
+test('H-gate: N instant; L-/L/L+ any time; H<->L <= 8 km/h off the gas; R near-stop; a request above its gate pends (never refused) and commits once slow', check => {
   const { phys, car } = make(flat(), { x: 0, y: 0 });
   const c = car.controls, st = () => car.getState(), kmh = () => st().speed * 3.6;
   const blocked = () => phys.events.filter(e => e.type === 'shift-blocked').length;
@@ -339,23 +339,20 @@ test('H-gate: N instant; L-/L/L+ any time; H<->L <= 8 km/h off the gas; R near-s
     `v ${n2(v0)} -> ${n2(sN.speed)} m/s, rpm ${n2(sN.rpm)}`);
   const b0 = blocked(), k0 = kmh();
   c.gate = 'R'; run(phys, 1 / 30);
-  check('R requested at speed: BLOCKED (event, stays in N, no pending)', blocked() === b0 + 1 && st().gear === 'N' && !st().pendingRange, `${n2(k0)} km/h, gear ${st().gear}, pending ${st().pendingRange}`);
-  run(phys, 0.5);
-  check('a blocked request is not re-fired every step', blocked() === b0 + 1, `${blocked() - b0} events`);
-  c.gate = 'N'; c.throttle = 0; c.brake = 1; run(phys, 5);
-  c.gate = 'R'; run(phys, 1 / 30);
-  check('stopped: R engages (L ratio)', st().gear === 'R' && st().range === 'L' && !st().pendingRange, `gear ${st().gear}, range ${st().range}`);
+  check('R requested at speed: PENDING (no shift-blocked event, stays in N)', blocked() === b0 && st().gear === 'N' && st().pendingRange === 'R', `${n2(k0)} km/h, gear ${st().gear}, pending ${st().pendingRange}`);
+  c.throttle = 0; c.brake = 1; let kR = null;
+  run(phys, 5, () => { if (st().gear === 'R') { kR = kmh(); return false; } });
+  check('pending R commits by itself once <= 3.5 km/h (L ratio)', st().gear === 'R' && st().range === 'L' && !st().pendingRange && kR !== null && Math.abs(kR) <= 3.55,
+    `committed at ${kR === null ? '-' : n2(kR)} km/h, gear ${st().gear}, range ${st().range}`);
+  run(phys, 2);
   c.brake = 0; c.throttle = 1; run(phys, 4);
   const vr = kmh();
   check('R drives backward, capped ~10 km/h', vr < -8 && vr > -11, `${n2(vr)} km/h`);
   c.gate = 'H'; run(phys, 1 / 30);
-  check('H while reversing at 10 km/h: blocked (> 1.5 x 3.5 km/h)', st().gear === 'R' && !st().pendingRange, `gear ${st().gear}, pending ${st().pendingRange}`);
-  c.throttle = 0; c.brake = 0.3; let kp = null;
-  c.gate = 'R'; run(phys, 4, () => { if (Math.abs(kmh()) < 5) return false; });   // slow to just above the 3.5 km/h gate
-  c.gate = 'H';
-  run(phys, 4, () => { if (kp === null && st().pendingRange === 'H') kp = kmh(); if (st().gear === 'H') return false; });
-  check('re-requested slightly above 3.5 km/h: pending, commits at the near-stop', kp !== null && Math.abs(kp) <= 3.5 * 1.5 + 0.2 && st().gear === 'H' && Math.abs(kmh()) <= 3.6,
-    `pending from ${kp === null ? '-' : n2(kp)} km/h, committed at ${n2(kmh())} km/h, gear ${st().gear}`);
+  check('H while reversing at 10 km/h: pending, still R', st().gear === 'R' && st().pendingRange === 'H', `gear ${st().gear}, pending ${st().pendingRange}`);
+  c.throttle = 0; c.brake = 0.3;
+  run(phys, 6, () => { if (st().gear === 'H') return false; });
+  check('pending H commits at the near-stop', st().gear === 'H' && !st().pendingRange && Math.abs(kmh()) <= 3.6, `committed at ${n2(kmh())} km/h, gear ${st().gear}`);
   // low gears swap at any speed
   c.brake = 1; run(phys, 3); c.brake = 0;
   c.gate = 'L'; run(phys, 1 / 60); c.throttle = 1; run(phys, 4);
@@ -367,9 +364,13 @@ test('H-gate: N instant; L-/L/L+ any time; H<->L <= 8 km/h off the gas; R near-s
   // H <-> L: <= 8 km/h AND off the gas
   run(phys, 4);
   c.gate = 'H'; run(phys, 1 / 60);
-  check('L+ -> H at ~30 km/h: blocked', st().gear === 'L+' && !st().pendingRange && kmh() > 20, `${n2(kmh())} km/h, gear ${st().gear}`);
-  c.gate = 'L+'; c.throttle = 0; c.brake = 0.6;
-  run(phys, 6, () => { if (kmh() < 7) return false; });
+  const k30 = kmh();
+  check('L+ -> H at ~30 km/h: pending (not refused), still L+', st().gear === 'L+' && st().pendingRange === 'H' && k30 > 20 && blocked() === b0, `${n2(k30)} km/h, gear ${st().gear}, pending ${st().pendingRange}`);
+  c.throttle = 0; c.brake = 0.6; let k8 = null;
+  run(phys, 8, () => { if (st().gear === 'H') { k8 = kmh(); return false; } });
+  check('pending H from 30 km/h engages by itself at <= 8 km/h off the gas', st().gear === 'H' && !st().pendingRange && k8 !== null && k8 <= 8.05, `committed at ${k8 === null ? '-' : n2(k8)} km/h`);
+  c.gate = 'L+'; run(phys, 1 / 30); c.brake = 1; run(phys, 2); c.brake = 0;   // back to L+ at a stop
+  c.throttle = 0.15; run(phys, 4, () => { if (kmh() > 6) return false; }); c.throttle = 0;
   c.brake = 0; c.throttle = 0.15; c.gate = 'H'; run(phys, 0.15);   // gentle gas: with Part 1 torque L+ gains > 4 km/h in 0.3 s at full-ish gas and leaves the pend band
   check('L+ -> H at < 8 km/h with gas on: pending (gate pulses)', st().gear === 'L+' && st().pendingRange === 'H', `${n2(kmh())} km/h, gear ${st().gear}, pending ${st().pendingRange}`);
   c.throttle = 0; let kc = null;
