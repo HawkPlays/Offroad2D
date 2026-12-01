@@ -1684,7 +1684,7 @@ test('edge hang: one tyre hanging parked 10 s stays put (braked + neutral); two 
         const s = car.getState();
         for (let k = 0; k < 4; k++) {
           const o = s.wheels[k], z = o.z, info = car.axleInfo[o.axle];
-          const g = TR.edgeOffset(T, null, o.x, z) + TR.lipUnder(T, z, car.tyreWidth) - TR.lipAt(T, z) + (Math.abs(z) < T.edge ? TR.microNoise(o.x, z) : 0) - TR.edgeDrop(T, Math.abs(z) - hwT);
+          const g = TR.edgeEnv(T, null, o.x, z, z, car.tyreWidth / 2, Math.min(T.treadIn, car.tyreWidth / 2), 0, undefined, car._sideH()) + (Math.abs(z) < T.edge ? TR.microNoise(o.x, z) : 0);   // ground under the rounded tread (envelope)
           let F = 0; for (const c of o.contacts) F += c.force;
           const p = g - (o.y - o.radius) - Math.min(info.tMax, F / info.kt);
           if (p > pen) { pen = p; at = `tyre ${k} at z ${n3(z)}, t ${n2(i * dt)} s`; }
@@ -1719,6 +1719,128 @@ test('edge hang: one tyre hanging parked 10 s stays put (braked + neutral); two 
     });
     check(`(c) ${sd > 0 ? 'near' : 'far'} side: tips only once the centre is past the rim, from rest, falls; tip -> fall hand-over without snap (accel < 40)`,
       rows.every(r => r.ok), rows.map(r => r.d).join('; '));
+  }
+});
+// ---- edge contact: the tyre / body cross-section rides the envelope of the trail cross-profile (trail.js edgeEnv) ---------------
+test('edge contact: rounded tyre crosses the lip out and back without a height step (<= 1 cm per sub-step), rolls off the lip face when released, body underside never sinks > 2 cm into the edge', check => {
+  const T = TRAIL, TR = TRAILMOD, ids = Object.keys(VEHICLES).sort();
+  const flatRock = () => ({ ground: [{ surface: 'rock', points: [[-200, 0], [400, 0]] }] });
+  const park = (id, yaw, wi, dz, edge = false) => {                // as 'edge hang': wheel wi `dz` past the rim (edge: its load-bearing tread edge)
+    const { phys, car } = make(flatRock(), { x: 0, y: 0 }, VEHICLES[id]);
+    const q = car.wheels[wi];
+    car.yaw = yaw; car.z = T.rim + dz + (edge ? car._hwT() : 0) - (q.lx * Math.sin(yaw) + q.lz * Math.cos(yaw)); car._lateralSync(); car._edgeSync();
+    car.controls.brake = 1;
+    return { phys, car };
+  };
+  const drive = (car, ctl) => { shiftTo(car, 'L'); Object.assign(car.controls, { brake: 0, fourWD: true, lockF: true, lockR: true, range: 'L', ...ctl }); };
+  // (a) pure profile: the envelope under every truck's tyre section is continuous across berm, lip and rim corner (< 1 cm per mm of
+  //     z while the section still overlaps the trail top; the old rim drop under the tread edge was 4 cm per mm), flat on the crest
+  {
+    const rows = ids.map(id => {
+      const { car } = make(flatRock(), { x: 0, y: 0 }, VEHICLES[id]);
+      const hw = car.tyreWidth / 2, rs = Math.min(T.treadIn, hw), rv = car._sideH(), E = z => TR.edgeEnv(T, null, 0, z, z, hw, rs, 0, undefined, rv);
+      let mx = 0, prev = E(1.5);
+      for (let z = 1.501; z - hw < T.rim; z += 0.001) { const e = E(z); mx = Math.max(mx, Math.abs(e - prev)); prev = e; }
+      return { id, mx, crest: E(T.lipZ) };
+    });
+    check('(a) profile envelope under each tyre section: no step (< 1 cm per mm of z) up to leaving the rim corner, rests on the crest',
+      rows.every(r => r.mx < 0.01 && Math.abs(r.crest - (T.bermH + T.lipH)) < 1e-9), rows.map(r => `${r.id} ${n3(r.mx * 1000)} mm/mm`).join(', '));
+  }
+  // (b) driven across: per sub-step, while a near tyre touches its lane over the lip / rim zone, the hub (the drawn tyre) never moves
+  //     more than 1 cm and the collider never rises more than 1 cm into it (above its old height or the tyre bottom, at a fixed x: a pop;
+  //     rolling up a face in x is contact);
+  //     out = steered over the lip and off the rim corner,
+  //     back = both near tyres hanging (heading 0.15 rad out), reversed back onto the trail (the corner is climbed, never popped up)
+  const laneH = (lane, x) => {
+    for (const c of lane.chains) {
+      if (!c) continue;
+      const X = c.x, n = X.length; if (x < X[0] || x > X[n - 1]) continue;
+      let i = 0, j = n - 1; while (j - i > 1) { const m = (i + j) >> 1; if (X[m] <= x) i = m; else j = m; }
+      const V = c.shape.m_vertices; return V[i].y + (V[j].y - V[i].y) * (x - X[i]) / (X[j] - X[i]);
+    }
+    return NaN;
+  };
+  const watch = car => {                                             // per-sub-step probe on the near tyres (wheels 1, 3)
+    const W = [1, 3].map(k => car.wheels[k]), R = car.cfg.wheels.radius, last = [null, null], m = { hub: 0, rise: 0, n: 0, at: '' };
+    const sub = car._subStep.bind(car);
+    car._subStep = (h, k) => {
+      W.forEach((w, j) => {
+        const P = w.body.getPosition(), L = laneH(w.lane, P.x);
+        const on = !car.tip && !car.falling && Math.abs(w.z) + car.tyreWidth / 2 > T.lipZ - T.lipW && P.y - R <= L + 0.005;
+        const q = last[j];
+        if (on && q) { const d = Math.abs(P.y - q.y); m.n++; if (d > m.hub) { m.hub = d; m.at = `z ${n3(w.z)}`; } m.rise = Math.max(m.rise, laneH(w.lane, q.x) - Math.max(q.L, q.y - R)); }
+        last[j] = on ? { y: P.y, L, x: P.x } : null;
+      });
+      return sub(h, k);
+    };
+    return m;
+  };
+  for (const dir of ['out', 'back']) {
+    const rows = ids.map(id => {
+      let phys, car, m;
+      if (dir === 'out') {
+        ({ phys, car } = make(flatRock(), { x: 0, y: 0 }, VEHICLES[id]));
+        car.z = 1.2; car._lateralSync(); run(phys, 1); drive(car, { throttle: 0.3, steer: 0.5 });
+        m = watch(car); run(phys, 10, () => !car.tip);
+      } else {
+        ({ phys, car } = park(id, 0.15, 3, 0.1)); run(phys, 2); drive(car, { reverse: true, throttle: 0.4 });
+        m = watch(car); run(phys, 5);
+      }
+      const s = car.getState(), ok = m.n > 100 && m.hub <= 0.01 && m.rise <= 0.01 && (dir === 'out' ? car.tip : s.wheels.every(w => Math.abs(w.z) < T.rim - 0.3 && w.grounded));
+      return { ok, d: `${id}: hub ${n2(m.hub * 100)} cm (${m.at}), ground rise ${n2(m.rise * 100)} cm, ${m.n} sub-steps${dir === 'back' ? `, end z ${n2(s.z)}` : ''}` };
+    });
+    check(`(b) ${dir === 'out' ? 'driven out over the lip and off the rim corner (until the tip)' : 'two near tyres hanging, reversed back onto the trail'}: hub step <= 1 cm per sub-step while touching, ground never rises > 1 cm into it (every truck)`,
+      rows.every(r => r.ok), rows.map(r => r.d).join('; '));
+  }
+  // (c) released in NEUTRAL with the near tyres touching the lip on its steep face (touching point between crest and rim / foot and
+  //     crest, picked from the envelope): gravity rolls them off -- outer face: over the rim corner, they hang (no tip); inner face: back
+  //     down onto the berm, where its slope (< TUNING.edges.sideMu) holds the truck
+  for (const side of ['outer', 'inner']) {
+    const rows = ids.map(id => {
+      const { phys, car } = make(flatRock(), { x: 0, y: 0 }, VEHICLES[id]);
+      const hw = car.tyreWidth / 2, rs = Math.min(T.treadIn, hw), rv = car._sideH(), A = { u: 0 };
+      const lo = side === 'outer' ? T.lipZ + 0.02 : T.lipZ - T.lipW + 0.02, hi = side === 'outer' ? T.rim - 0.02 : T.lipZ - 0.02;
+      const sl = z => TR.edgeEnvSlope(T, null, 0, z, hw, rs, rv);
+      let zt = 0, best = 0;
+      for (let z = lo - hw; z <= hi + hw; z += 0.002) { TR.edgeEnv(T, null, 0, z, z, hw, rs, 0, A, rv); const c = z + A.u; if (c < lo || c > hi) continue; const s = sl(z); if (side === 'outer' ? s < best : s > best) { best = s; zt = z; } }
+      car.z = zt - car.halfTrack; car._lateralSync(); car._edgeSync(); car.controls.gate = 'N';
+      const z0 = car.wheels[1].z; let tip = false;
+      run(phys, 4, () => { tip = tip || !!car.tip || !!car.falling; });
+      const w = car.wheels[1], dz = w.z - z0, s1 = sl(w.z);
+      const ok = Math.abs(best) > TUNING.edges.sideMu && !tip && car.gearKey() === 'N' && (side === 'outer' ? dz > 0.1 && w.hang : dz < -0.05 && Math.abs(s1) < TUNING.edges.sideMu);
+      return { ok, d: `${id}: tyre at z ${n3(z0)} (slope ${n2(best)}) -> ${n3(w.z)} (slope ${n2(s1)})${w.hang ? ' hanging' : ''}${tip ? ' TIPPED' : ''}` };
+    });
+    check(`(c) near tyres released in neutral on the lip's ${side} face roll off it (${side === 'outer' ? 'over the rim corner, hanging, no tip' : 'down onto the berm and stop'}) (every truck)`,
+      rows.every(r => r.ok), rows.map(r => r.d).join('; '));
+  }
+  // (d) body underside (chassis polygons, rolled with the body roll, across the drawn body width ±bodyW) vs the trail cross-profile
+  //     (berm + lip + drop): never more than 2 cm below it in edge-hang, reverse-back and recover runs; the belly does rest on the edge
+  const bodyPen = car => {
+    const P = car.phys, A = car.chassis, xf = A.getTransform(), bl = car.belly, bw = bl.bodyW, sr = Math.sin(car.sRoll), th = Math.tan(car.yaw);
+    const polys = []; let x0 = Infinity, x1 = -Infinity;
+    for (let fx = A.getFixtureList(); fx; fx = fx.getNext()) polys.push(fx.getShape().m_vertices.map(v => {
+      const q = { x: xf.p.x + xf.q.c * v.x - xf.q.s * v.y, y: xf.p.y + xf.q.s * v.x + xf.q.c * v.y }; x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); return q; }));
+    let pen = -Infinity;
+    for (let x = x0 + 0.01; x < x1; x += 0.05) {
+      let yl = Infinity;
+      for (const V of polys) for (let i = 0; i < V.length; i++) { const a = V[i], b = V[(i + 1) % V.length]; if ((a.x - x) * (b.x - x) <= 0 && a.x !== b.x) yl = Math.min(yl, a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)); }
+      if (!Number.isFinite(yl)) continue;
+      const g = P.groundAt(x), zq = car.z + Math.max(-bl.r, Math.min(bl.r, x - bl.x)) * th;
+      for (let u = -bw; u <= bw + 1e-9; u += bw / 20) pen = Math.max(pen, g + TR.laneOffset(T, P.dyZones, x, g, zq + u) - TR.edgeDrop(T, Math.abs(zq + u)) - (yl - u * sr));
+    }
+    return pen;
+  };
+  {
+    const rows = ids.map(id => {
+      let pen = -Infinity, belly = 0;
+      const probe = (car, phys, secs) => run(phys, secs, () => { if (car.tip || car.falling) return; pen = Math.max(pen, bodyPen(car)); if (car.chassis.getUserData().contacts.some(c => c.lane === car.belly && c.impulse > 0)) belly++; });
+      { const { phys, car } = park(id, 0.3, 1, 0.2, true); probe(car, phys, 3); }
+      { const { phys, car } = park(id, 0.15, 3, 0.1); probe(car, phys, 3); drive(car, { reverse: true, throttle: 0.4 }); probe(car, phys, 5); }
+      { const { phys, car } = park(id, 0.15, 3, 0.1, true); probe(car, phys, 3); car.recover(); probe(car, phys, 2); }
+      return { ok: pen <= 0.02, belly, d: `${id}: deepest ${n2(pen * 100)} cm, belly contact ${belly} steps` };
+    });
+    check('(d) body underside never more than 2 cm into the edge profile: one tyre hanging, two hanging + reverse back, recover (every truck); it rests on the lip / rim',
+      rows.every(r => r.ok) && rows.some(r => r.belly > 0), rows.map(r => r.d).join('; '));
   }
 });
 test('part 2 two-lane terrain: per-level laneOffset (near − far) tilts only where set; one-lane rock polygons; content spots subtle + tagged', check => {

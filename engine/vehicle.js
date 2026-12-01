@@ -5,7 +5,7 @@
 // planck x-y plane. Wheels sit at their rotated (x, z): the WheelJoint anchors slide along chassis x by
 // lx(cos yaw - 1) - lz sin yaw (left side leads when turning right), and each wheel's lane follows its own z.
 import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
-import { laneOffset, edgeDrop, isWall, valueNoise } from './trail.js';
+import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope } from './trail.js';
 import { TUNING, kmh, hardGround } from './tuning.js';
 
 const Vec2 = planck.Vec2;
@@ -352,6 +352,8 @@ export class Vehicle {
     let hl = 0; for (const s of c.shapes) for (const q of s.points) hl = Math.max(hl, Math.abs(q[0]));
     this.belly = phys.addLane(this.z, 0);
     this.belly.belly = Math.max(0.3, 0.8 * (this.halfTrack - this.tyreWidth / 2 - 0.1)); this.belly.win = hl + 0.6; this.belly.r = hl;
+    this.belly.bodyW = Math.max(this.belly.belly, this.halfTrack - this.tyreWidth / 2 - 0.1);   // drawn body panels' half-width (renderer _dims B): edge contact
+    this._bellyTau = 0; this.vSlide = 0;                              // belly contact roll torque (N·m) / edge-profile side slide (m/s)
     const bellyMask = (0xffff & ~LANES) | this.belly.bit;
     this._bellyMask = bellyMask;
     const sp = this.spawn;
@@ -476,11 +478,14 @@ export class Vehicle {
       const s = w.lx * (cy - 1) - w.lz * sy;
       if (s !== w.shift) { w.shift = s; this._anchors(w); }
       w.z = this.z + w.lx * sy + w.lz * cy;
-      w.tire.z = w.lane.z = w.z;
+      w.tire.z = w.z;
+      if (!this.tip) w.lane.z = w.z;   // tipping: the truck pivots about the rim (drawn), its tyres lift off -- the lanes keep the profile
+                                       // they had (the far tyres sliding out with the swing rammed the berm into their bump stops)
       w.tire.h = this.yaw + (w.axle === 0 ? this.steerAngle : 0);   // tyre heading: its footprint's z shifts along x (physics _preSolve)
-      w.lane.x = w.body.getPosition().x; if (!(Math.abs(w.tire.h - (w.lane.h || 0)) < 0.012)) w.lane.h = w.tire.h; w.lane.r = this.cfg.wheels.radius;
+      w.lane.x = w.body.getPosition().x; if (!(Math.abs(w.tire.h - (w.lane.h || 0)) < 0.012)) w.lane.h = w.tire.h; w.lane.r = this.cfg.wheels.radius; w.lane.rv = this._sideH();
     }
-    const bl = this.belly; bl.z = this.z; bl.h = this.yaw; bl.x = this.chassis.getPosition().x;
+    const bl = this.belly; bl.x = this.chassis.getPosition().x;
+    if (!this.tip) { bl.z = this.z; bl.h = this.yaw; bl.tilt = Math.sin(this.sRoll || 0); }   // tipping: the belly on the rim is the pivot (lane held)
   }
 
   /** Steering / heading / trail position (kinematic layer over the planck x-y plane), then sync anchors + lanes. */
@@ -534,6 +539,8 @@ export class Vehicle {
     let gl = 0;
     for (const w of this.wheels) { const g = w.tire.glance || 0; if (Math.abs(g) > Math.abs(gl)) gl = g; w.tire.glance = 0; }
     if (gl) { const m = Math.sign(gl) * Math.min(Math.abs(gl), (0.3 + 1.5 * Math.abs(vx)) * dt); z += m; vz += dt > 0 ? m / dt : 0; }
+    // the edge profile pushes sideways: a tyre on a steep part of berm / lip / rim corner slides down it (rolls off the lip face)
+    if (!this.tip) { const v = this._edgeSlide(dt, vz); z += v * dt; vz += v; }
     // a plain edge lip holds nothing (the tyre climbs it or rolls off by geometry). Only a 'barrier' edge (level `edges`, a visible
     // rock / log rim) is a hard sideways limit: a tyre crossing its crest outward is held (z, then the heading), nose eases straight
     let held = false;
@@ -569,7 +576,15 @@ export class Vehicle {
     }
     // side walls (a partial log / boulder a tyre or the chassis already overlaps in x-y, a lateral rise taller than
     // S.wallStep): the truck slides along them -- z holds, then the heading change too, and the nose eases straight
-    if (!this.tip && this._zBlocked(z, yaw)) {
+    let zb = !this.tip && this._zBlocked(z, yaw);
+    if (zb === 'rim') {                                               // the rim corner: advance as far as the climb allows (a hanging
+      zb = true;                                                      // tyre rides up its sidewall curve onto the corner, gradually)
+      for (const f of [0.5, 0.25, 0.125, 0.0625]) {
+        const zf = this.z + (z - this.z) * f;
+        if (!this._zBlocked(zf, yaw)) { vz = dt > 0 ? (zf - this.z) / dt : 0; z = zf; zb = false; break; }
+      }
+    }
+    if (zb) {
       const k = Math.min(S.berm * Math.abs(vx), S.bermMax) * dt, ease = yaw > 0 ? Math.max(0, yaw - k) : Math.min(0, yaw + k);
       const sd = Math.sign(z - this.z), zTry = z;
       z = this.z; vz = 0; held = true;
@@ -585,6 +600,25 @@ export class Vehicle {
     this.z = z;
     this._lateralSync();
     this._edgeSync();
+  }
+
+  /** Sideways push of the edge profile (m/s slide speed this step): every loaded tyre on the berm / lip / rim corner feels the
+   *  envelope slope s under its rounded section (trail.js edgeEnvSlope; the slope at the touching point) as a downhill force
+   *  N·s; its side grip holds TUNING.edges.sideMu·N of it, the excess accelerates the truck sideways. With no excess the slide
+   *  brakes at slideDecel. Berm slopes (< sideMu) hold a parked truck; the steep lip faces and the rim corner roll a tyre off.
+   *  A drive pushing the truck UP the slope (heading speed vk against the push, full at climbV m/s) wins: the tyre climbs. */
+  _edgeSlide(dt, vk = 0) {
+    const E = TUNING.edges, hw = this.tyreWidth / 2, rs = Math.min(TRAIL.treadIn, hw), ED = this.phys.dyZones.edges;
+    let F = 0;
+    if (!this.falling) for (const w of this.wheels) {
+      if (!(w.load > 0) || w.offEdge || Math.abs(w.z) + hw < TRAIL.edge) continue;
+      const s = clamp(edgeEnvSlope(TRAIL, ED, w.body.getPosition().x, w.z, hw, rs, this._sideH()), -E.slopeMax, E.slopeMax), ex = Math.abs(s) - E.sideMu;
+      if (ex > 0) F -= Math.sign(s) * ex * w.load;
+    }
+    if (F * vk < 0) F *= Math.max(0, 1 - Math.abs(vk) / E.climbV);   // pushed up the face: the drive climbs it
+    let v = this.vSlide + F / this.mass * dt;
+    if (!F || F * v < 0) { const d = E.slideDecel * dt; v = Math.abs(v) <= d ? 0 : v - Math.sign(v) * d; }
+    return (this.vSlide = clamp(v, -E.slideMax, E.slideMax));
   }
 
   /** Held against a wall / the lip: the smallest nose-easing step (¼, ½ or all of the way to `ease`) that frees the heading,
@@ -632,10 +666,12 @@ export class Vehicle {
       const f = w.body.getFixtureList();
       f.setFilterData({ groupIndex: -1, categoryBits: CAT.VEHICLE, maskBits: off ? w.lane.bit : (0xffff & ~(CAT.GROUND | LANES)) | w.lane.bit });
     }
-    const off = !!this.tip;                                           // the belly rests on the rim until the tip-over starts
+    // the belly rests on the rim until the fall (_startFall drops every contact): while tipping it is the pivot, its lane held where
+    // the tip started (dropping it at the tip start let the chassis fall onto the far tyres' bump stops under the drawn pivot drop)
+    const off = !!this.tip;
     if (off !== this.offEdge) {
       this.offEdge = off;
-      for (let f = this.chassis.getFixtureList(); f; f = f.getNext()) f.setFilterData({ groupIndex: -1, categoryBits: CAT.VEHICLE, maskBits: off ? 0 : this._bellyMask });
+      for (let f = this.chassis.getFixtureList(); f; f = f.getNext()) f.setFilterData({ groupIndex: -1, categoryBits: CAT.VEHICLE, maskBits: this._bellyMask });
     }
     if (!this.fell && (off || this.wheels.some(w => w.offEdge))) {
       const c = this.chassis.getWorldCenter();
@@ -670,13 +706,16 @@ export class Vehicle {
     this.rollDy = 0;
   }
 
-  /** Load-bearing half width of a tyre tread (the rounded shoulder, TRAIL.treadIn, carries nothing): physics lanes use the same. */
+  /** Height (m) of the tyre section's rounded shoulder + sidewall (trail.js edgeEnv rv): TUNING.edges.sidewall × radius. */
+  _sideH() { return TUNING.edges.sidewall * this.cfg.wheels.radius; }
+
+  /** Half width of a tyre's flat tread (the rounded shoulder TRAIL.treadIn wide follows, trail.js edgeEnv): hang / off-edge flags. */
   _hwT() { return Math.max(0, this.tyreWidth / 2 - TRAIL.treadIn); }
 
   /** Clear the edge state (reset / recover): level, contacts restored. */
   _edgeClear() {
     if (this.falling) { this.falling = null; for (const w of this.wheels) w.offEdge = true; this.offEdge = true; }   // flags flipped: _edgeSync re-applies every filter
-    this.roll = 0; this.rollV = 0; this.tip = null; this.rollDy = 0; this.fell = false;
+    this.roll = 0; this.rollV = 0; this.tip = null; this.rollDy = 0; this.fell = false; this.vSlide = 0; this._bellyTau = 0;
     for (const w of this.wheels) w.hang = false;
     this.z = clamp(this.z, -TRAIL.half, TRAIL.half);
     this._lateralSync(); this._edgeSync();
@@ -709,9 +748,12 @@ export class Vehicle {
       }
       if (Math.abs(zn) < Math.abs(zo) && Math.abs(zo) - hwT > TRAIL.rim) {   // a hanging tyre swept back in sideways (steering, the
         // yaw pivot -- not rolling along its heading, where the lane's rim face is met as a step in x): the face stops it unless its
-        // tread already clears the rim top (it never passes through the face)
-        const x = p.x, g = P.groundAt(x), yN = g + laneOffset(TRAIL, Z, x, g, zn) - edgeDrop(TRAIL, Math.abs(zn) - hwT);
-        if (p.y - R < yN - w.tire.tMax - TUNING.tip.rimPen) return true;
+        // rounded section rides up onto the rim corner: the ground under it (envelope) may rise at most rimPen above where it is now
+        // (its bottom, or the ground it already rests on) per step -- no sinking into the face and popping out (a staircase up the drop)
+        const x = p.x, g = P.groundAt(x), rs = Math.min(TRAIL.treadIn, hw);
+        const yN = g + laneOffset(TRAIL, Z, x, g, zn, zn, 0, false) + edgeEnv(TRAIL, Z.edges, x, zn, zn, hw, rs, 0, undefined, this._sideH());
+        const yO = g + laneOffset(TRAIL, Z, x, g, zo, zo, 0, false) + edgeEnv(TRAIL, Z.edges, x, zo, zo, hw, rs, 0, undefined, this._sideH());
+        if (yN > Math.max(yO, p.y - R) + TUNING.tip.rimPen) return 'rim';
       }
       if (Z.length) {                                        // lateral rise under the tyre's leading edge
         const ze = zn + Math.sign(zn - zo) * hw, yb = p.y - R;
@@ -1134,6 +1176,16 @@ export class Vehicle {
       const u = clamp(1 - vSh / ST.vStatic, 0, 1); kS = u * u * (3 - 2 * u);
     }
     const Tst = kS * this._drv.Ts / Math.max(1, drvW.length);
+    // belly resting on the edge profile (lip / rim) off-centre: its contact force rolls the body back up (_suspension); the touching
+    // lateral offset u comes from the same belly envelope the lane was built from (physics _bellyAt)
+    let tb = 0;
+    if (!this.tip && !this.falling) for (const r of this.chassis.getUserData().contacts) {
+      if (r.lane !== this.belly || !(r.impulse > 0)) continue;
+      const bl = this.belly, th = bl.h ? Math.tan(bl.h) : 0, zq = bl.z + clamp(r.x - bl.x, -bl.r, bl.r) * th;
+      this.phys._bellyAt(bl, r.x, this.phys.groundAt(r.x), zq, this._bArg || (this._bArg = { u: 0 }));
+      tb -= r.impulse / dt * r.ny * this._bArg.u;
+    }
+    this._bellyTau = tb;
     const VA = T.variance;
     for (let wi = 0; wi < 4; wi++) {
       const w = this.wheels[wi], recs = w.body.getUserData().contacts;
@@ -1384,7 +1436,7 @@ export class Vehicle {
       this._shakePh = ((this._shakePh || 0) + f * h) % 1;
       if (k > 0) shake = this.rollI * w2 * w2 * V.shakeRoll * k * Math.sin(2 * Math.PI * this._shakePh);
     }
-    tau += M * g * up * hc0 * sr - M * vA.x * (this.yawRate || 0) * hc0 + shake;
+    tau += M * g * up * hc0 * sr - M * vA.x * (this.yawRate || 0) * hc0 + shake + this._bellyTau;
     // a tyre hanging over the edge (past the rim, w.hang): the body leans toward it at most TUNING.tip.hangLean (corner sags, then the
     // frame rests on the rim; no belly slam, no diagonal see-saw to the roll limit)
     // -- a stiff, damped stop (4 Hz, ζ 0.7), never a clamp: the lean can't snap when the second tyre goes over

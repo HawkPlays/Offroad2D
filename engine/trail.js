@@ -10,7 +10,7 @@
 //   ramp / zRamp  zone `dy` (height offset) blend width across x0/x1 and across z bounds (m); wallDy / wallCh: tall partial
 //                 shelves (isWall) get a chamfer + vertical x face instead
 //   lipZ / lipW / lipH   edge lip: a raised ridge on top of each berm, crest at |z| = lipZ, half-width lipW, height lipH. A plain
-//                 lip never holds anything (a tyre climbs it or rolls off by geometry); only a `barrier` edge holds (vehicle.js
+//                 lip never holds anything (a tyre climbs it or rolls off by geometry, edgeEnv); only a `barrier` edge holds (vehicle.js
 //                 _lipCross); its outer foot (lipZ + lipW) is the rim: the lip sits right at the real edge
 // Per-level edge types (level `edges`, TUNING.edges): lip (default) | shoulder | barrier | cliff, see buildEdges / edgeOffset
 import { TUNING } from './tuning.js';
@@ -104,12 +104,47 @@ export function lipAt(T, z) {
   return u > -1 && u < 1 ? (T.lipH || 0) * 0.5 * (1 + Math.cos(Math.PI * u)) : 0;
 }
 
-/** Highest lip under a tyre footprint [|z| - w/2, |z| + w/2]: a tyre whose edge reaches the ridge rides up onto it (a speed
- *  bump), it never sinks its outer half through it. */
-export function lipUnder(T, z, w) {
-  const a = Math.abs(z) - w / 2, b = Math.abs(z) + w / 2, L = T.lipZ ?? 99;
-  if (Math.abs(z) > L) return lipAt(T, z);                          // centre over the crest: it rolls off down the outside
-  return b >= L ? (T.lipH || 0) : Math.max(lipAt(T, a), lipAt(T, b));
+// ---- rounded cross-sections on the edge profile ---------------------------------------------------------------------------
+// A tyre (and the body underside) is not a point: its y-z cross-section is a flat tread / floor of half-width hw − rs, then a
+// rounded shoulder + sidewall out to |u| = hw: a quarter ellipse rs wide and rv tall (tyre: rv = its radius, the sidewall bulge up
+// to the hub; body: rv = rs, a round corner). Its contact height over the trail edge is the ENVELOPE of the ground's
+// cross-profile (berm + lip ridge + rim drop, edgeOffset − edgeDrop) under that whole section: max over u of G(z + u) − lift(u).
+// Continuous in z by construction (a max of continuous functions): a tyre climbs onto the ridge on its shoulder, rests flat on the
+// crest, and rolls off the rim corner around its shoulder curve -- no height snaps. Its z slope is the ground slope at the touching
+// point (envelope theorem): the sideways push of the profile (vehicle.js _edgeSlide).
+const SEC_K = 8, SEC_U = new Float64Array(2 * SEC_K + 1);         // cosine-spaced unit offsets: dense at the shoulders
+for (let k = -SEC_K; k <= SEC_K; k++) SEC_U[k + SEC_K] = Math.sin(0.5 * Math.PI * k / SEC_K);
+/** Height of a rounded cross-section's underside above its lowest line at lateral offset u: flat to |u| = hw − rs, then a quarter
+ *  ellipse (rs wide, rv tall: rv at the side wall |u| = hw). */
+export function secLift(u, hw, rs, rv = rs) {
+  const d = Math.abs(u) - (hw - rs);
+  return d <= 0 ? 0 : rv * (1 - Math.sqrt(Math.max(0, 1 - d * d / (rs * rs))));
+}
+const ENV = { u: 0 };
+/** Edge-profile height (m, on top of the ground run) under a rounded section centred at z: max over |u| <= hw of
+ *  edgeOffset(z + u) − edgeDrop − secLift(u) + u·tilt (rv: secLift's sidewall height; tilt = sin(body roll) for the body underside: + = near side lower). The drop
+ *  under the flat tread (load-bearing, |u| <= hw − rs) is sampled along the heading line zq, so a returning tyre meets the rim face
+ *  as a step in x; under the round shoulder it is sampled about the hub z (a lateral rounding only: a yawed hanging tyre's
+ *  shoulder never rubs a fore-aft ramp off the rim corner behind it). `arg` (optional) gets the touching offset u. 0 well inside. */
+export function edgeEnv(T, E, x, z, zq = z, hw = 0, rs = 0, tilt = 0, arg = ENV, rv = rs) {
+  arg.u = 0;
+  if (!tilt && Math.abs(z) + hw < T.edge && Math.abs(zq) + hw < (T.rim ?? 9)) return 0;
+  const a = hw - rs, rim = T.rim ?? 9;
+  let best = -Infinity;
+  for (let k = -3; k < SEC_U.length; k++) {
+    // k < 0: exact critical points -- a lip crest under the section (a flat tread resting on the ridge top) and the rim corner
+    // under the tread (heading line) / under the shoulder (hub line)
+    const u = k === -3 ? (z >= 0 ? T.lipZ : -T.lipZ) - z : k === -2 ? (zq >= 0 ? rim : -rim) - zq : k === -1 ? (z >= 0 ? rim : -rim) - z : SEC_U[k] * hw;
+    const au = Math.abs(u);
+    if (k < 0 && !(au < hw) || k === -2 && au > a || k === -1 && au <= a) continue;
+    const v = edgeOffset(T, E, x, z + u) - edgeDrop(T, Math.abs((au <= a ? zq : z) + u)) - secLift(u, hw, rs, rv) + u * tilt;
+    if (v > best) { best = v; arg.u = u; }
+  }
+  return best;
+}
+/** Lateral slope d(edgeEnv)/dz of a section at (x, z) (heading line = hub line): + = the ground rises toward +z. */
+export function edgeEnvSlope(T, E, x, z, hw, rs, rv = rs, d = 0.003) {
+  return (edgeEnv(T, E, x, z + d, z + d, hw, rs, 0, ENV, rv) - edgeEnv(T, E, x, z - d, z - d, hw, rs, 0, ENV, rv)) / (2 * d);
 }
 
 /** Deterministic hash in [-1, 1] of an integer lattice point. */
@@ -130,11 +165,11 @@ export function microNoise(x, z) {
 const wzAt = (lo, hi, zr, u) => smooth((u - lo) / zr + 0.5) * smooth((hi - u) / zr + 0.5);
 
 /** Trail height offset (m) at (x, z) on top of the ground run (base height y): berm rise + every zone's `dy`, blended. */
-export function laneOffset(T, zones, x, y, z, zq = z, hw = 0) {   // zq: z the zones (shelves, steps) are sampled at (steered footprint)
+export function laneOffset(T, zones, x, y, z, zq = z, hw = 0, edge = true) {   // zq: z the zones (shelves, steps) are sampled at (steered footprint); edge false: no berm / lip (physics lanes add edgeEnv)
   // hw (physics tyre lanes): raised zones are also sampled at the tread edges z ± hw (hw = half width − T.treadIn): a tyre whose
   // tread overlaps a shelf / step by more than ~treadIn rides on it or meets its face (r13: centre-line-only let a tyre drive
   // along 0.2 m INSIDE a 0.9 m wall shelf; the renderer, rightly, hid it behind the rock = 'transparent boulder clipping')
-  let off = edgeOffset(T, zones.edges, x, z) + (zones.camber ? camberAt(zones.camber, x, z) : 0);
+  let off = (edge ? edgeOffset(T, zones.edges, x, z) : 0) + (zones.camber ? camberAt(zones.camber, x, z) : 0);
   for (let i = 0; i < zones.length; i++) {
     const q = zones[i];
     if (!q.dy || y < q.y0 || y > q.y1) continue;

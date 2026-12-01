@@ -108,15 +108,23 @@ export const TUNING = {
   //   barrier   the lip geometry plus the hard sideways limit (vehicle.js _lipCross): a visible rock / log edge
   //   cliff     no berm, no lip: flat to the rim, then a direct drop
   //   ramp      m over which a type blends in / out at its x0 / x1 (no step in the lane)
-  edges: { shoulderDeg: 20, ramp: 1.0 },
+  //   sideMu    side grip of a tyre against the edge profile's slope under it (vehicle.js _edgeSlide): a slope (envelope of the
+  //             cross-profile under the rounded tyre, trail.js edgeEnv) steeper than this pushes the truck sideways down it with the
+  //             excess (|s| − sideMu)·load; berms (<= ~0.47) hold, the lip faces (~1.1) and the rim corner roll a tyre off
+  //   slopeMax  slope cap (the shoulder's tangent goes vertical at the side wall)   slideDecel / slideMax  slide braking (m/s²) / cap (m/s)
+  //   climbV    a steered drive moving the truck up the slope at this lateral speed (m/s) fully overrides the push (pushed = climbs)
+  //   sidewall  tyre cross-section (trail.js edgeEnv): flat tread, then a quarter-ellipse shoulder TRAIL.treadIn wide and
+  //             sidewall × radius tall (the sidewall bulge): a tyre pushed sideways against the rim corner rides up it
+  edges: { shoulderDeg: 20, ramp: 1.0, sideMu: 0.6, slopeMax: 3, slideDecel: 2.5, slideMax: 0.8, climbV: 0.1, sidewall: 0.5 },
 
   // -- edge tip-over (vehicle.js _lateral / _startTip / _edgeSync): support = tyres on the trail top + the belly resting on the rim
   //   margin    the truck tips once its centre (trail z) is this far past the rim (m): hanging tyres alone only droop
   //   offHyst   a tyre past rim + dropW loses every collider but its lane; it gets them back only this far inside (m)
   //   hangLean  a tyre hanging over that side: the body lean toward it stops here (rad; the frame rests on the rim, no belly slam)
-  //   rimPen    a sideways move (not along the heading) that would sink a returning tyre this far (m, beyond its soft-tyre
-  //             deflection tMax) into the rim face is refused: the face stops it (vehicle _zBlocked)
-  tip: { margin: 0.06, offHyst: 0.05, hangLean: 0.12, rimPen: 0.02 },
+  //   rimPen    a sideways move of a hanging tyre that would raise the ground under it (rounded-tread envelope) more than this (m)
+  //             above where it is now (its bottom, or the ground it rests on) is refused: it climbs the rim corner gradually or the
+  //             face stops it; never sinks in and pops out (vehicle _zBlocked)
+  tip: { margin: 0.06, offHyst: 0.05, hangLean: 0.12, rimPen: 0.008 },
 
   // -- corner suspension (vehicle.js _suspension): a rigid chassis on 4 corner springs (near / far per axle) -> heave, pitch
   //   (planck chassis) and roll (vehicle DOF). Every number is DERIVED per truck from its chassis mass, COM and axle x:

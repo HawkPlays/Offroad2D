@@ -2,7 +2,7 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
-import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise, buildEdges, edgeTypeAt, edgeHasLip, edgeOffset } from './trail.js';
+import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, microNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
@@ -19,6 +19,7 @@ export const VEL_ITERS = 10;
 export const POS_ITERS = 4;
 // TERRAIN = rock polygons, GROUND = shared ground chains (chassis, logs), LANE << k = per-wheel lane colliders (8 bits)
 export const CAT = { TERRAIN: 1, VEHICLE: 2, PLANK: 4, LOG: 8, GROUND: 16, LANE: 32 };
+const BELLY_RS = 0.02, BELLY_EPS = 2e-4, ENV0 = { u: 0 }, ENV1 = { u: 0 };   // body underside corner radius / vertex move threshold (m); edgeEnv arg scratch
 export const LANES = 0x7ff * CAT.LANE;   // 11 lane bits (32 .. 32768): 4 tyres + 1 belly per truck
 
 // mu = tyre friction coefficient, rr = rolling-resistance coefficient (fraction of wheel load).
@@ -438,11 +439,13 @@ export class PhysicsWorld {
     const T = TRAIL, Z = this.dyZones, z = lane.z, w = lane.w, xf = this.groundBody.getTransform(), bp = this.world.m_broadPhase;
     // a yawed / steered tyre meets a shelf or step with its footprint line: zones sampled at z + (x − hub x)·tan heading, |dx| ≤ R
     const th = lane.h ? Math.tan(lane.h) : 0, lx = lane.x, lr = lane.r || 0;
-    const lipOn = edgeHasLip(this.edgeTypeAt(lane.x, z)), R = this.rough;
-    const hwT = Math.max(0, w / 2 - T.treadIn);                      // tread edges sample raised zones (see laneOffset)
-    // trail edge: the berm + lip profile is lateral, sampled at the hub z (along the heading it turned the berm's side slope into a
-    // fore-aft ramp that rolled a parked truck in neutral); the drop past the rim is sampled along the tread centre line (zq), so a
-    // hanging tyre coming back meets the rim face as a real step in x (climbs it or is stopped by it, never rises through it)
+    const R = this.rough;
+    const hwT = Math.max(0, w / 2 - T.treadIn), rs = Math.min(T.treadIn, w / 2);   // tread edges sample raised zones (see laneOffset)
+    // trail edge (berm + lip + rim drop): the ENVELOPE of the cross-profile under the rounded tyre section (trail.js edgeEnv), so a
+    // tyre climbs the ridge on its shoulder, rests flat on the crest and rolls off the rim corner around its shoulder -- the lane never
+    // steps. The berm + lip are lateral (sampled about the hub z: along the heading the berm's side slope became a fore-aft ramp that
+    // rolled a parked truck in neutral); the drop past the rim is sampled along the tread line (zq), so a hanging tyre coming back
+    // meets the rim face as a real step in x (climbs it or is stopped by it, never rises through it)
     let ext = -1;                                                    // planck aabbExtension to restore (lane edges re-fatten by LANE_AABB only)
     for (let r = 0; r < lane.chains.length; r++) {
       const c = lane.chains[r];
@@ -455,18 +458,17 @@ export class PhysicsWorld {
       let lo = n, top = -1;
       for (i = Math.max(0, i - 1); i < n; i++) {   // + the vertex on each side: a long edge through the window moves whole
         const zq = th ? z + Math.max(-lr, Math.min(lr, x[i] - lx)) * th : z;
-        if (lane.belly) {                                            // chassis belly: highest surface across its width (no ruts / drop,
-          let m = 0;                                                 // no raised edge (berm / lip): the edge never holds the truck by its frame)
-          for (let k = -2; k <= 2; k++) { const zk = zq + k * lane.belly / 2; m = Math.max(m, laneOffset(T, Z, x[i], c.y0[i], zk) - Math.max(0, edgeOffset(T, Z.edges, x[i], zk))); }
-          const y = c.y0[i] + m;
-          if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
+        if (lane.belly) {                                            // chassis belly: see _bellyAt (no ruts / micro-noise)
+          const y = c.y0[i] + this._bellyAt(lane, x[i], c.y0[i], zq);
+          // (it tilts with the body roll: micro-moves would re-query every proxy each step)
+          if (Math.abs(V[i].y - y) > BELLY_EPS) { V[i].y = y; if (i < lo) lo = i; top = i; }
           if (x[i] > xr) break;
           continue;
         }
         // 1-3 cm micro-noise (TUNING.variance, trail top only) + level rough zones (rough.js): pure functions of (x, z), cached
         // per vertex while the lane z stays within LANE_DZ of where they were computed (< 0.3 mm height change)
         if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0) + (R ? roughFitAt(R, x[i], z) : 0); NZz[i] = z; }
-        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + (lipOn ? lipUnder(T, z, w) - lipAt(T, z) : 0) - edgeDrop(T, Math.abs(zq) - hwT) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
+        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT, false) + edgeEnv(T, Z.edges, x[i], z, zq, w / 2, rs, 0, ENV0, lane.rv || rs) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }
@@ -480,6 +482,20 @@ export class PhysicsWorld {
       }
     }
     if (ext >= 0) planck.Settings.aabbExtension = ext;
+  }
+
+  /** Belly lane height (m above the ground run y0) at x, chassis centre line at zq: the highest of (1) zone steps / shelves +
+   *  camber across the frame (lane.belly half-width, 5 samples: it high-centres on a block it straddles) and (2) the edge-profile
+   *  envelope (berm + lip + rim drop) under the body underside (lane.bodyW half-width, rounded corners BELLY_RS), both tilted with
+   *  the body roll (lane.tilt = sin roll, + = near side lower). Never below the run itself (the shared ground). `arg.u` = the
+   *  touching lateral offset (vehicle.js: the belly contact's roll torque). */
+  _bellyAt(lane, x, y0, zq, arg = ENV0) {
+    const T = TRAIL, Z = this.dyZones, tl = lane.tilt || 0;
+    let m = 0; arg.u = 0;
+    for (let k = -2; k <= 2; k++) { const u = k * lane.belly / 2, v = laneOffset(T, Z, x, y0, zq + u, zq + u, 0, false) + u * tl; if (v > m) { m = v; arg.u = u; } }
+    const bw = lane.bodyW || lane.belly, e = edgeEnv(T, Z.edges, x, zq, zq, bw, Math.min(BELLY_RS, bw), tl, ENV1);
+    if (e > m) { m = e; arg.u = ENV1.u; }
+    return m;
   }
 
   _buildPolygons(polys) {
@@ -717,8 +733,8 @@ export class PhysicsWorld {
       let rec = contact._recStep === this._stepId && contact._rec && contact._rec.body === ob ? contact._rec : null;
       if (rec) { rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; if (vn > rec.vn) rec.vn = vn; rec.base = rec.impulse; rec.cur = 0; }
       else {
-        rec = contact._rec && contact._rec.body === ob ? contact._rec : (contact._rec = { x: 0, y: 0, nx: 0, ny: 0, surface: null, mu: 0, impulse: 0, vn: 0, terrain: false, base: 0, cur: 0, body: ob });
-        rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; rec.impulse = 0; rec.vn = vn; rec.terrain = !!s.terrain; rec.base = 0; rec.cur = 0;
+        rec = contact._rec && contact._rec.body === ob ? contact._rec : (contact._rec = { x: 0, y: 0, nx: 0, ny: 0, surface: null, mu: 0, lane: null, impulse: 0, vn: 0, terrain: false, base: 0, cur: 0, body: ob });
+        rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; rec.lane = s.lane || null; rec.impulse = 0; rec.vn = vn; rec.terrain = !!s.terrain; rec.base = 0; rec.cur = 0;
         ud.contacts.push(rec); contact._recStep = this._stepId;          // same contact, next step: its record object is reused (no garbage)
       }
       contact._o2d = rec;
