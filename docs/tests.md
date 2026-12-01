@@ -1,0 +1,27 @@
+# Tests (`tests/physics-tests.js`, node)
+
+## Running
+- Related tests only: `node tests/physics-tests.js --only <words>` (comma list or repeated `--only`; matches tests whose name contains any word), e.g. `--only H-gate`, `--only water,start screen`.
+- Regex filter: `O2D_ONLY=<regex>` (e.g. `O2D_ONLY=^content`, `O2D_ONLY=spec-00`). The two-lane test name contains 'content'.
+- Full suite: ~33 min on the phone. Run it in the background; exit 1 on any FAIL. Only for major changes or before merging a branch.
+- `check.report(label, detail)` = report-only `info` line, never fails (e.g. the rough step-cost bench).
+- Hang guard SIM_GUARD: every world 60 s wall / SIMLIMIT + 60 s sim; content crawls `O2D_WALL_CRAWL` 600 s. A NaN log looks like a hang.
+- Fixtures that measure suspension response run noise-free (`quiet()`).
+
+## Helpers
+- `make(level, spawn, cfg)`, `flat(surface)`, `run(phys, s, cb)` (cb returning false stops), `shiftTo(car, r)` = lift-shift via the legacy `controls.range`.
+
+## Coverage
+- Core: chassis, drivetrain, ranges + fuel, H-gate shifting (a request above its gate pends and commits once allowed), winch, determinism, hardcore, ignition/stall, crash stall + reverse, recover on a boulder, ruts, lateral (yaw/z, split-mu, log), steering holds its angle, idle at rest, tilt, start screen, water entry.
+- Part 3 (`part 3 …`): spring maths, look-ahead/zoom, impact mapping + throttle, ledge-drop events, pool caps (stub-canvas Renderer), squash, mud ∝ slip × depth, L- vs H tail, secondary springs, audio impact voicings + mute (mock context), lock UI.
+- `spec-00 …` (5 tests on `levels/dev_prep.json`): control locks, checkpoints, rough (fit ≤ 1 cm, knots present, step ≤ +30 %, median of 3), water, props/signs.
+- Content (per level × truck): 5 stages, ≥ 245 m, flats, anchors ahead of tagged obstacles, manifest mirror, stats.
+  - Crawl bot: 4WD + both locks, gear by terrain (L- on faces > ~26° / pitch > 11°, else L), gas eased only on SUSTAINED slip (λ > 0.3 for 0.3 s; `O2D_BOTMODE=off|old|sustained`), steers with `linePlanner` (partial rock logs + dy ≥ 0.3 shelves = walls; `climb` zones not). `O2D_SIMLIMIT` 330 s per run; `[crawl]` progress line.
+  - Crawl must finish with ≥ 10 % fuel (`CRAWL_FUEL`), crawl uses 10–35 % per level (42 % if winched), winch-free unless `winchOk` (bot winches only after 12 s without 0.3 m progress, `O2D_BOTWINCH`).
+  - The same crawl WITHOUT steering never finishes (walls in both lanes, ≥ 3 kinds).
+  - Full-gas mashing burns ≥ 2× fuel per metre; 2WD-H masher never finishes; 4WD-H-locked masher fails or pays snap/overheat/shock ≥ 0.8.
+  - Bots (`crawlCtl`/`botGear`) use each control from the frame it unlocks; mashers never use a locked control.
+
+## Low-memory device
+- Termux kills big jobs (signal 9); see the work rules in CLAUDE.md.
+- Headless browser checks: chromium + CDP, timeout + kill chromium afterwards.

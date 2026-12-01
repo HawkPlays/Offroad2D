@@ -1,0 +1,31 @@
+# Audio (`engine/audio.js`, imports only tuning.js)
+
+## API
+- `createAudio({context?})` → `{preload(id, cfg), unlock(), update(v, dt, cfg.engine), setVehicle(id, cfg), reset(), setMuted, setVolumes({master, engine, world, ui}), jingle('fail'|'finish', userMute), stageFade(k), handoff(s), horn(on, cut?), impact(f), shift(kind, e), steerClick, setEngineOpts, samples, voices, destroy}`.
+- `preload` runs at page load without a gesture: suspended context + samples + that truck's engine files decoded. `unlock()` on the first gesture (`window.OffroadNativeAudio.createContext()` if present).
+- Buses `busEng` / `busWorld` / `busUi` × `vol.master`; impacts go through `g.impBus` (compressor −14 dB, 10:1, 2 ms) into the world bus. Jingles play on their own path behind result panels.
+- Showroom: `stageFade(k)` parade gain (floor 0.04); `handoff(1.8)` crossfades old engine loops via a ghost gain.
+
+## Engine
+- `ENGINE_PROFILES` + `VEHICLE_PROFILE`: 01 jeep thar_jeep_driving; 02 charger v8 idle + brcuda rev loop; 03 rally = rpm-indexed LOOP BANK from new_rev.mp3; 04 barracuda idle/rev + roar; 05 Fango = rally bank at `sound.rate` 1.12. JSON `sound {profile}`. `sfx/<id>/engine_*.mp3` overrides, `VOICES[id]`.
+- Sections `[file, a, b]` looped in place (`sliceLoop`). Rev rate = idle rate / `revPitch`.
+- Loop bank: note F = f_idle·rate·(rpm/idle)^pitchExp picks two entries, equal-power log-pitch crossfade; entries = 3 s `textureLoop`s grain-stitched at load (random phase-aligned grains, avoids audible repeats).
+- `profile.roar` [file,a,b] + `roarRate`: held-gas loop, equal-power handoff from idle when gas > .7 & rpm share > .3.
+- Pedal intent → smoothed rpm/throttle/load (`RPM_TAU`, `PEAK_HOLD`, steady pedal → `HELD_*` constant roar). `revLoop: false` (V8s) = idle-only `solo`.
+- Flare = stab blip (`BLIP_COOL` 0.6 s, `FLARE_FLOOR` 0.55). Pops (new_rev_bf.mp3) on 02–05: lift-off from > 60 % gas at > 40 % rpm band fires 1–3 pops (cooldown 2.4–4 s).
+- `CRANKS` {start, loop, catch, release} (V8 = `_v2`), `CATCH_XF` 150 ms crank→idle.
+- Run-down on every running→off edge (`dieView`: rpm sags to 0.3·idle; stall 1.5 s with sputter + pops, key-off 0.75 s). Cooldown clicking + heat-soak clinks after warm shutdown.
+- Gear whine `whine()` (`TUNING.whine` per gear, pitch ∝ rpm; H/N silent). H lug `sputter` = misfire path.
+
+## World sounds
+- New mp3s go in `./sfx` (`SFX`, loaded on unlock, `seamlessLoop`); synth fallback if missing.
+- Surface loops by `surfaceCat` (stones/gravel/mud/wood, water deep/wet; per-tyre hysteresis `WET_HOLD` 0.6 s). Splash per tyre on entry after `WET_DRY` 1 s dry. Wading loops `LOOP.shallow/deep` (√speed).
+- Engine ducking: −`WOOD_DUCK` 45 % on a bridge deck, −`WATER_DUCK` 30 % wading, sum ≤ 50 %.
+- Wheel hits → `tyreHit(k, surface)` = thud + material layer (wood, rock, gravel, mud, dirt, metal; gated `HIT_MIN`/`BODY_VN`/`ROCK_VN`, `HIT_COOL`).
+- Impacts (`fx.createImpactVoicer`, `TUNING.fx.sound`): RECORDED takes, 5 variants per class (bump metal slam, strap snap, rock boulder + tick), never the same twice in a row, rate ±10 %, ground layer by surface (`fx.matOf`), per-class cooldown 120–150 ms, cluster ducking ×0.5.
+- `shifts()` = ONE sound per vehicle state edge (gate engaged = heavy shift, N = light, 4WD/locks = gear_shift_1); HUD slow-drag `shift('tick')` detent ≤ 1 per 60 ms; `shift('blocked')` = grind (no longer triggered by the vehicle).
+- `chassisStress()`: susp squeak, metallic groan bottom-out, spring rebound when worn.
+
+## Horns
+- `HORNS[cfg.sound.horn || look.style]` synth voices from the pure `hornGraph(ac, H, dest)` (OfflineAudioContext-testable; `mix`, `rasp`, `wob`, `air`).
+- jeep nasal twin, bogger dual-trumpet air horn (E3 165 + G3 196 + reed 166.5; preview `refs/horns/bogger_horn_r13.wav`), buggy buzzy disc 415/440, truggy brassy twin, wedge clean Euro twin. Levels matched within ~2 dB (wedge −3). Held until release.

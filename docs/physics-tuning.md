@@ -1,0 +1,72 @@
+# Physics and tuning (`engine/physics.js`, `engine/tuning.js`, suspension in `engine/vehicle.js`)
+
+## TUNING
+- `engine/tuning.js` `TUNING` is the single tuning object. Put new numbers there, not inline.
+- Keys: `sim render gears lug shift fourWD locks slip dig whine softSurface terrain suspension weight variance water fx`.
+- Per-truck overrides live in the truck JSON (vehicles.md). Drivetrain numbers: drivetrain.md.
+
+## World and stepping
+- `PhysicsWorld(level)`; no DOM.
+- `step(frameDt)` → base steps (`FIXED_DT` 1/120). Each = `SUBSTEPS` 2 planck solves of `SUB_DT` 1/240 with `subStep` hooks (vehicle springs/dampers + driveline impulses). Base-step forces span both (autoClearForces off).
+- One contact record per contact per base step (impulse summed, vn max; global `STEP_SEQ`: planck pools Contact objects across worlds). Records `{x,y,nx,ny,surface,mu,impulse,vn,terrain}`.
+- Exports: `stepFixed()`, `getStatic()` (+`trail`, `rough`, props/signs pass-through), `getDynamic(out?)` (+ `ruts {ver, nz, lane, runs[{run, d}]}`, `planks[i].b` = bridge index), `rutDepthAt(x, z?)` (binary search), `maxRutDepth()`, `surfaceAt(base,x,y,z?,ground?)`, `addLane/releaseLane`, `groundAt(x)`, `waterAt(x)`, `time`, `anchors`, `addLog()`, `addBridge(def)`, `hash()`, `RUT LOG TRAIL CAT LANES`.
+- `events[]`: `winch-break stall crank start restart shutdown no-start axle-snap overheat cooled rollover damage out-of-fuel fell-off bridge-break impact lock-engage crank-cough`.
+
+## Patched planck (`engine/vendor/planck.mjs`)
+- A PATCHED COPY of planck@1.5.1. NEVER swap in or upgrade to stock planck: tyres go rigid and the wheel-hop / sag / acceptance tests fail. Re-apply the patch if upgrading.
+- Changes (header comment lists them): soft tyre contacts `o2dK/o2dC/o2dD` on Contact (set in preSolve), soft-impulse branch in the velocity solver, position solver corrects only past `o2dD`, TOI skips soft contacts, reused EdgeShape in chain-vs-circle, fixtures flagged `o2dNoToi` (tyre lanes) skip TOI, TimeOfImpact `Date.now()` stats removed.
+- Stock backup (not in git): `/root/o2d_tools/p2/planck.orig.mjs`.
+
+## Tyres
+- Slip curve `TUNING.slip`: tyre mu × f(λ), λ = low-passed patch slip / max(|hub v|, `vMin` 2). 1 up to λ `peak` 0.2, smooth to the tail at λ ≥ 0.6: rock 0.9 / dirt-class 0.75 / mud-class 0.55 (user decision: softer than spec so crawls clear risers). Level surface `tail` overrides. Dev `O2D_NOSLIP=1` = flat Coulomb.
+- Tyre spring = soft planck contact: kt = 6·k0 (4 felt best but failed the 'L+ capped' + 'wheelspin' launch tests), ζ 0.3, rigid past 0.16 R. Soft contacts skip TOI: TOI on resting soft tyres pumped a wheel-hop limit cycle.
+- ±5 % per-wheel grip (`valueNoise` over distance).
+
+## Corner suspension (`_suspension`, per sub-step)
+- Derived per truck from its axle-load split: k0 = m_corner(2π·hz)², `hz` 0.95 for every truck. Higher (1.3) = toy bounce: a 0.4 m log at ~15 km/h launched all 4 tyres. Damping, unsprung mass or tyre ζ did not fix that.
+- Preload so static = `sag` 27.5 % (min `minPreload` 0.25 of corner weight at full droop).
+- Progressive k(x) = k0(1 + 1.8(x/T)²), bump stop +8k0 from 90 %, rope stops at 0 / T.
+- Damping ζ 0.45 bump / 0.75 rebound, digressive 50 % above 0.5 m/s. Keep rebound < 0.8 (ground-hugging).
+- planck WheelJoint spring carries F(x) via an anchor offset `oSp` + tangent rate.
+- Body ROLL = vehicle DOF `sRoll` (anchors shifted lz·sin roll; −Σ(F+cẋ)lz + Mgh sin φ − M a_lat h) → `getState().bodyRoll`.
+- Unsprung wheel mass = 8 % of the corner.
+
+## Weight transfer
+- Drive reaction on the chassis = `driveReaction` 0.35 × wheel torque (DrivelineJoint `rho`).
+- Per gear extra chassis torque (`TUNING.weight.gearMul` L- 4.1 / L 1.3 / L+ 1.1 / H 1 / R 1.3, `_pitchTorque`): (gearMul − 1)·0.35·T, low-passed per gear (`pitchTau` L- 0.2 s … H 0.04).
+- Faded out as the nose is already up (`pitchFade` 4°→15°): unfaded L- stalled the Bogger on L01 x 244 and the Truggy on L02 x 22.
+- On the gas T = COMMANDED wheel torque after the soft limiter (`_demT`); the L- governor trims delivered torque, so delivered torque barely lifted. Target: L- lift > L lift > H. Off the gas: delivered torque (engine braking).
+- Engine braking also dives (`weight.engBrake`: gain[gear] L- 1 … H 0.4 × Tb/R × COM height, smoothstep 0.05..0.5 m/s, eased 0.15 s).
+- Render-only pitch: `getState().pitchDyn` = body angle − axle-hub line; the renderer draws `angle + (TUNING.render.pitchGain 1.2 − 1)·pitchDyn`. Physics untouched.
+
+## Terrain variance
+- Two-lane terrain: level `laneOffset` [[x, h]] (near − far lane height at ±`laneZ` 0.8, linear cross slope via `camberAt`). Rock `polygons[].lane` near|far|both.
+- 1–3 cm lane micro-noise (`microNoise`, tyre lanes on the trail top only, hard ground resampled ≤ 0.5 m). Deterministic.
+- `rough` zones: see level-format.md and renderer.md (`engine/rough.js`). Physics tyre lanes add rough on top of micro-noise (not the belly lane, not the shared chain) with ADAPTIVE vertices (`fitKnots`, ≤ `ROUGH.tol` 1 cm, slopes ≤ `maxSlope` 0.9; `roughBreaks`, `roughFitAt`). `_laneFill` caches per vertex while lane z moves < `LANE_DZ` 2 mm.
+- Idle shake `variance.shakeRoll` = 0: chassis flat at 0 km/h (test 'idle at rest').
+- `impact` events {kind bump|droop|rock, wheel, name, speed, impulse, surf}: bump > 1.5 m/s at `variance.bumpEvAt` 0.78 of travel + `bumpV` 1.0 (event only; the bump stop itself engages at `suspension.bumpAt`); droop strap armed by compression > 5 %, fired near 0 when extending > 0.25 m/s; rock vn > 1 m/s per-wheel cooldown.
+
+## Soft terrain and ruts (`RUT`, `TUNING.dig`)
+- Surface `dig` (`/mud|bog/` 1, `/clay/` 0.6) → per-run rut grid `d[i·nz + lane]` (TRAIL.nz lanes, soft flats resampled at `TRAIL.res`).
+- Slip > `RUT.slip` 0.8 digs the lanes under that tyre: `kDig` 0.025 × excess slip × lane dig × load share, ≤ `maxRate` 0.3 m/s; ≤ `maxDepth` 0.35, walls ≤ `wall`, fades at grade `bank`.
+- Rolling resistance ×(1 + 6·sink/r) from `rutDepthAt` under the tyre. Drag sink follows the rut at once, recovers at `dig.recover` 0.05 m/s only when patch slip < 0.8 m/s.
+- `kDig` stays 0.025 (user): raising it LOWERS the H/L- dig ratio (L- digs linearly, H saturates); below ~0.024 the tethered mud test digs too little.
+
+## Logs, boulders, bridges (`LOG`, `BRIDGE`)
+- Logs/boulders settle, then bed on a gravity-compensated spring-damper (`hz`/`zeta`, `vhz`, `twist`/`creep`). Keep zeta 0.85 + twist 0.25: stiffer hz/vhz launched a truck off a log in the determinism course.
+- ROCK logs (boulders, ridges) freeze `setStatic()` at their bed pose once sunk (`t.frozen`). Terrain-resting ones sink `embed`×diameter, drop ground collision; never roll away (`free: true` = loose prop).
+- `addBridge(def)`: slack plank chain on a parabola (`BRIDGE.sag`·span, `angDamp`); `bridges[]` {x0,x1,y,rail,planks,joints,intact}.
+- `_bridgeCheck`: on the deck faster than `breakSpeed` 9 m/s for `fastTime` 0.6 s (`br.fast`) or a hit > `breakVn` 4.5 → `breakBridge(k,x)` drops the plank nearest the hit, event `bridge-break` {cause speed|impact, v}. Steady crawling never breaks it.
+
+## Water (`TUNING.water` {grip 0.30, buoy 0.35, cd 2500, cdW 600, maxG 0.5})
+- Level `water [{x0, x1, y}]` → `phys.waterAt(x)`; vehicle `_water`.
+- Per wheel d = clamp(y − (hub − r), 0, 2r) → `tire.grip ×= 1 − grip·d/2r` + quadratic wheel drag cdW·f·v|v|.
+- Chassis box (`_box()`, 8 columns) → buoyancy buoy·weight·(submerged area / box area) at the submerged centroid + drag cd·frac·v|v|.
+- ALL drag (wheels + body) is summed into ONE chassis force at the drag-weighted submerged centroid, capped at `maxG` × weight. Uncapped front-wheel drag hit 1.5–3 g and lifted the rear wheels; at COM height it would be zero.
+- Intake = chassis-local (0, `cfg.intakeY` ?? box top) under the surface → `_stall('water')` + `hc.water` (cranking under water = no-start).
+- State `st.wade {depth[4], sub, intake, y}`.
+
+## Perf
+- Alloc-free preSolve (shared WorldManifold, `velAt`), reused contact records. Remaining garbage = planck joint solver Vec2 temporaries.
+- Lane fixtures skip TOI (`o2dNoToi`); static lane edges keep a tight broadphase margin `LANE_AABB` 0.02 m.
+- Rough zones cost ≤ +30 % step time (test 'spec-00 rough').
