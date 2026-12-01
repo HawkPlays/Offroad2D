@@ -9,6 +9,7 @@ if (isNode) {
 const PHYS = await import('../engine/physics.js');
 const { PhysicsWorld, FIXED_DT, MAX_FRAME_DT, RUT, TRAIL, TYRE, TUNING } = PHYS;
 const SPS = Math.round(1 / FIXED_DT), F60 = SPS / 60;   // base steps per second; base steps per old 1/60 s step (scripts keyed to 60 Hz)
+const TRAILMOD = await import('../engine/trail.js');
 const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor } = await import('../engine/vehicle.js');
 
 async function loadJSON(rel) {
@@ -1348,21 +1349,6 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
     check('recover() after a fall: back on the trail, level, contacts restored', Math.abs(sr.z) <= T.half && !sr.fell && !sr.offEdge && sr.roll === 0 && sr.wheels.every(w => w.grounded),
       `z ${n3(sr.z)} m, y ${n2(sr.y)} m, grounded ${sr.wheels.filter(w => w.grounded).length}/4`);
   }
-  // (a2) edge lip: 80 % steer toward the edge never carries a tyre over the crest (the truck slides along it); full lock held
-  //      into it wears through in ~lipTime and the truck goes over
-  {
-    const { phys, car } = make(flat(), { x: 0, y: 0, z: 0 });
-    run(phys, 1);
-    shiftTo(car, 'L'); Object.assign(car.controls, { throttle: 0.5, fourWD: true, range: 'L', steer: 0.8 });
-    let wz = 0;
-    run(phys, 6, () => { for (const w of car.getState().wheels) wz = Math.max(wz, w.z); });
-    check('edge lip: 80 % steer into the edge never carries a tyre over the crest', wz <= T.lipZ + 1e-6 && !car.getState().offEdge,
-      `max tyre z ${n3(wz)} m (crest ${T.lipZ})`);
-    car.controls.steer = 1;
-    const t0 = phys.time; let tOver = -1;
-    run(phys, 4, () => { if (tOver < 0 && car.getState().wheels.some(w => w.z > T.lipZ + 0.02)) tOver = phys.time - t0; });
-    check('edge lip: full lock held into it wears through (~lipTime s) and a tyre crosses', tOver > 0.5 && tOver < 2.5, `crossed after ${n2(tOver)} s`);
-  }
   // (b) split-mu by position: ice on the left half of a 10° climb, open diffs. Centred: left tyres on ice -> stuck.
   //     Moved over to the right (z = TRAIL.soft): all four tyres sample z > 0 (rock) -> climbs on open diffs.
   const climb = z => {
@@ -1450,6 +1436,86 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
 const quiet = fn => { const V = TUNING.variance || {}, a = V.noiseAmp; V.noiseAmp = 0; try { return fn(); } finally { V.noiseAmp = a; } };
 
 // ---- Part 2 (1): two-lane terrain ---------------------------------------------------------------------------------
+// ---- trail edge types (level `edges`): lip (default, no hold) | shoulder | barrier | cliff ---------------------------------------
+test('trail edges: lip never holds (tyre climbs, rolls back, rolls off); shoulder leans out; barrier holds; cliff is flat', check => {
+  const D2R = Math.PI / 180, T = TRAIL, TR = TRAILMOD;
+  const lvl = type => flat('rock', type ? { edges: [{ x0: -300, x1: 600, side: 'both', type }] } : {});
+  const L = (car, ctl) => { shiftTo(car, 'L'); Object.assign(car.controls, { fourWD: true, range: 'L', ...ctl }); };
+  const maxZ = car => Math.max(...car.getState().wheels.map(w => w.z));
+  // (a) pure profile: lip = berm + ridge, barrier = the same, shoulder slopes down TUNING.edges.shoulderDeg to the rim, cliff flat
+  const h = (type, z, x = 0) => TR.laneOffset(T, Object.assign([], { edges: TR.buildEdges([{ x0: -50, x1: 50, side: 'both', type }]) }), x, 0, z);
+  const slope = Math.tan(TUNING.edges.shoulderDeg * D2R);
+  check('edge profiles: lip = berm + ridge (barrier identical), shoulder slopes down outward, cliff is flat to the rim',
+    Math.abs(h('lip', 2.65) - (T.bermH + T.lipH)) < 1e-9 && Math.abs(h('barrier', 2.65) - h('lip', 2.65)) < 1e-12 && Math.abs(h('cliff', 2.65)) < 1e-12
+      && Math.abs(h('shoulder', T.rim) + slope * (T.rim - T.edge)) < 1e-9 && h('shoulder', 2.3) < -0.1 && Math.abs(h('shoulder', 1.5)) < 1e-12,
+    `lip crest ${n3(h('lip', 2.65))}, shoulder at rim ${n3(h('shoulder', T.rim))} (${TUNING.edges.shoulderDeg}°, ${n2(T.rim - T.edge)} m wide), cliff ${n3(h('cliff', 2.65))}`);
+  // (b) entries: x range, side, first match wins, blended in over `ramp` (no step); no entry = lip
+  const E = TR.buildEdges([{ x0: 10, x1: 20, side: 'near', type: 'cliff' }, { x0: 0, x1: 30, side: 'both', type: 'shoulder' }, { x0: 5, x1: 4, type: 'cliff' }, { x0: 0, x1: 9, type: 'nope' }]);
+  const ty = (x, z) => TR.edgeTypeAt(E, x, z);
+  check('edges: side + x range select the type, first match wins, no entry = lip, bad entries dropped',
+    E.length === 2 && ty(15, 2) === 'cliff' && ty(15, -2) === 'shoulder' && ty(25, 2) === 'shoulder' && ty(-5, 2) === 'lip' && ty(40, -2) === 'lip' && TR.edgeTypeAt(null, 0, 2) === 'lip',
+    `15/+2 ${ty(15, 2)}, 15/-2 ${ty(15, -2)}, 25/+2 ${ty(25, 2)}, -5/+2 ${ty(-5, 2)}`);
+  const ck = LX.checkEdges({ edges: [{ x0: 0, x1: 5, side: 'near', type: 'cliff' }, { x0: 3, x1: 1, type: 'lip' }, { x0: 0, x1: 5, side: 'up', type: 'zzz' }] });
+  check('checkEdges validator: good entry ok, reversed x / bad side / bad type flagged', ck[0].ok && !ck[1].ok && !ck[2].ok && ck[2].why.length === 2, JSON.stringify(ck.map(c => c.why)));
+  let step = 0; for (let x = -1; x < 2; x += 0.01) step = Math.max(step, Math.abs(TR.edgeOffset(T, TR.buildEdges([{ x0: 0, x1: 50, type: 'shoulder' }]), x + 0.01, 2.3) - TR.edgeOffset(T, TR.buildEdges([{ x0: 0, x1: 50, type: 'shoulder' }]), x, 2.3)));
+  check('edge type changes blend in (no step in the lane at x0)', step < 0.01, `max step ${n3(step)} m per cm of x`);
+  // (c) lip: 80 % steer into the edge in L is NOT held: the heading stays at its limit, the tyre goes up the berm + ridge and over, the truck falls
+  {
+    const { phys, car } = make(lvl(null), { x: 0, y: 0, z: 0 });
+    run(phys, 1); L(car, { throttle: 0.5, steer: 0.8 });
+    let tCross = -1, yawAtCross = 0, fell = false, minVz = 9, yMax = 0;
+    run(phys, 9, () => {
+      const s = car.getState(); fell = fell || s.fell;
+      if (tCross < 0 && maxZ(car) > T.lipZ + 0.02) { tCross = phys.time; yawAtCross = s.yaw; }
+      if (tCross < 0 && s.wheels.some(w => w.z > T.lipZ - 0.5)) minVz = Math.min(minVz, s.vz);
+      yMax = Math.max(yMax, ...s.wheels.map(w => w.y));
+    });
+    check('lip: no hold -- a tyre crosses the crest at 80 % steer with the heading still at its limit, and the truck falls',
+      tCross > 0 && yawAtCross > 19.9 * D2R && minVz > 0.2 && fell, `crossed at ${n2(tCross)} s, yaw ${n2(yawAtCross / D2R)}°, slowest lateral speed near the crest ${n2(minVz)} m/s, fell ${fell}`);
+  }
+  // (d) lip: a tyre that has climbed the face rolls back down when the drive lets go (neutral); in L engine braking still holds it
+  for (const free of [false, true]) {
+    const { phys, car } = make(lvl(null), { x: 0, y: 0, z: 0.5 });
+    run(phys, 1); L(car, { throttle: 0.06, steer: 1 });
+    run(phys, 10, () => car.getState().wheels[1].z < 2.0);
+    const q = () => { const s = car.getState(); return { x: s.x, z: s.z, fy: s.wheels[1].y, ly: s.wheels[0].y, fz: s.wheels[1].z }; };
+    Object.assign(car.controls, { throttle: 0, steer: 0 }); run(phys, 0.5);
+    const up = q(); if (free) { car.controls.fourWD = false; car.controls.gate = 'N'; }
+    run(phys, 3);
+    const end = q();
+    if (!free) check('lip: throttle released in L, the engine brake holds the tyre on the face', up.x - end.x < 0.3, `x ${n2(up.x)} -> ${n2(end.x)}`);
+    else check('lip: the tyre climbed the face (hub above its far-side partner) and rolls back down once the drive lets go (neutral)',
+      up.fy - up.ly > 0.05 && up.x - end.x > 0.5 && end.z < up.z - 0.2 && end.fz < up.fz - 0.2, `up: hub +${n2(up.fy - up.ly)} m, x ${n2(up.x)} z ${n2(up.z)}; end: x ${n2(end.x)} z ${n2(end.z)}`);
+  }
+  // (e) barrier: the old hold -- the outer tyre edge never crosses the crest however long steering is held, no fall; only on its own side
+  for (const [side, steer] of [['both', 1], ['near', 1], ['near', -1]]) {
+    const E2 = { edges: [{ x0: -300, x1: 600, side, type: 'barrier' }] };
+    const { phys, car } = make(flat('rock', E2), { x: 0, y: 0, z: 0 });
+    run(phys, 1); L(car, { throttle: 0.5, steer });
+    let wz = 0, wzMin = 0; run(phys, 7, () => { for (const w of car.getState().wheels) { wz = Math.max(wz, w.z); wzMin = Math.min(wzMin, w.z); } });
+    const s = car.getState(), held = steer > 0 || side === 'both';
+    check(`barrier (${side} side) steered ${steer > 0 ? 'near' : 'far'} full lock for 7 s: ${held ? 'held at the crest, no fall' : 'far side is a plain lip: goes over'}`,
+      held ? wz <= T.lipZ + 1e-6 && !s.offEdge && !s.fell : wzMin < -T.lipZ - 0.02, `max z ${n3(wz)}, min z ${n3(wzMin)}, crest ${T.lipZ}, fell ${s.fell}`);
+  }
+  // (f) shoulder: the ground drops away outward, so the body leans out (+ roll = near side down) where a lip leans it in; held on, it goes over
+  {
+    const lean = type => { const { phys, car } = make(lvl(type), { x: 0, y: 0 }); car.z = 1.45; car._lateralSync(); run(phys, 4);   // (spawn z is clamped to the trail half-width)
+      const s = car.getState(); return { r: s.bodyRoll, y: Math.max(...s.wheels.map(w => w.y)) }; };
+    const sh = lean('shoulder'), lp = lean(null);
+    check('shoulder: truck parked with its near tyres on the slope leans OUT (body roll > 0.03), a lip leans it IN', sh.r > 0.03 && lp.r < 0 && sh.r - lp.r > 0.06,
+      `shoulder roll ${n3(sh.r)} rad, lip ${n3(lp.r)} rad`);
+    const { phys, car } = make(lvl('shoulder'), { x: 0, y: 0, z: 0 });
+    run(phys, 1); L(car, { throttle: 0.5, steer: 0.8 });
+    let rMax = 0, fell = false, upMax = 0, y0 = car.getState().wheels[1].y; run(phys, 8, () => { const s = car.getState(); rMax = Math.max(rMax, s.bodyRoll); fell = fell || s.fell; upMax = Math.max(upMax, s.wheels[1].y - y0); });
+    check('shoulder: driven on, it leans out, the outer tyre never climbs anything, and the truck goes over the rim', rMax > 0.15 && upMax < 0.06 && fell, `max lean ${n3(rMax)} rad, outer hub rise ${n3(upMax)} m, fell ${fell}`);
+  }
+  // (g) cliff: no berm, no ridge -- the outer hub never rises before the drop
+  {
+    const rise = type => { const { phys, car } = make(lvl(type), { x: 0, y: 0, z: 0 }); run(phys, 1); L(car, { throttle: 0.5, steer: 0.8 }); const y0 = car.getState().wheels[1].y; let up = 0, fell = false; run(phys, 8, () => { const s = car.getState(); fell = fell || s.fell; if (!s.offEdge) up = Math.max(up, s.wheels[1].y - y0); }); return { up, fell }; };
+    const cl = rise('cliff'), lp = rise(null);
+    check('cliff: the outer tyre rolls straight to the drop (no climb) and falls; a lip makes it climb first', cl.fell && cl.up < 0.05 && lp.up > cl.up + 0.15, `cliff rise ${n3(cl.up)} m, lip rise ${n3(lp.up)} m, cliff fell ${cl.fell}`);
+  }
+});
 test('part 2 two-lane terrain: per-level laneOffset (near − far) tilts only where set; one-lane rock polygons; content spots subtle + tagged', check => {
   const TT = TUNING.terrain, h = 0.1;
   const hubDy = lvl => { const { phys, car } = make(lvl); run(phys, 2); const s = car.getState();

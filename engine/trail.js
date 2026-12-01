@@ -9,9 +9,10 @@
 //   lane / nz     rut-grid lane width (m) / lane count, grid centred on z = 0
 //   ramp / zRamp  zone `dy` (height offset) blend width across x0/x1 and across z bounds (m); wallDy / wallCh: tall partial
 //                 shelves (isWall) get a chamfer + vertical x face instead
-//   lipZ / lipW / lipH   edge lip: a raised ridge on top of each berm, crest at |z| = lipZ, half-width lipW, height lipH. It holds
-//                 the tyres on the trail (vehicle.js: a tyre's outer edge can't cross the crest outward) unless steering is held hard
-//                 into it; its outer foot (lipZ + lipW) is the rim: the lip sits right at the real edge
+//   lipZ / lipW / lipH   edge lip: a raised ridge on top of each berm, crest at |z| = lipZ, half-width lipW, height lipH. A plain
+//                 lip never holds anything (a tyre climbs it or rolls off by geometry); only a `barrier` edge holds (vehicle.js
+//                 _lipCross); its outer foot (lipZ + lipW) is the rim: the lip sits right at the real edge
+// Per-level edge types (level `edges`, TUNING.edges): lip (default) | shoulder | barrier | cliff, see buildEdges / edgeOffset
 import { TUNING } from './tuning.js';
 export const TRAIL = { half: 1.15, soft: 1.0, edge: 1.9, bermW: 0.6, bermH: 0.22, lipZ: 2.65, lipW: 0.2, lipH: 0.14, rim: 2.85, dropW: 0.3, dropH: 8,
   bermSurface: 'berm', res: 0.25, win: 1.6, lane: 0.2, nz: 26, ramp: 0.5, zRamp: 0.15, treadIn: 0.1, wallDy: 0.6, wallCh: 0.06 };
@@ -40,6 +41,52 @@ export function camberAt(C, x, z) {
   if (!C) return 0;
   const T = TUNING.terrain, e = T.camberEdge, zc = z < -e ? -e : z > e ? e : z;
   return 0.5 * crossAt(C, x) * zc / T.laneZ;
+}
+
+// ---- edge types ----------------------------------------------------------------------------------------------------------
+export const EDGE_TYPES = ['lip', 'shoulder', 'barrier', 'cliff'];
+/** Compile level `edges` [{x0, x1, side near|far|both, type}] -> [{x0, x1, sd: 1 near | -1 far | 0 both, type}] (invalid dropped), or null. */
+export function buildEdges(list) {
+  const out = [];
+  for (const e of Array.isArray(list) ? list : []) {
+    if (!e || !(e.x1 > e.x0) || !EDGE_TYPES.includes(e.type) || (e.side != null && !['near', 'far', 'both'].includes(e.side))) continue;
+    out.push({ x0: +e.x0, x1: +e.x1, sd: e.side === 'near' ? 1 : e.side === 'far' ? -1 : 0, type: e.type });
+  }
+  return out.length ? out : null;
+}
+/** Weight 0..1 of edge entry q at x: its type is blended in across TUNING.edges.ramp m at each end (no step in the lanes). */
+const edgeW = (q, x) => { const r = TUNING.edges.ramp; return smooth((x - q.x0) / r + 0.5) * smooth((q.x1 - x) / r + 0.5); };
+/** First edge entry covering (x, z) (any weight > 0), else null. Entries are listed first-match-wins. */
+function edgeAt(E, x, z) {
+  for (let i = 0; i < E.length; i++) {
+    const q = E[i];
+    if (x < q.x0 - 1 || x > q.x1 + 1 || (q.sd && q.sd * z < 0)) continue;
+    if (edgeW(q, x) > 0) return q;
+  }
+  return null;
+}
+/** Edge type in force at (x, z): the covering entry's type once its blend passes 0.5, else 'lip' (the default). */
+export function edgeTypeAt(E, x, z) {
+  if (!E) return 'lip';
+  const q = edgeAt(E, x, z);
+  return q && edgeW(q, x) > 0.5 ? q.type : 'lip';
+}
+/** Does this type have a berm + lip ridge (lip, barrier) at all? shoulder / cliff are lip-free. */
+export const edgeHasLip = type => type === 'lip' || type === 'barrier';
+/** Edge-profile height (m) of `type` at |z| (berm + lip ridge, shoulder slope, or flat). */
+function edgeShape(T, type, z) {
+  const a = Math.abs(z);
+  if (type === 'shoulder') return -Math.tan(TUNING.edges.shoulderDeg * Math.PI / 180) * Math.min(Math.max(a - T.edge, 0), (T.rim ?? T.edge + T.bermW + 0.4) - T.edge);
+  if (type === 'cliff') return 0;
+  return T.bermH * smooth((a - T.edge) / T.bermW) + lipAt(T, z);
+}
+/** Height (m) of the trail edge at (x, z) on top of the ground run: the default berm + lip, blended to the covering entry's type. */
+export function edgeOffset(T, E, x, z) {
+  const base = T.bermH * smooth((Math.abs(z) - T.edge) / T.bermW) + lipAt(T, z);
+  if (!E) return base;
+  const q = edgeAt(E, x, z);
+  if (!q || q.type === 'lip' || q.type === 'barrier') return base;
+  return base + (edgeShape(T, q.type, z) - base) * edgeW(q, x);
 }
 
 /** Does zone q apply at world z? side L = far half (z < 0), R = near half (z >= 0), optional z0 / z1.
@@ -87,7 +134,7 @@ export function laneOffset(T, zones, x, y, z, zq = z, hw = 0) {   // zq: z the z
   // hw (physics tyre lanes): raised zones are also sampled at the tread edges z ± hw (hw = half width − T.treadIn): a tyre whose
   // tread overlaps a shelf / step by more than ~treadIn rides on it or meets its face (r13: centre-line-only let a tyre drive
   // along 0.2 m INSIDE a 0.9 m wall shelf; the renderer, rightly, hid it behind the rock = 'transparent boulder clipping')
-  let off = T.bermH * smooth((Math.abs(z) - T.edge) / T.bermW) + lipAt(T, z) + (zones.camber ? camberAt(zones.camber, x, z) : 0);
+  let off = edgeOffset(T, zones.edges, x, zq) + (zones.camber ? camberAt(zones.camber, x, z) : 0);
   for (let i = 0; i < zones.length; i++) {
     const q = zones[i];
     if (!q.dy || y < q.y0 || y > q.y1) continue;

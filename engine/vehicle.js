@@ -24,13 +24,11 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.35, grace: 1
 //   released  the wheels ease to straight while rolling (caster / release); the truck KEEPS its heading (no self-centring of the
 //             yaw, user 2026-11-30: a released lane change keeps drifting until steered back); parked = wheels hold their angle
 //   berm      nose easing toward straight while held by the edge lip or sliding along a side wall (rad/s per m/s)
-//   lipTime / lipPop  edge lip (TRAIL.lipZ): a tyre can't roll outward over the lip crest -- the truck slides along it --
-//             unless steering is held (>= 90 %) into that edge for lipTime s while rolling, or it arrives with lateral speed
-//             > lipPop m/s. Over the crest nothing holds it: past TRAIL.rim the edge is a real drop
+//   (edge lip: nothing holds the truck; only a level `edges` type 'barrier' stops a tyre's outer edge at the crest, _lipCross)
 //   tipH      centre-of-mass height for the edge tip-over (m): one side's tyres past the rim -> roll about the other side's
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, lipTime: 1.0, lipPop: 1.6, tipH: 0.85, wallStep: 0.25 };
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
 // committed fall: commit = share of the static tip angle atan(halfTrack / tipH) past which it can't come back; vz = minimum
 // drift away from the trail (m/s, decays vzDrag /s); spin0 = minimum roll rate at commit, spinUp = roll acceleration while falling
 // up to spinMax (rad/s), the roll easing to a stop at rollMax (a heavy truck drops nearly straight down, tilted onto its
@@ -524,14 +522,11 @@ export class Vehicle {
     let gl = 0;
     for (const w of this.wheels) { const g = w.tire.glance || 0; if (Math.abs(g) > Math.abs(gl)) gl = g; w.tire.glance = 0; }
     if (gl) { const m = Math.sign(gl) * Math.min(Math.abs(gl), (0.3 + 1.5 * Math.abs(vx)) * dt); z += m; vz += dt > 0 ? m / dt : 0; }
-    // edge lip: a tyre crossing the crest outward is held (z, then the heading) and the nose eases straight -- unless the
-    // driver has held >= 90 % lock into that edge for lipTime s while rolling, or the truck hits it fast sideways (lipPop)
-    const near = this._lipNear();
-    const forcing = near !== 0 && st * near > 0.9 && Math.abs(vx) > 0.2;
-    this._force = clamp((this._force || 0) + (forcing ? dt / S.lipTime : -0.6 * dt), 0, 1);
+    // a plain edge lip holds nothing (the tyre climbs it or rolls off by geometry). Only a 'barrier' edge (level `edges`, a visible
+    // rock / log rim) is a hard sideways limit: a tyre crossing its crest outward is held (z, then the heading), nose eases straight
     let held = false;
-    if (this._force < 1 && Math.abs(vx * Math.tan(yaw)) < S.lipPop && this._lipCross(z, yaw)) {   // lateral hit speed: heading drift only (not the rear-pivot swing)
-      const k = Math.min(S.berm * Math.abs(vx), S.bermMax) * (1 - this._force) * dt, ease = yaw > 0 ? Math.max(0, yaw - k) : Math.min(0, yaw + k);
+    if (this.phys.edges && this._lipCross(z, yaw)) {
+      const k = Math.min(S.berm * Math.abs(vx), S.bermMax) * dt, ease = yaw > 0 ? Math.max(0, yaw - k) : Math.min(0, yaw + k);
       const sd = Math.sign(z - this.z), zTry = z;
       z = this.z; vz = 0; held = true;
       if (sd * (zTry - (this.z + vx * Math.tan(this.yaw) * dt)) > 1e-9) yaw = this.yaw;   // held: the heading never creeps deeper into it (creep + ease = sawtooth)
@@ -605,19 +600,12 @@ export class Vehicle {
     return 0;
   }
 
-  /** Side (+1 near / -1 far) whose tyres reach within 0.6 m of the lip crest (the truck is up against that edge), else 0. */
-  _lipNear() {
-    const L = TRAIL.lipZ - this.tyreWidth / 2;
-    for (const w of this.wheels) if (Math.abs(w.z) > L - 0.6 && Math.abs(w.z) < TRAIL.rim) return Math.sign(w.z);
-    return 0;
-  }
-
-  /** Would trail position (z, yaw) carry a tyre's outer edge outward across the lip crest (from inside it)? */
+  /** Would trail position (z, yaw) carry a tyre's outer edge outward across the crest of a 'barrier' edge (from inside it)? */
   _lipCross(z, yaw) {
-    const L = TRAIL.lipZ - this.tyreWidth / 2, s1 = Math.sin(yaw), c1 = Math.cos(yaw), s0 = Math.sin(this.yaw), c0 = Math.cos(this.yaw);
+    const L = TRAIL.lipZ - this.tyreWidth / 2, s1 = Math.sin(yaw), c1 = Math.cos(yaw), s0 = Math.sin(this.yaw), c0 = Math.cos(this.yaw), P = this.phys;
     for (const w of this.wheels) {
       const a = Math.abs(this.z + w.lx * s0 + w.lz * c0), b = Math.abs(z + w.lx * s1 + w.lz * c1);
-      if (a <= L + 1e-6 && b > L && b > a) return true;
+      if (a <= L + 1e-6 && b > L && b > a && P.edgeTypeAt(w.body.getPosition().x, w.z) === 'barrier') return true;
     }
     return false;
   }
@@ -668,7 +656,7 @@ export class Vehicle {
 
   _edgeClear() {
     if (this.falling) { this.falling = null; for (const w of this.wheels) w.offEdge = true; this.offEdge = true; }   // flags flipped: _edgeSync re-applies every filter
-    this.roll = 0; this.rollV = 0; this.drift = 0; this.fell = false; this._force = 0;
+    this.roll = 0; this.rollV = 0; this.drift = 0; this.fell = false;
     this.z = clamp(this.z, -TRAIL.half, TRAIL.half);
     this._lateralSync(); this._edgeSync();
   }

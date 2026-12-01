@@ -2,6 +2,7 @@
 
 Static ES-module browser off-road crawler game. No build, no npm.
 Keep CLAUDE.md under 6 KB. New details go into the right docs/ file.
+Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grows beyond that. Update facts in place; never append history.
 
 ## Run
 - Serve: `python3 tools/serve.py` (no-cache), open `index.html`.
@@ -21,6 +22,7 @@ Keep CLAUDE.md under 6 KB. New details go into the right docs/ file.
 - Shifts never get refused: a too-fast request pends and engages once allowed.
 - Released steering keeps the heading (no yaw self-centring).
 - Level obstacle faces ≤ 45°, except one tagged winch wall or mash gate per level.
+- A plain trail-edge lip never holds the truck. Only a level `edges` type `barrier` may (level-format.md).
 
 ## Tests
 - Related tests: `node tests/physics-tests.js --only <words>`.

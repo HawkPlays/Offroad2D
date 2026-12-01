@@ -133,6 +133,7 @@ export function checkCheckpoints(level, { maxDeg = 8, clear = 3 } = {}) {
 //   layers: far (beyond the far trail edge, any size) | edgeFar / edgeNear (just outside each lane on the berm, height <= the
 //   smallest rig's wheel radius) | near (in front of the near lane, sparse; fades to 30 % over the truck)
 import { rng } from './rough.js';
+import { EDGE_TYPES } from './trail.js';
 export const PROP_LAYERS = ['far', 'edgeFar', 'edgeNear', 'near'];
 /** Prop kinds: drawn height (m at s = 1) and fill footprint (m of trail per item at density 1). */
 export const PROP_KINDS = {
@@ -172,6 +173,7 @@ export function buildProps(level) {
   return out.sort((a, b) => a.x - b.x);
 }
 
+//   edges     [{x0, x1, side near|far|both (both), type lip|shoulder|barrier|cliff}]  trail edge profile + hold (trail.js, TUNING.edges)
 //   signs [{x, layer edgeFar | far, icon, text?}]  in-world signposts (visual only; separate from the STAGE n `stages` posts):
 //   wooden post + board, icon from the paintIcon set (engine/icons.js ICONS), optional text <= 12 uppercase characters
 export const SIGN_LAYERS = ['edgeFar', 'far'];
@@ -184,5 +186,16 @@ export function checkSigns(level, icons) {
     if (g.text != null && (typeof g.text !== 'string' || g.text.length > 12 || g.text !== g.text.toUpperCase())) why.push(`text ${g.text}`);
     if (!SIGN_LAYERS.includes(g.layer)) why.push(`layer ${g.layer}`);
     return { x: g.x, ok: !why.length, why };
+  });
+}
+
+/** Validator for level `edges`: [{x, ok, why}] per entry (x0 < x1, side near|far|both, type lip|shoulder|barrier|cliff). */
+export function checkEdges(level) {
+  return (level.edges || []).map(e => {
+    const why = [];
+    if (!(Number.isFinite(e.x0) && Number.isFinite(e.x1) && e.x1 > e.x0)) why.push('x0 < x1');
+    if (e.side != null && !['near', 'far', 'both'].includes(e.side)) why.push(`side ${e.side}`);
+    if (!EDGE_TYPES.includes(e.type)) why.push(`type ${e.type}`);
+    return { x: e.x0, ok: !why.length, why };
   });
 }

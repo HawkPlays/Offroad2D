@@ -91,6 +91,14 @@ export const TUNING = {
   //   polygons    rock polygons may set `lane: 'near' | 'far' | 'both'` (default both): only that half's tyres touch them
   terrain: { laneZ: 0.8, camberEdge: 1.9 },
 
+  // -- trail edge types (level `edges` [{x0, x1, side near|far|both, type}], trail.js edgeOffset; default type = lip, no entry = lip)
+  //   lip       berm + lip ridge + drop at the rim; NO hold: a tyre climbs the ridge or rolls off it by geometry alone
+  //   shoulder  no berm / lip: from TRAIL.edge the ground slopes down and outward `shoulderDeg` to the rim (~1 m), then drops
+  //   barrier   the lip geometry plus the hard sideways limit (vehicle.js _lipCross): a visible rock / log edge
+  //   cliff     no berm, no lip: flat to the rim, then a direct drop
+  //   ramp      m over which a type blends in / out at its x0 / x1 (no step in the lane)
+  edges: { shoulderDeg: 20, ramp: 1.0 },
+
   // -- corner suspension (vehicle.js _suspension): a rigid chassis on 4 corner springs (near / far per axle) -> heave, pitch
   //   (planck chassis) and roll (vehicle DOF). Every number is DERIVED per truck from its chassis mass, COM and axle x:
   //   m_corner = sprung corner mass (static axle load split / 2); k0 = m_corner (2π hz)²; the preload at full droop puts the

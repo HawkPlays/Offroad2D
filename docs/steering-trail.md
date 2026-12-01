@@ -13,14 +13,17 @@ Files: `engine/trail.js` (`TRAIL`), `engine/vehicle.js` (`DEFAULT_STEER`, per tr
 - Each wheel (lx, lz = ±halfTrack) sits at its rotated (x, z); joint anchors slide lx(cos−1) − lz·sin along chassis x (left side leads turning right → angled log/ledge hits). Wheel z picks surfaces + its lane.
 
 ## Walls holding the truck
-- Held by the lip or a wall: z holds, the heading may not creep deeper (`zTry` test). The nose eases ≤ min(`berm`·|vx|, `bermMax` 0.5) rad/s in graded steps (`_easeOut` ¼/½/1).
+- Held by a `barrier` edge or a wall: z holds, the heading may not creep deeper (`zTry` test). The nose eases ≤ min(`berm`·|vx|, `bermMax` 0.5) rad/s in graded steps (`_easeOut` ¼/½/1).
 - An eased/held heading zeroes `yawRate`. A carried easing step caused per-frame yaw flip-flop jitter against boulders.
 - `vehicle._zBlocked(z, yaw)`: a tyre/chassis entering a partial log it already overlaps in x-y, or a lateral dy rise > `steer.wallStep` 0.25, holds z (then yaw) → slides along. On rock it never lets steering deepen an overlap (wood: only new entry).
 
-## Edge lip and falls
-- `TRAIL`: half 1.15, soft 1.0, `edge` 1.9, `lipZ` 2.65 crest, `rim` 2.7/2.85, `treadIn` 0.1. Lip `lipW` 0.2, `lipH` 0.14 cosine ridge in `laneOffset` via `lipAt`; berm `bermW` 0.6.
-- Physics lanes add `lipUnder` = highest lip under the whole tread (speed bump: a tyre whose edge reaches it rides up, never sinks through; off while tipping, `lane.foot`). Renderer draws a stone kerb on the crest.
-- A tyre's OUTER EDGE can't cross the crest outward (`_lipCross` holds z, then yaw, nose eases straight) unless ≥ 90 % lock is held into that edge for `lipTime` 1 s while rolling (`_lipNear`, `_force`) or it hits at lateral speed > `lipPop`.
+## Edge types, lip and falls
+- `TRAIL`: half 1.15, soft 1.0, `edge` 1.9, `lipZ` 2.65 crest, `rim` 2.85, `treadIn` 0.1. Lip `lipW` 0.2, `lipH` 0.14 cosine ridge via `lipAt`; berm `bermW` 0.6, `bermH` 0.22. Spawn / `_edgeClear` clamp z to ±`half`.
+- Level `edges` (level-format.md) pick `lip` (default) / `shoulder` / `barrier` / `cliff` per x and side: `edgeOffset(T, E, x, z)` replaces the old berm + lip term inside `laneOffset` (E rides on `zones.edges` like `camber`; `Physics.edgeTypeAt(x, z)`). Tuning: `TUNING.edges {shoulderDeg 20, ramp 1}`.
+- The edge profile is sampled at the tyre's heading line (`zq`), so a yawed tyre meets a real x-ramp. `lipUnder` (physics lanes) = highest lip under the whole tread (a tyre whose edge reaches the ridge rides up, never sinks through; off while tipping `lane.foot`, and on shoulder/cliff). Renderer draws a stone kerb on lip / barrier crests only.
+- A plain `lip` holds nothing: no z reset, no lateral-speed zeroing, no heading clamp. At 80 % steer the tyre climbs berm + ridge and the truck goes over (test 'trail edges'). Released in neutral on the face it rolls back down (z returns with it: z' = vx·tan yaw); in L the engine brake holds it.
+- `barrier` only: a tyre's OUTER EDGE can't cross the crest outward (`_lipCross`, wheel x + z checked against `edgeTypeAt`): z holds, then yaw, the nose eases straight. No lock-through, no speed escape.
+- `shoulder`: the near tyres sit lower, the suspension roll (`bodyRoll`, + = near side down) leans the body out; a lip leans it in (berm). `cliff`: nothing before the drop.
 - Tyres past `rim` (+`dropW`) lose their lane (`edgeDrop` −`dropH` 8 m, physics lanes only).
 - One side over (or a diagonal hang: COM ≥ 12 cm outside the grounded tyres' support polygon, `_tipSide`; on 3 tyres it stays up) = tip-over roll about the other side (`tipH`, centre `drift`s out).
 - Past `FALL.commit`·atan(halfTrack/tipH) → `_startFall`: every contact released, forward speed ×`vxKeep`, pitch spin ×`spinKeep`, nose pitches toward `noseDown` 0.95 rad (≤ `noseRate`), z eases out past rim + halfTrack (`zOut`: never drops through the trail; far side = behind the cliff), roll eases to `rollMax` 0.8 (far `rollMaxFar` 0.55), drift `FALL.vz` 0.35, planck gravity drops it.

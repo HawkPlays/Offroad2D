@@ -2,7 +2,7 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
-import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise } from './trail.js';
+import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, lipAt, lipUnder, isWall, microNoise, buildEdges, edgeTypeAt, edgeHasLip } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
@@ -237,6 +237,9 @@ export class PhysicsWorld {
     // arrays so every laneOffset() caller (lanes, belly, renderer, steering walls) sees the same surface. Absent = flat (0).
     this.camber = Array.isArray(level.laneOffset) && level.laneOffset.length ? level.laneOffset.map(p => [p[0], p[1]]).sort((a, b) => a[0] - b[0]) : null;
     if (this.camber) { this.zones.camber = this.camber; this.dyZones.camber = this.camber; }
+    // trail edge types (level `edges`, trail.js): the same trick, so lanes / belly / renderer / steering all read one edge profile
+    this.edges = buildEdges(level.edges);
+    if (this.edges) { this.zones.edges = this.edges; this.dyZones.edges = this.edges; }
     this.rough = buildRough(level.rough);   // spec-00 per-section roughness (rough.js): tyre-lane height offsets, null = none
     // spec-00 level water [{x0, x1, y}] (surface height y; the ground under it keeps its own surface); waterAt(x) = y | null
     this.water = (level.water || []).filter(q => q.x1 > q.x0 && Number.isFinite(q.y)).map(q => ({ x0: q.x0, x1: q.x1, y: q.y })).sort((a, b) => a.x0 - b.x0);
@@ -413,6 +416,8 @@ export class PhysicsWorld {
   releaseLane(lane) { if (lane) lane.free = true; }
 
   /** Water surface height at x (level `water`), or null (dry). */
+  /** Edge type at trail (x, z): 'lip' (default) | 'shoulder' | 'barrier' | 'cliff' (level `edges`, TUNING.edges). */
+  edgeTypeAt(x, z) { return edgeTypeAt(this.edges, x, z); }
   waterAt(x) { const W = this.water; for (let i = 0; i < W.length; i++) if (x >= W[i].x0 && x <= W[i].x1) return W[i].y; return null; }
 
   /** Authored ground height at x (highest run; trail centre, no berm / zone / drop): edge-fall depth + recover height. */
@@ -433,7 +438,7 @@ export class PhysicsWorld {
     const T = TRAIL, Z = this.dyZones, z = lane.z, w = lane.w, xf = this.groundBody.getTransform(), bp = this.world.m_broadPhase;
     // a yawed / steered tyre meets a shelf or step with its footprint line: zones sampled at z + (x − hub x)·tan heading, |dx| ≤ R
     const th = lane.h ? Math.tan(lane.h) : 0, lx = lane.x, lr = lane.r || 0;
-    const lipF = lane.foot === false ? 0 : lipUnder(T, z, w) - lipAt(T, z), R = this.rough;
+    const lipOn = lane.foot !== false && edgeHasLip(this.edgeTypeAt(lane.x, z)), R = this.rough;
     const hwT = Math.max(0, w / 2 - T.treadIn);
     let ext = -1;                                                    // planck aabbExtension to restore (lane edges re-fatten by LANE_AABB only)                      // tread edges sample raised zones (see laneOffset)                    // edge lip under the whole tread, not just its centre line
     for (let r = 0; r < lane.chains.length; r++) {
@@ -458,7 +463,7 @@ export class PhysicsWorld {
         // 1-3 cm micro-noise (TUNING.variance, trail top only) + level rough zones (rough.js): pure functions of (x, z), cached
         // per vertex while the lane z stays within LANE_DZ of where they were computed (< 0.3 mm height change)
         if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0) + (R ? roughFitAt(R, x[i], z) : 0); NZz[i] = z; }
-        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + lipF - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
+        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT) + (lipOn ? lipUnder(T, zq, w) - lipAt(T, zq) : 0) - edgeDrop(T, z) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }
@@ -610,7 +615,7 @@ export class PhysicsWorld {
    * side / z bounds apply). ground = a ground-chain contact: past TRAIL.edge the soft dirt berm takes over.
    */
   surfaceAt(base, x, y, z = null, ground = false) {
-    if (ground && z != null && Math.abs(z) > TRAIL.edge + 0.3 * TRAIL.bermW) return TRAIL.bermSurface;
+    if (ground && z != null && Math.abs(z) > TRAIL.edge + 0.3 * TRAIL.bermW && (!this.edges || this.edgeTypeAt(x, z) !== 'cliff')) return TRAIL.bermSurface;
     const Z = this.zones;
     for (let i = 0; i < Z.length; i++) {
       const q = Z[i];
@@ -942,6 +947,7 @@ export class PhysicsWorld {
       polygons: (L.polygons || []).map(p => ({ surface: p.surface || 'rock', points: p.points, lane: p.lane || 'both' })),
       zones: Object.assign(this.zones.map(z => ({ ...z })), { camber: this.camber }),
       camber: this.camber,
+      edges: this.edges,                                               // trail edge types (trail.js buildEdges; null = all lip)
       trail: { ...TRAIL },
       anchors: this.anchors.map(a => ({ ...a })),
       cans: this.cans.map(c => ({ x: c.x, y: c.y, z: c.z, fuel: c.fuel })),

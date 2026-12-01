@@ -2,7 +2,7 @@
 // Consumes ONLY plain data: PhysicsWorld.getStatic()/getDynamic() and Vehicle.getShape()/getState().
 // It never imports or calls the physics engine (trail.js is shared pure geometry: berms, zone dy, rut-grid lanes).
 import { paintIcon } from './icons.js';
-import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ } from './trail.js';
+import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ, edgeTypeAt, edgeHasLip } from './trail.js';
 import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
@@ -362,6 +362,7 @@ export class Renderer {
     this.dims = null;
     this.dyZones = (level.zones || []).filter(z => z.dy);
     this.dyZones.camber = level.camber || null;                       // Part 2 per-level cross height (trail.js camberAt)
+    this.dyZones.edges = level.edges || null;                         // trail edge types (trail.js edgeOffset)
     this.zZones = (level.zones || []).filter(z => !z.dy && zoneAtZ(z, null) === false);   // surface-only lane zones: exact slab bounds
     this.spotter.setLevel(level);
     this._laneUse = new Uint8Array(this.trail.nz);
@@ -2083,23 +2084,33 @@ export class Renderer {
     };
     const PA = this._pa, PB = this._pb;
     if (T.lipZ) for (const sd of [-1, 1]) {                         // edge lip crest strips: packed stones + a dark kerb line
-      const zc = sd * T.lipZ, row = sd > 0 ? 7 : 3, hw = T.lipW * 0.25;
+      const zc = sd * T.lipZ, row = sd > 0 ? 7 : 3, hw = T.lipW * 0.25, E = this.dyZones.edges;   // E: level edge types (shoulder / cliff have no strip, barrier a heavier one)
       if (zb <= zc - hw || za > zc + hw) continue;                   // world-anchored: each stone / the kerb drawn by the strip holding its z
+      const ty = x => (E ? edgeTypeAt(E, x, zc) : 'lip');
       if (zc >= za && zc < zb) {
-        ctx.beginPath();
-        for (let i = i0; i < i1; i++) { const a = P(p[i][0], i, zc, PA); if (i === i0) ctx.moveTo(a[0], a[1]); else ctx.lineTo(a[0], a[1]); }
-        { const a = P(p[i1][0], i1 - 1, zc, PA); ctx.lineTo(a[0], a[1]); }
-        ctx.lineWidth = 0.05; ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.stroke();
+        for (const bar of E ? [false, true] : [false]) {             // one pass per kerb weight: plain lip / barrier (drawn only over its own x)
+          ctx.beginPath(); let pen = false;
+          for (let i = i0; i < i1; i++) {
+            const t = ty((p[i][0] + p[i + 1][0]) / 2);
+            if (!edgeHasLip(t) || (t === 'barrier') !== bar) { pen = false; continue; }
+            const a = P(p[i][0], i, zc, PA), b = P(p[i + 1][0], i, zc, PB);
+            if (!pen) ctx.moveTo(a[0], a[1]);
+            ctx.lineTo(b[0], b[1]); pen = true;
+          }
+          ctx.lineWidth = bar ? 0.12 : 0.05; ctx.strokeStyle = bar ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.28)'; ctx.stroke();
+        }
       }
       for (const [col, k0] of LIP_DOTS) {
         ctx.fillStyle = col; ctx.beginPath();
         for (let i = i0; i < i1; i++) {
-          const x0 = p[i][0], x1 = p[i + 1][0], n = Math.max(1, Math.round((x1 - x0) / 0.32));
+          const x0 = p[i][0], x1 = p[i + 1][0], n = Math.max(1, Math.round((x1 - x0) / 0.32)), t = ty((x0 + x1) / 2);
+          if (!edgeHasLip(t)) continue;
+          const big = t === 'barrier' ? 1.8 : 1;                    // barrier: a visible rock rim
           for (let j = 0; j < n; j++) {
             const z = zc + (h01(i * 17 + j, row + 5) - 0.5) * T.lipW * 0.5;
             if (z < za || z >= zb) continue;
             const hh = h01(i * 31 + j, row), x = x0 + (x1 - x0) * (j + hh) / n;
-            const a = P(x, i, z, PA), r0 = 0.05 + 0.05 * h01(i * 7 + j, row + 2), r = k0 > 0 ? r0 * 0.45 : r0, y = a[1] + k0 * 0.02 * (k0 < 0 ? 1 : 1.5);
+            const a = P(x, i, z, PA), r0 = (0.05 + 0.05 * h01(i * 7 + j, row + 2)) * big, r = k0 > 0 ? r0 * 0.45 : r0, y = a[1] + k0 * 0.02 * (k0 < 0 ? 1 : 1.5);
             hexDot(ctx, a[0] - (k0 > 0 ? r0 * 0.25 : 0), y, r, r * 0.6);
           }
         }
