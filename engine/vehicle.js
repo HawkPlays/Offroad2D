@@ -481,7 +481,7 @@ export class Vehicle {
       if (!this.tip) w.lane.z = w.z;   // tipping: the truck pivots about the rim (drawn), its tyres lift off -- the lanes keep the profile
                                        // they had (the far tyres sliding out with the swing rammed the berm into their bump stops)
       w.tire.h = this.yaw + (w.axle === 0 ? this.steerAngle : 0);   // tyre heading: its footprint's z shifts along x (physics _preSolve)
-      w.lane.x = w.body.getPosition().x; if (!(Math.abs(w.tire.h - (w.lane.h || 0)) < 0.012)) w.lane.h = w.tire.h; w.lane.r = this.cfg.wheels.radius; w.lane.rv = this._sideH();
+      w.lane.x = w.body.getPosition().x; if (!this.tip) w.lane.h = w.tire.h;   // every step (a quantised heading moved the footprint's zq in steps); frozen with lane z while tipping w.lane.r = this.cfg.wheels.radius; w.lane.rv = this._sideH();
     }
     const bl = this.belly; bl.x = this.chassis.getPosition().x;
     if (!this.tip) { bl.z = this.z; bl.h = this.yaw; bl.tilt = Math.sin(this.sRoll || 0); }   // tipping: the belly on the rim is the pivot (lane held)
@@ -720,6 +720,37 @@ export class Vehicle {
     this._lateralSync(); this._edgeSync();
   }
 
+  /** Would moving wheel w's lane to trail z zn, heading hN raise its collider under the tyre more than TUNING.tip.rimPen above
+   *  where it is now or the tyre bottom (whichever is higher), at any lane vertex under the tyre or at the hub? (_zBlocked rim) */
+  _rimRise(w, zn, hN, hw) {
+    const P = this.phys, Z = P.dyZones, l = w.lane, p = w.body.getPosition(), R = this.cfg.wheels.radius, pen = TUNING.tip.rimPen;
+    const rs = Math.min(TRAIL.treadIn, hw), rv = this._sideH(), lr = l.r || R, tO = Math.tan(l.h || 0), tN = Math.tan(hN), zo = l.z;
+    const dEnv = x => {                                               // change of the lane surface at x (envelope + zones; noise / ruts kept)
+      const g = P.groundAt(x), d = Math.max(-lr, Math.min(lr, x - p.x)), qN = zn + d * tN, qO = zo + d * tO, hwT = Math.max(0, hw - TRAIL.treadIn);
+      return laneOffset(TRAIL, Z, x, g, zn, qN, hwT, false) + edgeEnv(TRAIL, Z.edges, x, zn, qN, hw, rs, 0, undefined, rv)
+        - laneOffset(TRAIL, Z, x, g, zo, qO, hwT, false) - edgeEnv(TRAIL, Z.edges, x, zo, qO, hw, rs, 0, undefined, rv);
+    };
+    for (const c of l.chains) {
+      if (!c) continue;
+      const X = c.x, n = X.length, V = c.shape.m_vertices;
+      if (X[n - 1] < p.x - R || X[0] > p.x + R) continue;
+      let i = 0, j = n - 1;
+      while (j - i > 1) { const m = (i + j) >> 1; if (X[m] <= p.x - R) i = m; else j = m; }
+      let xa = NaN, ya = 0, da = 0;
+      for (; i < n && X[i - 1 >= 0 ? i - 1 : 0] <= p.x + R; i++) {
+        const xb = X[i], yb = V[i].y, db = dEnv(xb);
+        const bot = x => p.y - Math.sqrt(Math.max(0, R * R - (x - p.x) * (x - p.x)));
+        if (Math.abs(xb - p.x) <= R && yb + db > Math.max(yb, bot(xb)) + pen) return true;
+        if (xa === xa && xa <= p.x && xb >= p.x && xb > xa) {         // the polyline at the hub
+          const t = (p.x - xa) / (xb - xa), yo = ya + (yb - ya) * t, dn = da + (db - da) * t;
+          if (yo + dn > Math.max(yo, p.y - R) + pen) return true;
+        }
+        xa = xb; ya = yb; da = db;
+      }
+    }
+    return false;
+  }
+
   /** Would trail pose (z, yaw) push a tyre or the chassis sideways into a wall? Only moves that enter one count. */
   _zBlocked(z, yaw) {
     const P = this.phys, S = this.steerCfg, cy = Math.cos(yaw), sy = Math.sin(yaw), R = this.cfg.wheels.radius, hw = this.tyreWidth / 2, hwT = this._hwT();
@@ -748,11 +779,11 @@ export class Vehicle {
       if (Math.abs(zn) < Math.abs(zo) && Math.abs(zo) - hwT > TRAIL.rim) {   // a hanging tyre swept back in sideways (steering, the
         // yaw pivot -- not rolling along its heading, where the lane's rim face is met as a step in x): the face stops it unless its
         // rounded section rides up onto the rim corner: the ground under it (envelope) may rise at most rimPen above where it is now
-        // (its bottom, or the ground it already rests on) per step -- no sinking into the face and popping out (a staircase up the drop)
-        const x = p.x, g = P.groundAt(x), rs = Math.min(TRAIL.treadIn, hw);
-        const yN = g + laneOffset(TRAIL, Z, x, g, zn, zn, 0, false) + edgeEnv(TRAIL, Z.edges, x, zn, zn, hw, rs, 0, undefined, this._sideH());
-        const yO = g + laneOffset(TRAIL, Z, x, g, zo, zo, 0, false) + edgeEnv(TRAIL, Z.edges, x, zo, zo, hw, rs, 0, undefined, this._sideH());
-        if (yN > Math.max(yO, p.y - R) + TUNING.tip.rimPen) return 'rim';
+        // (its bottom, or the ground it already rests on) per step -- no sinking into the face and popping out (a staircase up the drop).
+        // Checked on the tyre's own lane collider (physics _laneFill: 0.25 m polyline, heading-line zq per vertex): every vertex
+        // under the tyre moved by its envelope change, the polyline (old / new) compared at those vertices and the hub. A check of the
+        // true envelope at the hub alone missed the polyline smearing the rim face toward a yawed tyre (rose up to 5 cm into it)
+        if (this._rimRise(w, zn, yaw + (w.axle === 0 ? this.steerAngle : 0), hw)) return 'rim';
       }
       if (Z.length) {                                        // lateral rise under the tyre's leading edge
         const ze = zn + Math.sign(zn - zo) * hw, yb = p.y - R;

@@ -1677,7 +1677,7 @@ test('edge hang: one tyre hanging parked 10 s stays put (braked + neutral); two 
       const d0 = dmg(car.getState());
       car.controls.brake = 0; shiftTo(car, 'L');
       Object.assign(car.controls, { fourWD: true, lockF: true, lockR: true, range: 'L', reverse: true, throttle: 0.4 });
-      run(phys, 5, () => { tip = tip || car.getState().tipping; });
+      run(phys, 8, () => { tip = tip || car.getState().tipping; });
       const s = car.getState(), on = s.wheels.every(w => Math.abs(w.z) < T.rim - 0.3 && w.grounded);
       return { id, ok: hung && !tip && !s.fell && d0 === 0 && on, d: `${id}: hung ${hung}, tip ${tip}, dmg parked ${n3(d0)}, end z ${n2(s.z)} m, all tyres on ${on}` };
     });
@@ -1800,7 +1800,7 @@ test('edge contact: rounded tyre crosses the lip out and back without a height s
         m = watch(car); run(phys, 10, () => !car.tip);
       } else {
         ({ phys, car } = park(id, 0.15, 3, 0.1)); run(phys, 2); drive(car, { reverse: true, throttle: 0.4 });
-        m = watch(car); run(phys, 5);
+        m = watch(car); run(phys, 8);   // the rim guard lets the corner be climbed only rimPen per step
       }
       const s = car.getState(), ok = m.n > 100 && m.hub <= 0.01 && m.rise <= 0.01 && (dir === 'out' ? car.tip : s.wheels.every(w => Math.abs(w.z) < T.rim - 0.3 && w.grounded));
       return { ok, d: `${id}: hub ${n2(m.hub * 100)} cm (${m.at}), ground rise ${n2(m.rise * 100)} cm, ${m.n} sub-steps${dir === 'back' ? `, end z ${n2(s.z)}` : ''}` };
@@ -2561,6 +2561,77 @@ test('spec-00 props + signs: visual only (zero physics bodies), deterministic fi
   check('2D + 2.5D frames with props, signs, checkpoint flags, water and rough decor draw without errors; a tall near prop over the truck fades to ~30 %',
     !err && drawn === 7 * 24 && fade != null && fade < 0.4 && R.signs.length === 2 && R.water.length === 1 && R.rough.length === 3,
     err ? String(err.stack).split('\n').slice(0, 3).join(' | ') : `${drawn} frames, near pine alpha ${n2(fade)}`);
+});
+
+// ---- lip crossing: wheel height continuous every sub-step and every rendered frame (no flat-then-jump stair) -----------------
+test('lip crossing: crawling slowly over the edge lip, the tyre height moves < 5 mm per sub-step with no flat-then-jump stair (hub, ground under it, rendered position)', check => {
+  const T = TRAIL, TR = TRAILMOD, ids = Object.keys(VEHICLES).sort(), S30 = 0.5;
+  const laneH = (lane, x) => {
+    for (const c of lane.chains) {
+      if (!c) continue;
+      const X = c.x, n = X.length; if (x < X[0] || x > X[n - 1]) continue;
+      let i = 0, j = n - 1; while (j - i > 1) { const m = (i + j) >> 1; if (X[m] <= x) i = m; else j = m; }
+      const V = c.shape.m_vertices; return V[i].y + (V[j].y - V[i].y) * (x - X[i]) / (X[j] - X[i]);
+    }
+    return NaN;
+  };
+  // (a) the envelope under a rounded tyre section is the TRUE max, not a scalloped best-of-samples (was up to 3 mm off on the lip,
+  //     13 mm at the rim corner): vs a 4001-point reference across berm, lip and rim corner
+  {
+    const hw = 0.16, rs = Math.min(T.treadIn, hw), rv = 0.2;
+    const ref = z => { let b = -Infinity; for (let k = -2000; k <= 2000; k++) { const u = k / 2000 * hw; b = Math.max(b, TR.edgeOffset(T, null, 0, z + u) - TR.edgeDrop(T, Math.abs(z + u)) - TR.secLift(u, hw, rs, rv)); } return b; };
+    let mx = 0, at = 0;
+    for (let z = 1.8; z < 3.1; z += 0.0013) { const e = Math.abs(TR.edgeEnv(T, null, 0, z, z, hw, rs, 0, undefined, rv) - ref(z)); if (e > mx) { mx = e; at = z; } }
+    check('(a) edge envelope = the true max under the section (< 0.1 mm off a dense reference, berm to rim corner)', mx < 1e-4, `${n3(mx * 1000)} mm at z ${n3(at)}`);
+  }
+  // (b) every truck crawls out over the lip (L-, light gas, steered): per sub-step on the near tyres while they touch the edge
+  //     profile (not hanging): hub step < 5 mm, hub velocity change < 1 mm/sub-step (a stair = flat then a jump); per base step the
+  //     collider under the hub has no stair (2nd difference < 3 mm); per rendered frame (renderer truck frame, 60 Hz = 4 sub-steps) the
+  //     drawn hub moves < 2 cm with 2nd difference < 3 mm (old sampled envelope: a 7 mm drawn jolt at the rim corner, crawler02)
+  const rows = ids.map(id => {
+    const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-200, 0], [400, 0]] }] }, { x: 0, y: 0 }, VEHICLES[id]);
+    car.z = 1.4; car._lateralSync(); run(phys, 1);
+    shiftTo(car, 'L-'); Object.assign(car.controls, { brake: 0, fourWD: true, range: 'L-', throttle: 0.12, steer: 0.7 });
+    const R = car.cfg.wheels.radius, hw = car.tyreWidth / 2, W = [1, 3], m = { hub: 0, acc: 0, gnd: 0, ren: 0, ren2: 0, n: 0, at: '' };
+    const on = w => !car.tip && !car.falling && !w.hang && !w.offEdge && Math.abs(w.z) + hw > T.edge && w.body.getPosition().y - R <= laneH(w.lane, w.body.getPosition().x) + 0.01;
+    const sub = car._subStep.bind(car), hist = W.map(() => []), gh = W.map(() => []), rh = W.map(() => []);
+    car._subStep = (h, k) => {
+      W.forEach((wi, j) => {
+        const w = car.wheels[wi], y = w.body.getPosition().y, H = hist[j];
+        if (!on(w)) { H.length = 0; return; }
+        H.push(y); const n = H.length;
+        if (n >= 2) { const d = Math.abs(H[n - 1] - H[n - 2]); m.n++; if (d > m.hub) { m.hub = d; m.at = `z ${n3(w.z)}`; } }
+        if (n >= 3) m.acc = Math.max(m.acc, Math.abs(H[n - 1] - 2 * H[n - 2] + H[n - 3]));
+      });
+      return sub(h, k);
+    };
+    let f = 0;
+    run(phys, 20, () => {
+      W.forEach((wi, j) => {
+        const w = car.wheels[wi], G = gh[j];
+        if (!on(w)) { G.length = 0; return; }
+        G.push(laneH(w.lane, w.body.getPosition().x)); const n = G.length;
+        if (n >= 3) m.gnd = Math.max(m.gnd, Math.abs(G[n - 1] - 2 * G[n - 2] + G[n - 3]));
+      });
+      if ((++f & 1) === 0) {                                          // a 60 Hz rendered frame: the renderer's truck frame + wheel hub
+        const st = car.getState(); P3R._truckFrame(st); const t = P3R._T;
+        W.forEach((wi, j) => {
+          const w = car.wheels[wi], o = st.wheels[wi], Q = rh[j];
+          if (!on(w)) { Q.length = 0; return; }
+          const X = o.hx + o.lz * t.Dx, Y = o.hy + o.lz * t.Dy;
+          Q.push(t.b * X + Y - t.b * t.xc - t.zc * S30 + t.dy); const n = Q.length;
+          if (n >= 2) m.ren = Math.max(m.ren, Math.abs(Q[n - 1] - Q[n - 2]));
+          if (n >= 3) m.ren2 = Math.max(m.ren2, Math.abs(Q[n - 1] - 2 * Q[n - 2] + Q[n - 3]));
+        });
+      }
+      return !car.tip && !car.wheels.every(w => w.hang || Math.abs(w.z) < T.edge);
+    });
+    const crossed = car.wheels[1].hang || car.wheels[3].hang || car.tip;
+    const ok = crossed && m.n > 200 && m.hub < 0.005 && m.acc < 0.001 && m.gnd < 0.003 && m.ren < 0.02 && m.ren2 < 0.003;
+    return { ok, d: `${id}: hub ${n2(m.hub * 1000)} mm (${m.at}), hub dv ${n2(m.acc * 1000)} mm, ground 2nd diff ${n2(m.gnd * 1000)} mm, drawn ${n2(m.ren * 1000)} mm/frame (2nd diff ${n2(m.ren2 * 1000)}), ${m.n} sub-steps${crossed ? '' : ', NOT CROSSED'}` };
+  });
+  check('(b) crawled out over the lip: hub < 5 mm and velocity change < 1 mm per sub-step, ground under it stair-free, drawn hub < 2 cm/frame stair-free (every truck)',
+    rows.every(r => r.ok), rows.map(r => r.d).join('; '));
 });
 
 // ---- summary -----------------------------------------------------------------------------------

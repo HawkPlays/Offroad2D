@@ -112,33 +112,63 @@ export function lipAt(T, z) {
 // Continuous in z by construction (a max of continuous functions): a tyre climbs onto the ridge on its shoulder, rests flat on the
 // crest, and rolls off the rim corner around its shoulder curve -- no height snaps. Its z slope is the ground slope at the touching
 // point (envelope theorem): the sideways push of the profile (vehicle.js _edgeSlide).
-const SEC_K = 8, SEC_U = new Float64Array(2 * SEC_K + 1);         // cosine-spaced unit offsets: dense at the shoulders
+const SEC_K = 8, SEC_U = new Float64Array(2 * SEC_K + 1), SEC_F = new Float64Array(2 * SEC_K + 1);   // cosine-spaced unit offsets: dense at the shoulders
 for (let k = -SEC_K; k <= SEC_K; k++) SEC_U[k + SEC_K] = Math.sin(0.5 * Math.PI * k / SEC_K);
-/** Height of a rounded cross-section's underside above its lowest line at lateral offset u: flat to |u| = hw − rs, then a quarter
+// golden-section refinement of each sampled local maximum within SEC_TOL (m, > the worst sample-grid scallop: 13 mm at the rim
+// corner) of the best sample; SEC_IT iterations shrink its bracket to < 0.5 mm
+const GOLD = 0.5 * (Math.sqrt(5) - 1), SEC_IT = 10, SEC_TOL = 0.015;
+/** Height (m) of a rounded cross-section's underside above its lowest line at lateral offset u: flat to |u| = hw − rs, then a quarter
  *  ellipse (rs wide, rv tall: rv at the side wall |u| = hw). */
 export function secLift(u, hw, rs, rv = rs) {
   const d = Math.abs(u) - (hw - rs);
   return d <= 0 ? 0 : rv * (1 - Math.sqrt(Math.max(0, 1 - d * d / (rs * rs))));
 }
+/** Ground height under section offset u (edgeEnv's objective): berm + lip at the hub line z, rim drop under the flat tread
+ *  (|u| <= a) along the heading line zq, under the shoulder at z; minus the section's lift, plus the body tilt. */
+const secV = (T, E, x, z, zq, u, a, hw, rs, rv, tilt) => {
+  const au = Math.abs(u);
+  return edgeOffset(T, E, x, z + u) - edgeDrop(T, Math.abs((au <= a ? zq : z) + u)) - secLift(u, hw, rs, rv) + u * tilt;
+};
 const ENV = { u: 0 };
 /** Edge-profile height (m, on top of the ground run) under a rounded section centred at z: max over |u| <= hw of
  *  edgeOffset(z + u) − edgeDrop − secLift(u) + u·tilt (rv: secLift's sidewall height; tilt = sin(body roll) for the body underside: + = near side lower). The drop
  *  under the flat tread (load-bearing, |u| <= hw − rs) is sampled along the heading line zq, so a returning tyre meets the rim face
  *  as a step in x; under the round shoulder it is sampled about the hub z (a lateral rounding only: a yawed hanging tyre's
- *  shoulder never rubs a fore-aft ramp off the rim corner behind it). `arg` (optional) gets the touching offset u. 0 well inside. */
+ *  shoulder never rubs a fore-aft ramp off the rim corner behind it). `arg` (optional) gets the touching offset u. 0 well inside.
+ *  The max is the TRUE one, not the best of the samples: every sampled local maximum is refined (golden section) inside its two
+ *  neighbouring sample gaps, and the exact critical points (lip crest, rim corner) are tried directly. A max over a sample grid alone
+ *  is scalloped (up to 3 mm under the lip, 13 mm at the rim corner: flat-then-jump steps as the tyre crossed slowly). */
 export function edgeEnv(T, E, x, z, zq = z, hw = 0, rs = 0, tilt = 0, arg = ENV, rv = rs) {
   arg.u = 0;
   if (!tilt && Math.abs(z) + hw < T.edge && Math.abs(zq) + hw < (T.rim ?? 9)) return 0;
-  const a = hw - rs, rim = T.rim ?? 9;
+  const a = hw - rs, rim = T.rim ?? 9, N = SEC_U.length, F = SEC_F;
   let best = -Infinity;
-  for (let k = -3; k < SEC_U.length; k++) {
-    // k < 0: exact critical points -- a lip crest under the section (a flat tread resting on the ridge top) and the rim corner
-    // under the tread (heading line) / under the shoulder (hub line)
-    const u = k === -3 ? (z >= 0 ? T.lipZ : -T.lipZ) - z : k === -2 ? (zq >= 0 ? rim : -rim) - zq : k === -1 ? (z >= 0 ? rim : -rim) - z : SEC_U[k] * hw;
+  // exact critical points: a lip crest under the section (a flat tread resting on the ridge top) and the rim corner under the tread
+  // (heading line) / under the shoulder (hub line)
+  for (let k = -3; k < 0; k++) {
+    const u = k === -3 ? (z >= 0 ? T.lipZ : -T.lipZ) - z : k === -2 ? (zq >= 0 ? rim : -rim) - zq : (z >= 0 ? rim : -rim) - z;
     const au = Math.abs(u);
-    if (k < 0 && !(au < hw) || k === -2 && au > a || k === -1 && au <= a) continue;
-    const v = edgeOffset(T, E, x, z + u) - edgeDrop(T, Math.abs((au <= a ? zq : z) + u)) - secLift(u, hw, rs, rv) + u * tilt;
+    if (!(au < hw) || k === -2 && au > a || k === -1 && au <= a) continue;
+    const v = secV(T, E, x, z, zq, u, a, hw, rs, rv, tilt);
     if (v > best) { best = v; arg.u = u; }
+  }
+  let fm = -Infinity;
+  for (let k = 0; k < N; k++) { const f = F[k] = secV(T, E, x, z, zq, SEC_U[k] * hw, a, hw, rs, rv, tilt); if (f > fm) fm = f; if (f > best) { best = f; arg.u = SEC_U[k] * hw; } }
+  for (let k = 0; k < N; k++) {
+    const f = F[k];
+    if (f < fm - SEC_TOL || !(k === 0 || f > F[k - 1]) || !(k === N - 1 || f >= F[k + 1])) continue;   // sampled local max (first of a flat run)
+    let lo = SEC_U[k > 0 ? k - 1 : 0] * hw, hi = SEC_U[k < N - 1 ? k + 1 : N - 1] * hw;
+    // stay on the sample's side of the tread / shoulder seam |u| = a (the drop switches between heading and hub line there)
+    const uk = SEC_U[k] * hw;
+    if (Math.abs(uk) <= a) { lo = Math.max(lo, -a); hi = Math.min(hi, a); } else if (uk > 0) lo = Math.max(lo, a); else hi = Math.min(hi, -a);
+    let u1 = hi - GOLD * (hi - lo), u2 = lo + GOLD * (hi - lo);
+    let f1 = secV(T, E, x, z, zq, u1, a, hw, rs, rv, tilt), f2 = secV(T, E, x, z, zq, u2, a, hw, rs, rv, tilt);
+    for (let it = 0; it < SEC_IT; it++) {
+      if (f1 >= f2) { hi = u2; u2 = u1; f2 = f1; u1 = hi - GOLD * (hi - lo); f1 = secV(T, E, x, z, zq, u1, a, hw, rs, rv, tilt); }
+      else { lo = u1; u1 = u2; f1 = f2; u2 = lo + GOLD * (hi - lo); f2 = secV(T, E, x, z, zq, u2, a, hw, rs, rv, tilt); }
+    }
+    if (f1 > best) { best = f1; arg.u = u1; }
+    if (f2 > best) { best = f2; arg.u = u2; }
   }
   return best;
 }

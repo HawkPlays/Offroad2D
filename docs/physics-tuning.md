@@ -41,8 +41,8 @@
 
 ## Terrain variance
 - Two-lane terrain: level `laneOffset` [[x, h]] (near − far lane height at ±`laneZ` 0.8, linear cross slope via `camberAt`). Rock `polygons[].lane` near|far|both.
-- 1–3 cm lane micro-noise (`microNoise`, tyre lanes on the trail top only, hard ground resampled ≤ 0.5 m). Deterministic.
-- `rough` zones: see level-format.md and renderer.md (`engine/rough.js`). Physics tyre lanes add rough on top of micro-noise (not the belly lane, not the shared chain) with ADAPTIVE vertices (`fitKnots`, ≤ `ROUGH.tol` 1 cm, slopes ≤ `maxSlope` 0.9; `roughBreaks`, `roughFitAt`). `_laneFill` caches per vertex while lane z moves < `LANE_DZ` 2 mm.
+- 1–3 cm lane micro-noise (`microNoise`, tyre lanes on the trail top only, eased out over `variance.noiseFade` 0.4 m inside the edge, hard ground resampled ≤ 0.5 m). Deterministic.
+- `rough` zones: see level-format.md and renderer.md (`engine/rough.js`). Physics tyre lanes add rough on top of micro-noise (not the belly lane, not the shared chain) with ADAPTIVE vertices (`fitKnots`, ≤ `ROUGH.tol` 1 cm, slopes ≤ `maxSlope` 0.9; `roughBreaks`, `roughFitAt`). `_laneFill` caches noise + rough per vertex (value + z slope, applied to first order: no stair) while lane z moves < `LANE_DZ` 2 mm.
 - Idle shake `variance.shakeRoll` = 0: chassis flat at 0 km/h (test 'idle at rest').
 - `impact` events {kind bump|droop|rock, wheel, name, speed, impulse, surf}: bump > 1.5 m/s at `variance.bumpEvAt` 0.78 of travel + `bumpV` 1.0 (event only; the bump stop itself engages at `suspension.bumpAt`); droop strap armed by compression > 5 %, fired near 0 when extending > 0.25 m/s; rock vn > 1 m/s per-wheel cooldown.
 

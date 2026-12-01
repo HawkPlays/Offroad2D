@@ -204,7 +204,8 @@ export const TUNING = {
 
   // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)
   //   noiseAmp / noiseWave / noiseZ / noiseRes  terrain micro-noise on the tyre lanes (physics only): ~1-3 cm, two octaves of
-  //             smooth value noise along x (wavelengths m) and across z (noiseZ m); hard-ground lane vertices resampled to <= noiseRes
+  //             smooth value noise along x (wavelengths m) and across z (noiseZ m); hard-ground lane vertices resampled to <= noiseRes;
+  //             eased out over noiseFade m inside the trail edge (no height step where it ends)
   //   muJitter / muWave  per-wheel tyre grip x (1 ± muJitter), varying smoothly over muWave m of travel
   //   shakeRoll / shakeFade  idle engine shake: roll rock of ~shakeRoll rad at the crank frequency (rpm / 60) at idle, fading
   //             out by shakeFade x idle rpm above idle and with throttle (body roll DOF only)
@@ -212,7 +213,7 @@ export const TUNING = {
   //   bumpEvAt  event-only trigger depth (fraction of travel, <= suspension.bumpAt; physics unchanged): drops of 0.9 m fired only for the Jeep at bumpAt 0.9 (closing speed is 3-5 m/s: bumpV was never the limit)
   //   droopV    'impact' {kind 'droop'} when a wheel clunks onto its droop strap extending faster than this (m/s)
   //   rockV / rockCool  'impact' {kind 'rock'} when a tyre hits rock (surface / boulder) faster than rockV m/s (per wheel cooldown s)
-  variance: { noiseAmp: 0.025, noiseWave: [1.6, 0.55], noiseZ: 0.8, noiseRes: 0.5, muJitter: 0.05, muWave: 0.9,
+  variance: { noiseAmp: 0.025, noiseWave: [1.6, 0.55], noiseZ: 0.8, noiseRes: 0.5, noiseFade: 0.4, muJitter: 0.05, muWave: 0.9,
     shakeRoll: 0, shakeFade: 0.8, bumpV: 1.0, bumpEvAt: 0.78, droopV: 0.25, rockV: 1.0, rockCool: 0.15 },
 
   // -- level water (spec-00, level `water` [{x0, x1, y}]; vehicle.js _water) -------------------------------------------------

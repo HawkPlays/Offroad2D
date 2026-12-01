@@ -217,7 +217,9 @@ export class Winch {
 // stacked at the same x-y, every 0.1 m of fat box on each edge = more tree hits + idle contacts per wheel (rough zones: dense
 // vertices). The lanes only move by ruts / lane z drift; LANE_AABB re-fattens them when a vertex leaves it.
 const LANE_AABB = 0.02;
-const LANE_DZ = 0.002;   // lane z drift (m) before a vertex's cached micro-noise + rough height is recomputed (_laneFill)
+const LANE_DZ = 0.002, NOISE_DZ = 0.0005;   // lane z drift (m) before a vertex's cached micro-noise + rough height is recomputed (_laneFill); z step (m) of its cached slope
+/** Micro-noise weight d m inside the trail edge: eased out over TUNING.variance.noiseFade (a hard cut at the edge stepped a tyre up to 2.5 cm). */
+const noiseFade = d => { const t = d / TUNING.variance.noiseFade; return t >= 1 ? 1 : t <= 0 ? 0 : t * t * (3 - 2 * t); };
 
 export class PhysicsWorld {
   constructor(level = {}) {
@@ -439,7 +441,6 @@ export class PhysicsWorld {
     const T = TRAIL, Z = this.dyZones, z = lane.z, w = lane.w, xf = this.groundBody.getTransform(), bp = this.world.m_broadPhase;
     // a yawed / steered tyre meets a shelf or step with its footprint line: zones sampled at z + (x − hub x)·tan heading, |dx| ≤ R
     const th = lane.h ? Math.tan(lane.h) : 0, lx = lane.x, lr = lane.r || 0;
-    const R = this.rough;
     const hwT = Math.max(0, w / 2 - T.treadIn), rs = Math.min(T.treadIn, w / 2);   // tread edges sample raised zones (see laneOffset)
     // trail edge (berm + lip + rim drop): the ENVELOPE of the cross-profile under the rounded tyre section (trail.js edgeEnv), so a
     // tyre climbs the ridge on its shoulder, rests flat on the crest and rolls off the rim corner around its shoulder -- the lane never
@@ -454,7 +455,7 @@ export class PhysicsWorld {
       if (x[n - 1] < xl || x[0] > xr) continue;
       let i = 0, hi = n;
       while (i < hi) { const m = (i + hi) >> 1; if (x[m] < xl) i = m + 1; else hi = m; }
-      const V = c.shape.m_vertices, P = c.patch, NZ = c.nz || (c.nz = new Float64Array(n)), NZz = c.nzZ || (c.nzZ = new Float64Array(n).fill(NaN));
+      const V = c.shape.m_vertices, P = c.patch, NZ = c.nz || (c.nz = new Float64Array(n)), NZz = c.nzZ || (c.nzZ = new Float64Array(n).fill(NaN)), NZs = c.nzS || (c.nzS = new Float64Array(n));
       let lo = n, top = -1;
       for (i = Math.max(0, i - 1); i < n; i++) {   // + the vertex on each side: a long edge through the window moves whole
         const zq = th ? z + Math.max(-lr, Math.min(lr, x[i] - lx)) * th : z;
@@ -466,9 +467,10 @@ export class PhysicsWorld {
           continue;
         }
         // 1-3 cm micro-noise (TUNING.variance, trail top only) + level rough zones (rough.js): pure functions of (x, z), cached
-        // per vertex while the lane z stays within LANE_DZ of where they were computed (< 0.3 mm height change)
-        if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = (Math.abs(z) < T.edge ? microNoise(x[i], z) : 0) + (R ? roughFitAt(R, x[i], z) : 0); NZz[i] = z; }
-        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT, false) + edgeEnv(T, Z.edges, x[i], z, zq, w / 2, rs, 0, ENV0, lane.rv || rs) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i];
+        // per vertex (value + z slope, used to first order) while the lane z stays within LANE_DZ of where they were computed: no
+        // flat-then-jump stair as the lane creeps sideways
+        if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = this._noiseAt(x[i], z); NZs[i] = (this._noiseAt(x[i], z + NOISE_DZ) - NZ[i]) / NOISE_DZ; NZz[i] = z; }
+        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT, false) + edgeEnv(T, Z.edges, x[i], z, zq, w / 2, rs, 0, ENV0, lane.rv || rs) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i] + (z - NZz[i]) * NZs[i];
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }
@@ -482,6 +484,12 @@ export class PhysicsWorld {
       }
     }
     if (ext >= 0) planck.Settings.aabbExtension = ext;
+  }
+
+  /** Micro-noise (eased out at the trail edge) + rough-zone height (m) on a tyre lane at (x, z): _laneFill caches it per vertex. */
+  _noiseAt(x, z) {
+    const T = TRAIL, R = this.rough;
+    return (Math.abs(z) < T.edge ? microNoise(x, z) * noiseFade(T.edge - Math.abs(z)) : 0) + (R ? roughFitAt(R, x, z) : 0);
   }
 
   /** Belly lane height (m above the ground run y0) at x, chassis centre line at zq: the highest of (1) zone steps / shelves +
