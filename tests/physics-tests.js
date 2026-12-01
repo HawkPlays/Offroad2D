@@ -1291,7 +1291,8 @@ test('steering holds its angle while input is held (no recentre / overshoot), re
 test('lateral steering: z / yaw across the trail, wheels sampled at their rotated (x, z), split-mu and lane ruts', check => {
   const D2R = Math.PI / 180, T = TRAIL, h = s => Math.abs(s.wheels[1].lz);
   // (a) steer right while rolling (from the left side of the trail): heading builds to the ±20° limit, z moves right, left side
-  // leads; release -> self-centres
+  // leads; release -> the wheels straighten but the truck KEEPS its heading (keeps drifting right); steering back actively
+  // straightens it
   {
     const { phys, car } = make(flat(), { x: 0, y: 0, z: -T.half });
     run(phys, 1);
@@ -1311,9 +1312,14 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
     check('wheel z = truck z + rotated offsets', Math.abs(s1.wheels[0].z - (s1.z + CFG.axles[0].mount[0] * Math.sin(ys) - h(s1) * Math.cos(ys))) < 1e-9,
       `FL z ${n3(s1.wheels[0].z)} m`);
     car.controls.steer = 0;
-    run(phys, 2.5);
+    const zr = car.getState().z; let yMin = 9;
+    run(phys, 1.2, () => { yMin = Math.min(yMin, car.getState().yaw); });
     const s2 = car.getState();
-    check('released: heading self-centres while rolling', Math.abs(s2.yaw) < 1.5 * D2R && Math.abs(s2.steer) < 3 * D2R, `yaw ${n2(s2.yaw / D2R)}°, steer ${n2(s2.steer / D2R)}°`);
+    check('released mid lane change: wheels recentre, the truck keeps its heading and keeps drifting (no snap back straight)',
+      Math.abs(s2.steer) < 3 * D2R && yMin > ys - 0.5 * D2R && s2.z > zr + 0.5, `yaw ${n2(ys / D2R)}° -> min ${n2(yMin / D2R)}°, steer ${n2(s2.steer / D2R)}°, z ${n3(zr)} -> ${n3(s2.z)} m`);
+    run(phys, 2.5, () => { car.controls.steer = Math.max(-1, Math.min(1, -4 * car.getState().yaw)); });   // the driver steers it straight
+    const s3 = car.getState(); car.controls.steer = 0;
+    check('steering back actively straightens the heading', Math.abs(s3.yaw) < 1.5 * D2R && !s3.offEdge, `yaw ${n2(s3.yaw / D2R)}°, z ${n3(s3.z)} m`);
     // held into the edge: no invisible clamp -- the berm only eases the nose, the truck climbs it, its tyres roll past the rim
     // and lose their ground (edgeDrop), it tips about the inner tyres from rest (no snap / pop) and falls -> 'fell-off'
     car.controls.steer = 1;
@@ -1419,7 +1425,8 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
         yMax = Math.max(yMax, s.y); low = Math.min(low, ...s.wheels.map(w => w.y));
         if (s.x > BX && s.x < 18) zIn = Math.min(zIn, s.z);
         for (const w of [s.wheels[0], s.wheels[2]]) if (Math.abs(w.x - BX) < rk.r + w.radius) edge = Math.min(edge, w.z - car.tyreWidth / 2);
-        if (car.controls.steerAt != null && s.x > car.controls.steerAt) car.controls.steer = s.z > -0.6 ? -1 : 0;   // turn in, then hold the line
+        // turn in, then hold the line by steering the heading straight (released steering would keep the heading and drift on)
+        if (car.controls.steerAt != null && s.x > car.controls.steerAt) car.controls.steer = s.z > -0.6 ? -1 : Math.max(-1, Math.min(1, -4 * s.yaw));
       });
       return { s: car.getState(), yMax, edge, low, zIn };
     };
