@@ -32,6 +32,33 @@ export function lookAhead(speed, C = TUNING.fx.camera) {
   return C.lookBase + clamp(speed * C.lookSpeed, -C.lookMax, C.lookMax);
 }
 
+/** Anchor the camera should frame (winch in use = the hooked anchor; else the nearest anchor ahead within rope reach of the
+ *  drum), or null. v = vehicle getState(), anchors = [{x, y}]. */
+export function winchAnchor(v, anchors) {
+  const W = v && v.winch;
+  if (!W) return null;
+  if (W.attached) return { x: W.ax, y: W.ay };
+  let best = null, bd = Infinity;
+  for (const a of anchors || []) {
+    const d = Math.hypot(a.x - W.mx, a.y - W.my);
+    if (d <= W.maxLength && a.x > v.x - 1 && d < bd) { bd = d; best = a; }
+  }
+  return best;
+}
+/** Camera target offset [dx, dy] (m) that brings anchor (ax, ay) on screen: view vw x vh m with the target at screen fraction
+ *  (fx, fy) from the left / top; the anchor keeps C.anchorMargin from the edge, the truck (vx, vy) C.truckMargin from the
+ *  opposite edge (the truck wins if both can't fit). Zero when the anchor is already inside the margins. */
+export function anchorLook(tx, ty, vx, vy, ax, ay, vw, vh, fx = 0.46, fy = 0.5, C = TUNING.fx.camera) {
+  const m = C.anchorMargin, tm = C.truckMargin;
+  const fit = (t, a, p, lo, hi) => {                                 // view spans [t - lo, t + hi]: move t so a is inside, p stays inside
+    let d = 0;
+    if (a > t + hi - m) d = a - (t + hi - m); else if (a < t - lo + m) d = a - (t - lo + m);
+    if (d > 0) d = Math.min(d, Math.max(0, p - (t - lo + tm))); else if (d < 0) d = Math.max(d, Math.min(0, p - (t + hi - tm)));
+    return d;
+  };
+  return [fit(tx, ax, vx, fx * vw, (1 - fx) * vw), fit(ty, ay, vy, (1 - fy) * vh, fy * vh)];
+}
+
 /** Tyre squash fraction (0 = round) from the wheel's load vs its static share; smoothed by the caller. */
 export function squashTarget(load, staticLoad, grounded, Q = TUNING.fx.squash) {
   if (!grounded || !(staticLoad > 0)) return 0;

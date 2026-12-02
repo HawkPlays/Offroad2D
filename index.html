@@ -45,7 +45,7 @@
     import { createAudio } from './engine/audio.js';
     import { mergeManifest } from './engine/manifest.js';
     import { createImpactFx } from './engine/fx.js';
-    import { ControlLocks, UNLOCKS_KEY, allowedRigs, pickRig, startSelection } from './engine/levelx.js';
+    import { ControlLocks, UNLOCKS_KEY, allowedRigs, pickRig, startSelection, fuelRef } from './engine/levelx.js';
 
     const impactFx = createImpactFx();
     const $ = id => document.getElementById(id);
@@ -395,8 +395,8 @@
         hud.hint('');
         audio.jingle?.('fail', s.mute);
         const entry = manifest.levels.find(l => l.id === cur.level) || {};
-        hud.showFailed({ cause: failed.cause || `rolled off the ${failed.side === 'R' ? 'right' : 'left'} edge`, causeIcon: failed.cause ? 'bridge' : 'cliff', time: phys.time, level: entry.name || level.name, vehicle: cur.vehicleName,
-          fuel: v.fuel, tank: phys.tank, hardcore: v.hardcore, dist: failed.x - level.spawn.x, total: (level.finish ? level.finish.x : failed.x) - level.spawn.x });
+        hud.showFailed({ cause: failed.cause || `rolled off the ${failed.side === 'R' ? 'right' : 'left'} edge`, causeIcon: failed.cause ? 'bridge' : 'cliff', time: phys.time - car.refuelTime, level: entry.name || level.name, vehicle: cur.vehicleName,
+          fuel: v.fuel, tank: phys.tank, burned: car.fuelUsed, fuelRef: fuelRef(level), hardcore: v.hardcore, dist: failed.x - level.spawn.x, total: (level.finish ? level.finish.x : failed.x) - level.spawn.x });
       }
       if (failed) {                                                 // no stages / tips / respawn / finish while failing
         if (dt > 0) fps += (1 / dt - fps) * 0.05;
@@ -436,11 +436,12 @@
         finished = true;
         audio.jingle?.('finish', s.mute);
         if (level.controls) { const d = loadDone(); if (!d[cur.level]) { d[cur.level] = true; store.set(UNLOCKS_KEY, JSON.stringify(d)); } }   // replay: controls unlocked from the start
-        const t = phys.time, bests = loadBests(), prev = bests[cur.level], isNew = !prev || t < prev.time;
+        const t = phys.time - car.refuelTime, bests = loadBests(), prev = bests[cur.level], isNew = !prev || t < prev.time;   // level timer: refuel stops excluded
         hud.hint('');
         const got = phys.cans.filter(c => c.taken), entry = manifest.levels.find(l => l.id === cur.level) || {};
+        // par: level `par` (s) if set, else trail length / 1.2 m/s
         const sc = hud.showFinish({ time: t, par: level.par ?? (level.finish.x - level.spawn.x) / 1.2, level: entry.name || level.name, vehicle: cur.vehicleName,
-          best: { isNew, prev: prev ? prev.time : null }, fuel: v.fuel, tank: phys.tank, cans: [got.length, phys.cans.length],
+          best: { isNew, prev: prev ? prev.time : null }, fuel: v.fuel, tank: phys.tank, burned: car.fuelUsed, fuelRef: fuelRef(level), cans: [got.length, phys.cans.length],
           canFuel: got.reduce((a, c) => a + c.fuel, 0), hardcore: v.hardcore, hasNext: !!nextLevel() });
         const vs = { ...(prev?.vs || {}) }, pv = vs[cur.vehicle] || 0;           // stars/score are kept per truck (vs = {vehicleId: score})
         if (sc.total > pv) vs[cur.vehicle] = sc.total;

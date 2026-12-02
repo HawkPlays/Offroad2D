@@ -18,6 +18,8 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 ## Camera
 - `viewHeight` 8.3 m, speed zoom 1 → 0.75 at 55 km/h (`zoom`, `zoomTau`), anchor 0.46/0.5, ty = y + 0.3 + 1.6·sin(pitch).
 - Critically damped spring (`fx.camera.lag` 0.15 s, zeta 1) on x/y, look-ahead `lookBase + lookSpeed·speed` (±`lookMax`).
+- Winch framing (`fx.winchAnchor` + `fx.anchorLook`): winch hooked, or an anchor ahead within rope reach of the drum → the target shifts so the anchor sits `anchorMargin` 1.5 m inside the screen edge, the truck keeping `truckMargin` 2.5 m from the other edge (truck wins); eased by `anchorRate` 2.5/s (`_ancK`).
+- Level art: anchors `kind` tree = trunk + canopy + strap ring at `a.y` (`_anchorArt`, 2D + 2.5D far edge); refuel zones = fuel pump (`_pump`); rock paint `marks` (`_markY`, `_mark`: 2.5D sheared into the ground plane, prop item after the rocks).
 - `_heave` landing dip (1.6 Hz), body roll sway `_brS` (1.4 Hz; `_rollDz` re-rolls the depth vector so caps/decor/window stay on one face).
 - `cam '2.5D'`: screen = (x + z·cos30°, y − z·sin30°). 2D draws the surface under the near tyres.
 

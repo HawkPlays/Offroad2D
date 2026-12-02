@@ -63,14 +63,16 @@ export function overallDamage(h) {   // permanent damage only (axle STRESS comes
   return Math.min(1, worst + 0.25 * (sum - worst));
 }
 
-/** Run score out of 1000 (finish screen): TIME 400 (par / time, full at or under par) + FUEL 300 (fuel left / starting tank)
- *  + CONDITION 300 (1 - overallDamage). Stars: >= 850 three, >= 650 two, else one. All inputs plain numbers (s, fractions). */
+/** Run score out of 1000 (finish screen): TIME 400 (par / time, full at or under par; time excludes refuel stops) + FUEL 300
+ *  (1 - fuel BURNED / fuelRef: refuelling or a repair refill never buys points back; fuelRef = levelx fuelRef, a tank per 245 m,
+ *  default the starting tank) + CONDITION 300 (1 - overallDamage). Stars: >= 850 three, >= 650 two, else one. All inputs plain
+ *  numbers (s, tank fractions). Legacy callers without `burned` score tank - fuel. */
 /** Stars for a score total (/1000): ≥850 3, ≥650 2, else 1 (a finished run always earns one). */
 export const starsOf = total => total >= 850 ? 3 : total >= 650 ? 2 : 1;
 
-export function scoreRun({ time, par, fuel, tank = 1, damage = 0 }) {
-  const c01 = v => Math.max(0, Math.min(1, v));
-  const t = Math.round(400 * c01(par > 0 && time > 0 ? par / time : 1)), f = Math.round(300 * c01(fuel / (tank || 1))), d = Math.round(300 * c01(1 - damage));
+export function scoreRun({ time, par, burned, fuel = 1, tank = 1, fuelRef, damage = 0 }) {
+  const c01 = v => Math.max(0, Math.min(1, v)), b = burned ?? Math.max(0, tank - fuel), ref = fuelRef > 0 ? fuelRef : (tank || 1);
+  const t = Math.round(400 * c01(par > 0 && time > 0 ? par / time : 1)), f = Math.round(300 * c01(1 - b / ref)), d = Math.round(300 * c01(1 - damage));
   const total = t + f + d;
   return { total, time: t, fuel: f, condition: d, stars: starsOf(total) };
 }
@@ -1173,14 +1175,15 @@ export function createHud(root, handlers = {}) {
     setRepair(f = 1) { const q = Math.round(Math.max(0, Math.min(1, f)) * 50) / 50; if (q !== reset._rep) { reset._rep = q; reset.style.setProperty('--rep', q); reset.classList.toggle('charging', q < 1); } },
     setRunInfo(t = '') { if (runInfo.textContent !== t) runInfo.textContent = t; },
     /**
-     * Finish screen. run = { time (s), par? (s), level?, vehicle?, best? { isNew, prev (s) | null }, fuel, tank?, cans? [got, total],
+     * Finish screen. run = { time (s, refuel stops excluded), par? (s), level?, vehicle?, best? { isNew, prev (s) | null }, fuel, tank?,
+     * burned? (tank fractions used; the score uses it), fuelRef?, cans? [got, total],
      * hardcore? (getState().hardcore) } -> tiles + score (scoreRun). Returns the score object.
      */
     showFinish(run = {}, fail = false) {
       finMode(fail);
       const h = run.hardcore || {}, dmg = run.hardcore ? overallDamage(h) : 0, b = run.best;
       const clock = t => { const m = Math.floor(t / 60), sec = t - 60 * m; return m ? `${m}:${sec.toFixed(1).padStart(4, '0')}` : `${sec.toFixed(1)}s`; };
-      const sc = scoreRun({ time: run.time, par: run.par, fuel: h.dry ? 0 : run.fuel ?? 1, tank: run.tank ?? 1, damage: dmg });
+      const sc = scoreRun({ time: run.time, par: run.par, burned: h.dry ? Infinity : run.burned, fuel: run.fuel ?? 1, tank: run.tank ?? 1, fuelRef: run.fuelRef, damage: dmg });
       newBest.classList.toggle('show', !!(b && b.isNew));
       fSub.textContent = [run.level, run.vehicle].filter(Boolean).join('  ·  ');
       // tile: value + optional note = [icon, text] (numbers only; icons say what they are)

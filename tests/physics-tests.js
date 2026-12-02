@@ -52,9 +52,9 @@ const CRAWL_ONLY = isNode && !!process.env.O2D_CRAWL;   // dev: content test run
 const LV_ONLY = isNode && process.env.O2D_LEVELS ? new RegExp(process.env.O2D_LEVELS, 'i') : null;   // dev: content test on matching levels only (run levels in parallel processes)
 // ---- hang guard: every PhysicsWorld stops (throws -> the test FAILs with an EXCEPTION, the suite carries on) after
 //      SIM_GUARD.maxSteps base steps or SIM_GUARD.wallMs of wall clock since its first step. Default 60 s / O2D_SIMLIMIT + 60 s
-//      of sim; the content test raises the wall limit for its long crawl runs (100-200 s each on the phone: O2D_WALL_CRAWL s).
+//      of sim; the content test raises both per crawl run to (finish - spawn) / 1.2 + 120 s (capGuard; O2D_WALL_CRAWL overrides the wall).
 const SIM_GUARD = { wallMs: +(isNode && process.env.O2D_WALL || 60) * 1000, maxSteps: (+(isNode && process.env.O2D_SIMLIMIT || 330) + 60) * TUNING.sim.hz };
-const WALL_CRAWL = +(isNode && process.env.O2D_WALL_CRAWL || 600) * 1000;
+const WALL_CRAWL = +(isNode && process.env.O2D_WALL_CRAWL || 600) * 1000;   // used only when O2D_WALL_CRAWL is set
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 {
   const step0 = PhysicsWorld.prototype.stepFixed;
@@ -69,6 +69,7 @@ function test(name, fn) {
   if (ONLY && !ONLY.test(name)) return;
   if (ONLY_WORDS && !ONLY_WORDS.some(w => name.toLowerCase().includes(w))) return;
   SIM_GUARD.wallMs = +(isNode && process.env.O2D_WALL || 60) * 1000;   // per-test default (content raises it)
+  SIM_GUARD.maxSteps = (+(isNode && process.env.O2D_SIMLIMIT || 330) + 60) * TUNING.sim.hz;
   const checks = [];
   const check = (label, ok, detail = '') => checks.push({ label, ok: !!ok, detail });
   check.report = (label, detail = '') => checks.push({ label, ok: true, info: true, detail });   // report-only: never fails
@@ -86,8 +87,8 @@ function test(name, fn) {
 const CFG = await loadJSON('../vehicles/crawler01.json');
 // mechanism tests (shift gates, weight transfer, lateral...) pin the STOCK gear table: they run crawler01 without its per-truck drivetrain.ranges
 const CFG_STOCK = { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: undefined } };
-const LEVELS_P2 = {};   // Part 2 tests read the shipped levels
-for (const id of ['level01', 'level02', 'level03', 'level05']) LEVELS_P2[id] = await loadJSON(`../levels/${id}.json`);
+const LEVELS_P2 = {};   // Part 2 tests read the shipped levels (content.json order: no hard-coded ids)
+for (const l of (await loadJSON('../content.json')).levels) LEVELS_P2[l.id] = await loadJSON('../' + l.file);
 const clone = o => JSON.parse(JSON.stringify(o));
 const SLOPE_X0 = 10;
 
@@ -824,6 +825,17 @@ function car_default_gain() { return DEFAULT_HARDCORE.lockerFastGain; }
 // ---- 12. content: manifest + level02 design intents ------------------------------------------------
 const { FALLBACK_MANIFEST, mergeManifest } = await import('../engine/manifest.js');
 const LX = await import('../engine/levelx.js');   // spec-00 level-system helpers (control locks, checkpoints, props, signs)
+const { ICONS: ICONS_C } = await import('../engine/icons.js');   // content sign validator
+/** Content bot caps scale with the trail: (finish - spawn) / 1.2 + 120 s of sim per crawl run, and the same in s of wall clock
+ *  (O2D_SIMLIMIT / O2D_WALL_CRAWL override). */
+const crawlCap = lv => (lv.finish.x - lv.spawn.x) / 1.2 + 120;
+function capGuard(secs) {
+  SIM_GUARD.maxSteps = (secs + 60) * TUNING.sim.hz;
+  SIM_GUARD.wallMs = isNode && process.env.O2D_WALL_CRAWL ? WALL_CRAWL : secs * 1000;
+}
+/** Crawl fuel budget per 100 m of trail, in stock-tank % (tank-aware: tank fractions burned x the rig's fuel.tank, so a small
+ *  tank (Buggy 0.6) gets a bigger share of its own tank). Refuels are tracked apart (added), never netted against the burn. */
+const FUEL_PER_100M = [1.5, 14];
 /** Bot control policy under level `controls` (spec-00): a locked control is never used; each one is used from the frame it
  *  unlocks. Crawl: 4WD on, both lockers on while under 15 km/h, the wanted gear or the nearest unlocked one (L- -> L -> L+ -> H),
  *  winch only if unlocked. On a level without `controls` this is exactly the old set-once 4WD + lockers (speed 0 at start). */
@@ -889,7 +901,7 @@ function linePlanner(lv, car, opt = {}) {
     c.steer = Math.max(-1, Math.min(1, 4 * (want - s.yaw)));
   };
 }
-test('content: manifest entries load and settle; 4-stage continuous trails are crawlable on a budget', check => {
+test('content: manifest entries load and settle; 5-stage continuous trails are crawlable on a budget', check => {
   for (const [id, lv] of Object.entries(LEVELS)) {
     const cont = lv.ground.every((r, i) => i === 0 || (r.points[0][0] === lv.ground[i - 1].points.at(-1)[0] && r.points[0][1] === lv.ground[i - 1].points.at(-1)[1]));
     for (const [vid, vcfg] of Object.entries(VEHICLES)) {
@@ -910,21 +922,25 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
     `${MANIFEST.levels.length} levels, ${MANIFEST.vehicles.length} trucks`);
   for (const [vid, v] of Object.entries(VEHICLES)) check(`${vid}: schema keys present, 2 axles, convex parts <= 8 pts`,
     SCHEMA.every(k => k in v) && v.axles.length === 2 && v.chassis.shapes.every(sh => sh.points.length <= 8), v.name);
-  // continuous 4-stage trails: stage posts, no long flats past the spawn pad, split lanes, embedded rocks, off-camber
-  SIM_GUARD.wallMs = WALL_CRAWL;                                     // long crawl / masher runs (see SIM_GUARD)
-  const crawlBot = (lv, cfg = CFG, secs = 420, steer = true) => {      // 4WD + lockers + L, feathered gas, winch when stuck, release past the anchor
+  // continuous 5-stage trails: stage posts, no long bare flats past the spawn pad, split lanes, embedded rocks, off-camber
+  // (long crawl / masher runs raise SIM_GUARD per run: capGuard)
+  const crawlBot = (lv, cfg = CFG, secs = crawlCap(lv), steer = true) => {   // 4WD + lockers + L, feathered gas, winch when stuck, release past the anchor; routes hints; refuel stops
+    if (isNode && process.env.O2D_SIMLIMIT) secs = Math.min(secs, +process.env.O2D_SIMLIMIT);   // dev: hard cap of simulated seconds per crawl run
+    capGuard(secs);
     const { phys, car } = make(lv, lv.spawn, cfg), c = car.controls, line = linePlanner(lv, car), locks = new LX.ControlLocks(lv.controls);
+    const filled = new Set();                                         // refuel zones already topped up this run
+    let fuelStop = null, keyOff = false;
     crawlCtl(locks, c, 0); c.range = botGear(locks, process.env.O2D_BOTRANGE || 'L');   // dev: O2D_BOTRANGE / O2D_BOTV (speed cap) / O2D_BOTB (feather below this bite)
     const unlockAt = {};
     let best = 0, bestI = 0, wOn = false, tap = 0, res = 'stuck', winched = false, winchX = null;
     let thr = 0.3, slipT = 0, lowT = 0;
-    secs = Math.min(secs, +(process.env.O2D_SIMLIMIT || 330));   // dev: hard cap of simulated seconds per crawl run (passes take ~180-240 s, +10 s per 12 s-stall winch wait; a stalled run ends sooner via the 15 s no-progress rule)
     run(phys, secs, i => {
       const s = car.getState();
       // feathered like a careful driver, but only on SUSTAINED slip (a momentary grip dip while crawling a riser is not a reason to lift):
       // a driven tyre past slip lam > BOTLAM for > BOTHOLD s eases the gas off (3 /s, floor 0.12); gas creeps back (0.8 /s) when the slip ends.
       // dev: O2D_BOTMODE=off (no back-off, gas to 1) | old (instant: bite < O2D_BOTB 0.95 = the previous bot) | sustained (default)
-      const mode = process.env.O2D_BOTMODE || 'sustained', vMax = +(process.env.O2D_BOTV || 1.6);
+      const rt = LX.routeAt(lv, s.x);                                 // level `routes` hint here: gear + speed cap
+      const mode = process.env.O2D_BOTMODE || 'sustained', vMax = rt && rt.kmh ? rt.kmh / 3.6 : +(process.env.O2D_BOTV || 1.6);
       let bite = 1, slipHot = false; for (const w of s.wheels) if (w.grounded) { bite = Math.min(bite, w.bite); if (Math.abs(w.lam) > +(process.env.O2D_BOTLAM || 0.3)) slipHot = true; }
       slipT = slipHot ? slipT + FIXED_DT : 0;
       const back = mode === 'off' ? false : mode === 'old' ? bite < +(process.env.O2D_BOTB || 0.95) : slipT > +(process.env.O2D_BOTHOLD || 0.3);
@@ -934,17 +950,28 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
       if (steep) lowT = 1.5 * SPS; else if (lowT > 0) lowT--;
       for (const id of locks.update(s.x)) unlockAt[id] = s.x;          // spec-00 level control unlocks (truck centre x)
       crawlCtl(locks, c, s.speed);
-      c.range = botGear(locks, process.env.O2D_BOTRANGE || (lowT > 0 ? 'L-' : 'L'));
+      c.range = botGear(locks, process.env.O2D_BOTRANGE || (rt && rt.gear) || (lowT > 0 ? 'L-' : 'L'));
       c.throttle = car.pendingRange ? 0 : thr;                        // an H <-> L shift (a gear unlocked while rolling) needs the gas off
+      // refuel zone (level `refuel`), tank not full: stop inside it, key off, wait till full (no re-crank; the no-progress clock is
+      // paused), then crank and go on
+      const rz = LX.refuelAt(lv, s.x);
+      if (!fuelStop && rz && !filled.has(rz) && s.fuel < 0.98 && s.x >= rz.x0 + 0.6 && s.x <= rz.x1 - 1) { fuelStop = rz; keyOff = false; }
+      c.brake = 0;
+      if (fuelStop) {
+        c.throttle = 0; c.brake = 1; c.winch = 0;
+        if (Math.abs(s.speed) < 0.05 && s.engineOn && !keyOff) { c.ignition++; keyOff = true; }   // one key turn: engine off
+        bestI = i;
+        if (s.fuel >= 0.999 || s.x < fuelStop.x0 || s.x > fuelStop.x1) { filled.add(fuelStop); fuelStop = null; c.brake = 0; }
+      }
       if (steer) line(s);
       if (DIAG && steer && i % SPS === 0) out(`  t ${n2(phys.time)} lane z ${n2(s.z)} 4WD ${+s.fourWDOn} lockF ${+s.lockFOn} lockR ${+s.lockROn} Tq(FL/FR/RL/RR) ${s.wheels.map(w => w.driveTorque.toFixed(0)).join('/')} ground ${s.wheels.map(w => (w.grounded ? 1 : 0)).join('')} | x ${n2(s.x)} z ${n2(s.z)} v ${n2(s.speed)} ${s.gear}${s.fourWDOn ? '4' : '2'} F${+s.lockFOn}R${+s.lockROn} thr ${n2(s.throttle)} slip ${s.wheels.map(w => n2(w.slip)).join('/')} bite ${s.wheels.map(w => n2(w.bite)).join('/')} ${s.wheels.map(w => w.surface).join('/')} ny ${s.wheels.map(w => w.contacts[0] ? n2(w.contacts[0].ny) : '-').join('/')} Tw ${s.wheelTorque.toFixed(0)} W ${+car.winch.attached} len ${n2(car.winch.length)} T ${(car.winch.tension||0).toFixed(0)} wOn ${+wOn} pitch ${n2(s.angle*57.3)}`);
-      if (!s.engineOn && !s.hardcore.cranking && !s.hardcore.dry) c.ignition++;
+      if (!fuelStop && !s.engineOn && !s.hardcore.cranking && !s.hardcore.dry) c.ignition++;   // re-crank a stall (never mid refuel)
       if (s.x > best + 0.3) { best = s.x; bestI = i; }
-      if (!wOn && i - bestI > +(process.env.O2D_BOTWINCH || 12) * SPS) wOn = true;   // truly stuck = no 0.3 m of progress for 12 s (was 2.5 s: a pause on a riser read as 'needs the winch')
+      if (!wOn && !fuelStop && i - bestI > +(process.env.O2D_BOTWINCH || 12) * SPS) wOn = true;   // truly stuck = no 0.3 m of progress for 12 s (was 2.5 s: a pause on a riser read as 'needs the winch')
       // hooked up: keep reeling (gas <= 0.3) until the rope is in or the truck is at the anchor (a winch is slow: releasing on the
       // first bit of progress left a slack rope at the lip); not hooked (no anchor in reach): give up once it moves again
       if (wOn && (car.winch.attached ? car.winch.length <= car.winch.minLength + 0.05 || s.x > s.winch.ax - 1.2 : i - bestI < 30 * F60)) wOn = false;
-      c.winch = wOn && !locks.isLocked('winch') ? 1 : 0;
+      c.winch = wOn && !fuelStop && !locks.isLocked('winch') ? 1 : 0;
       if (!wOn && s.winch.attached && s.x > s.winch.ax - 1.2) { tap++; c.winch = tap < 4 ? 1 : 0; if (tap > 8) tap = 0; } else if (!wOn) tap = 0;
       if (c.winch) c.throttle = Math.min(c.throttle, 0.3);         // winching: gas <= 0.3 (a careful driver: no slack / shock load)
       winched = winched || car.winch.attached;
@@ -954,11 +981,13 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
       if (i - bestI > 900 * F60) return false;
     });
     const s = car.getState(), got = phys.cans.filter(k => k.taken);
-    return { res, x: s.x, fuel: s.fuel, t: phys.time, winched, winchX, cans: got.length, used: phys.tank + got.reduce((a, k) => a + k.fuel, 0) - s.fuel, unlockAt };
+    // used = burned by the engine; added = refuel zones + cans (separate ledger); tRun = level timer (refuel stops excluded)
+    return { res, x: s.x, fuel: s.fuel, t: phys.time, tRun: phys.time - car.refuelTime, winched, winchX, cans: got.length, used: car.fuelUsed, added: car.fuelAdded, refuels: filled.size, unlockAt };
   };
   // mindless masher: full gas in H, steers the same line round boulders, never winches (only re-cranks a stall);
   // fourWD = also 4WD + both lockers
   const mashBot = (lv, cfg, fourWD = false, secs = 120) => {
+    capGuard(crawlCap(lv));
     const { phys, car } = make(lv, lv.spawn, cfg), c = car.controls, line = linePlanner(lv, car), locks = new LX.ControlLocks(lv.controls);
     const mashCtl = () => { if (fourWD) for (const [k, id] of [['fourWD', '4wd'], ['lockF', 'lockF'], ['lockR', 'lockR']]) if (!locks.isLocked(id)) c[k] = true; locks.enforce(c); };
     mashCtl();
@@ -976,23 +1005,48 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
     });
     const s = car.getState(), ev = new Set(phys.events.map(e => e.type)), shock = Math.max(...s.hardcore.shock);
     const penalty = ['axle-snap', 'overheat', 'out-of-fuel', 'rollover'].filter(k => ev.has(k)).concat(shock >= 0.8 ? [`shock ${n2(shock)}`] : []);
-    return { res, x: s.x, t: phys.time, penalty, used: 1 - s.fuel };
+    return { res, x: s.x, t: phys.time, penalty, used: car.fuelUsed };
   };
   const tag = r => `${r.res} x ${n2(r.x)}${r.penalty && r.penalty.length ? ' ' + r.penalty.join('/') : ''}`;
   const fuelRuns = {}, mashRuns = {};
-  for (const id of ['level01', 'level02', 'level03', 'level05'].filter(id => !LV_ONLY || LV_ONLY.test(id))) {
-    const lv = LEVELS[id], st = lv.stages || [];
-    let flatRun = 0, flatMax = 0;
-    for (const r of lv.ground) for (let i = 1; i < r.points.length; i++) {
-      const a = r.points[i - 1], b = r.points[i];
-      if (a[0] < 6 || a[0] >= lv.finish.x - 3 || (lv.bridges || []).some(br => a[0] >= br.from[0] && b[0] <= br.to[0])) continue;   // spawn pad, run-out, gorge floors
-      flatRun = Math.abs(b[1] - a[1]) < 0.03 * (b[0] - a[0]) ? flatRun + b[0] - a[0] : 0; flatMax = Math.max(flatMax, flatRun);
+  const VIDS = Object.keys(VEHICLES);
+  for (const id of MANIFEST.levels.map(l => l.id).filter(id => !LV_ONLY || LV_ONLY.test(id))) {
+    const lv = LEVELS[id], st = lv.stages || [], tut = !!lv.tutorial, len = lv.finish.x - lv.spawn.x, rigs = LX.allowedRigs(lv, VIDS) || VIDS;
+    // flats: a bare flat span (slope < 3 %) past the spawn pad and before the run-out may be <= 6 m; a longer one needs a rough
+    // zone over it. Refuel zones, checkpoints (± 3 m) and bridge spans are exempt.
+    const exempt = x => (lv.rough || []).some(q => x >= q.x0 && x <= q.x1) || (lv.refuel || []).some(q => x >= q.x0 && x <= q.x1)
+      || (lv.checkpoints || []).some(c => Math.abs(x - c.x) <= 3) || (lv.bridges || []).some(br => x >= Math.min(br.from[0], br.to[0]) && x <= Math.max(br.from[0], br.to[0]));
+    let flatRun = 0, flatMax = 0, flatAt = null;
+    for (let x = lv.spawn.x + 4; x < lv.finish.x - 3; x += 0.25) {
+      const f = Math.abs(groundY(lv, x + 0.25) - groundY(lv, x)) < 0.03 * 0.25 && !exempt(x + 0.125);
+      flatRun = f ? flatRun + 0.25 : 0;
+      if (flatRun > flatMax) { flatMax = flatRun; flatAt = x + 0.25 - flatRun; }
     }
     const split = (lv.zones || []).some(z => z.side === 'L') && (lv.zones || []).some(z => z.side === 'R');
     const rocks = (lv.logs || []).filter(l => l.surface === 'rock' && l.embed > 0).length, camber = (lv.zones || []).filter(z => z.dy).length;
-    check(`${id}: 5 ordered stage posts, no flat > 6 m, split lanes, embedded rocks, off-camber, >= 245 m long`,
-      st.length === 5 && lv.finish.x - lv.spawn.x >= 245 && st.every((s, i) => s.name === `STAGE ${i + 1}` && (i === 0 || s.x > st[i - 1].x) && s.x < lv.finish.x) && flatMax <= 6 && split && rocks >= 3 && camber >= 2,
-      `stages ${st.length}, flat ${n2(flatMax)} m, rocks ${rocks}, camber zones ${camber}`);
+    const minLen = tut ? 120 : 245;
+    check(`${id}: exactly 5 ordered stage posts, >= ${minLen} m long${tut ? ' (tutorial)' : ''}, split lanes, embedded rocks, off-camber; bare flats <= 6 m (longer = rough zone; refuel / checkpoint / bridge exempt)`,
+      st.length === 5 && len >= minLen && st.every((s, i) => s.name === `STAGE ${i + 1}` && (i === 0 || s.x > st[i - 1].x) && s.x < lv.finish.x) && flatMax <= 6 && split && rocks >= 3 && camber >= 2,
+      `stages ${st.length}, ${n2(len)} m, bare flat ${n2(flatMax)} m${flatAt != null && flatMax > 6 ? ' from x ' + n2(flatAt) : ''}, rocks ${rocks}, camber zones ${camber}`);
+    // steep faces: rising ground faces > 45° taller than 0.9 x the smallest wheel radius (consecutive steep segments add up), plus
+    // full-width zone steps that tall, between spawn and finish (bridge gorges exempt). Exactly one tagged face per level at most:
+    // at a tagged obstacle (winch-required with its anchor; non-tutorial levels may also use truck-gated / mash-gate)
+    const faceH = 0.9 * LX.EDGE_MAX_H, faces = [];
+    for (const r of lv.ground) { let rise = 0, x0 = null; for (let i = 1; i <= r.points.length; i++) {
+      const a = r.points[i - 1], b = r.points[i], steep = b && b[1] - a[1] > 0 && b[1] - a[1] > b[0] - a[0];
+      if (steep) { if (x0 == null) x0 = a[0]; rise += b[1] - a[1]; continue; }
+      if (x0 != null && rise > faceH && x0 > lv.spawn.x && x0 < lv.finish.x && !(lv.bridges || []).some(br => x0 >= Math.min(br.from[0], br.to[0]) - 1 && x0 <= Math.max(br.from[0], br.to[0]) + 1)) faces.push({ x: x0, h: rise });
+      rise = 0; x0 = null;
+    } }
+    for (const q of lv.zones || []) if ((q.dy || 0) > faceH && !q.side && q.z0 == null && q.z1 == null && q.x0 != null) faces.push({ x: q.x0, h: q.dy, zone: true });
+    const FTAGS = tut ? ['winch-required'] : ['winch-required', 'truck-gated', 'mash-gate'];
+    const tagAt = f => (lv.obstacles || []).find(o => FTAGS.includes(o.tag) && Math.abs(o.x - f.x) <= 1.5 && (o.tag === 'mash-gate' || (lv.anchors || []).some(a => a.x === o.anchor)));
+    check(`${id}: at most one steep face (> 45°, > ${n2(faceH)} m), tagged ${tut ? 'winch-required with its anchor (tutorial: exactly one)' : 'winch-required / truck-gated with its anchor, or mash-gate'}`,
+      faces.length <= 1 && faces.every(tagAt) && (!tut || faces.length === 1),
+      faces.map(f => `x ${n2(f.x)} ${n2(f.h)} m${f.zone ? ' zone' : ''} ${(tagAt(f) || { tag: 'UNTAGGED' }).tag}`).join(', ') || 'none');
+    // text: signs are icons + optional text <= 12 uppercase; refuel zones valid
+    const sg = LX.checkSigns(lv, ICONS_C).filter(g => !g.ok), rf = LX.checkRefuel(lv).filter(g => !g.ok);
+    check(`${id}: signs (icon + text <= 12 ch) and refuel zones valid`, !sg.length && !rf.length, sg.concat(rf).map(g => `x ${g.x} ${g.why.join('/')}`).join(', ') || `${(lv.signs || []).length} signs, ${(lv.refuel || []).length} refuel`);
     // winch anchors only at high-consequence hang-ups: not in stage 1 (tutorial excepted), and within 14 m before each
     // anchor a rut-able surface, an off-camber zone or a sustained climb (3 m window averaging >= 20 deg)
     const dig = n => /mud|bog|clay/.test(n) || ((lv.surfaces || {})[n] || {}).dig > 0;
@@ -1001,17 +1055,19 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
       Array.from({ length: 23 }, (_, k) => a.x - 14 + k * 0.5).some(x => Math.atan2(groundY(lv, x + 3) - groundY(lv, x), 3) >= 20 * Math.PI / 180);
     const anchors = lv.anchors || [];
     check(`${id}: winch anchors (${anchors.length}) sit only at hang-ups (ruts / off-camber / sustained climb), none in stage 1`,
-      anchors.length <= 3 && anchors.every(a => hangUp(a) && (id === 'level01' || a.x > (st[1] || {}).x)),
+      anchors.length <= 3 && anchors.every(a => hangUp(a) && (tut || id === 'level01' || a.x > (st[1] || {}).x)),
       anchors.map(a => `${a.name} x ${a.x}`).join(', '));
     // tagged obstacles (level `obstacles`: winch-required | truck-gated + `anchor`): the named anchor must lie AHEAD of the obstacle within a 14 m rope run (a tagged face with no rope is just a wall)
     for (const o of (lv.obstacles || []).filter(q => q.anchor != null)) check(`${id}: ${o.tag} obstacle x ${o.x} has an anchor within 14 m ahead`, (anchors.find(a => a.x === o.anchor) || { x: -1e9 }).x - o.x >= 0 && o.anchor - o.x <= 14, `anchor ${o.anchor}`);
     const crawl = {}, mash = {}, mash4 = {}, straight = {};
-    for (const [vid, vcfg] of Object.entries(VEHICLES)) {
+    for (const vid of rigs) {                                         // level `rigs`: only the allowed rigs run it
+      const vcfg = VEHICLES[vid];
       if (VEH_ONLY && !VEH_ONLY.test(vid)) continue;                 // dev: O2D_VEH=<regex> trucks only
       const w0 = Date.now(); crawl[vid] = crawlBot(lv, vcfg);
       out(`  [crawl] ${id} ${vid}: ${crawl[vid].res === 'stuck' ? 'stalled at x=' + n2(crawl[vid].x) : crawl[vid].res} ${crawl[vid].winched ? ', winch at x=' + n2(crawl[vid].winchX) : ''} (sim ${n2(crawl[vid].t)} s, wall ${((Date.now() - w0) / 1000).toFixed(0)} s)`);
       if (CRAWL_ONLY) continue;                                      // dev: O2D_CRAWL=1 runs the planned crawl only (fast bot iteration)
-      mash[vid] = mashBot(lv, vcfg); mash4[vid] = mashBot(lv, vcfg, true); straight[vid] = crawlBot(lv, vcfg, 300, false);
+      mash[vid] = mashBot(lv, vcfg); mash4[vid] = mashBot(lv, vcfg, true);
+      if (!tut) straight[vid] = crawlBot(lv, vcfg, 300, false);      // tutorial: exempt from the wall rules
     }
     // line choices: walls (partial boulders, tall side shelves) in both lanes + a mix of softer choices (climbable side
     // ledges, sunken bogs, half-width trunks, jerry cans) so the trail is not one obstacle repeated
@@ -1021,33 +1077,36 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
     const kinds = new Set([...(lv.logs || []).filter(part).map(l => (/rock/.test(l.surface || '') ? 'boulder' : 'trunk')),
       ...Z.filter(q => (q.dy || 0) >= 0.6).map(() => 'shelf'), ...Z.filter(q => q.dy >= 0.3 && q.dy < 0.6).map(() => 'ledge'),
       ...Z.filter(q => q.dy < 0).map(() => 'bog'), ...Z.filter(q => q.climb).map(() => 'formation')]);
-    check(`${id}: the line matters -- walls in both lanes, >= 3 kinds of line choice; the same crawl without steering never finishes`,
+    if (!tut) check(`${id}: the line matters -- walls in both lanes, >= 3 kinds of line choice; the same crawl without steering never finishes`,
       wallL.length >= 3 && wallL.includes('L') && wallL.includes('R') && kinds.size >= 3 && Object.values(straight).every(b => b.res !== 'pass'),
       `${wallL.length} walls, ${[...kinds].join('/')}; ` + Object.entries(straight).map(([v, b]) => `${v} ${b.res} x ${n2(b.x)}`).join(', '));
-    check(`${id}: every truck crawls it (4WD, lockers, L, winch if stuck) with >= ${CRAWL_FUEL * 100} % fuel${lv.winchOk ? '' : ', no winch needed'}`,
+    check(`${id}: every allowed rig (${rigs.length}) crawls it (4WD, lockers, L / routes, winch if stuck, refuel stops) with >= ${CRAWL_FUEL * 100} % fuel${lv.winchOk ? '' : ', no winch needed'}`,
       Object.values(crawl).every(b => b.res === 'pass' && b.fuel >= CRAWL_FUEL && (lv.winchOk || !b.winched)),
-      Object.entries(crawl).map(([v, b]) => `${v} ${b.res}${b.res === 'pass' ? '' : ' x ' + n2(b.x)} ${n2(b.t)} s ${Math.round(b.fuel * 100)}%${b.winched ? ' W' : ''} (${b.cans} can)`).join(', '));
+      Object.entries(crawl).map(([v, b]) => `${v} ${b.res}${b.res === 'pass' ? '' : ' x ' + n2(b.x)} ${n2(b.tRun)} s ${Math.round(b.fuel * 100)}%${b.winched ? ' W' : ''}${b.refuels ? ` (${b.refuels} refuel +${Math.round(b.added * 100)}%)` : ''}`).join(', '));
     fuelRuns[id] = crawl; mashRuns[id] = mash4;
     check(`${id}: mashing full gas in 2WD H never finishes (ledges bog the converter, trans overheats)`,
       Object.values(mash).every(b => b.res !== 'pass'), Object.entries(mash).map(([v, b]) => `${v} ${tag(b)}`).join(', '));
     check(`${id}: mashing full gas in 4WD H + lockers fails or pays (axle snap, overheat, bent shocks)`,
       Object.values(mash4).every(b => b.res !== 'pass' || b.penalty.length > 0), Object.entries(mash4).map(([v, b]) => `${v} ${tag(b)}`).join(', '));
   }
-  // fuel: no jerry cans, every level starts full; a careful crawl burns a modest share of the tank, mashing full gas burns
-  // fuel far faster per metre (lifted throttle, Low range and no wheelspin are what save it)
+  // fuel: no jerry cans, every level starts full; a careful crawl stays inside a per-100 m budget per rig (tank-aware, refuels
+  // tracked apart from the burn); mashing full gas burns fuel far faster per minute (lifted throttle, Low range and no wheelspin save it)
   const order = MANIFEST.levels.map(l => l.id).filter(id => !LV_ONLY || LV_ONLY.test(id)), per = [], mashPer = [];
-  for (const id of order) for (const b of Object.values(fuelRuns[id] || {})) per.push(b.used / Math.max(1, b.t));
+  for (const id of order) for (const b of Object.values(fuelRuns[id] || {})) per.push(b.used / Math.max(1, b.tRun));
   for (const id of order) for (const b of Object.values(mashRuns[id] || {})) if (b.t > 20) mashPer.push(b.used / b.t);
-  const runsAll = order.flatMap(id => Object.values(fuelRuns[id] || {})), usedAll = runsAll.map(b => b.used), avg = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
-  const perTruck = () => { const m = {}; for (const id of order) for (const [v, b] of Object.entries(fuelRuns[id] || {})) (m[v] ||= []).push(Math.round(b.used * 100)); return Object.entries(m).map(([v, a]) => `${v} ${Math.min(...a)}-${Math.max(...a)}`).join(', '); };
-  check('fuel: no jerry cans / start tanks; a careful crawl uses 5-45 % of a full tank per level (Buggy burns most; hard sanity: never < 3 % or > 50 %), full-gas mashing burns >= 1.8x faster',
-    order.every(id => !(LEVELS[id].cans || []).length && (LEVELS[id].tank ?? 1) === 1) && runsAll.every(b => b.used >= 0.05 && b.used <= 0.45 && b.used > 0.03 && b.used < 0.5) && avg(mashPer) >= 1.8 * avg(per),
-    `crawl used ${Math.round(Math.min(...usedAll) * 100)}-${Math.round(Math.max(...usedAll) * 100)} % (avg ${Math.round(avg(usedAll) * 100)} %; ${perTruck()}); per minute crawl ${(avg(per) * 6000).toFixed(1)} %, mash ${(avg(mashPer) * 6000).toFixed(1)} %`);
+  const avg = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+  const burn100 = (id, v, b) => b.used * ((VEHICLES[v].fuel || {}).tank ?? 1) * 100 / ((LEVELS[id].finish.x - LEVELS[id].spawn.x) / 100);   // stock-tank % per 100 m
+  const rows = order.flatMap(id => Object.entries(fuelRuns[id] || {}).map(([v, b]) => ({ id, v, b, p: burn100(id, v, b) })));
+  const perTruck = () => { const m = {}; for (const r of rows) (m[r.v] ||= []).push(r.p); return Object.entries(m).map(([v, a]) => `${v} ${Math.min(...a).toFixed(1)}-${Math.max(...a).toFixed(1)}`).join(', '); };
+  check(`fuel: no jerry cans / start tanks; a careful crawl burns ${FUEL_PER_100M[0]}-${FUEL_PER_100M[1]} % of a stock tank per 100 m (x rig tank; refuels apart), full-gas mashing burns >= 1.8x faster`,
+    order.every(id => !(LEVELS[id].cans || []).length && (LEVELS[id].tank ?? 1) === 1) && rows.every(r => r.p >= FUEL_PER_100M[0] && r.p <= FUEL_PER_100M[1]) && avg(mashPer) >= 1.8 * avg(per),
+    `per 100 m: ${perTruck()}; refuelled ${rows.filter(r => r.b.added > 0).map(r => `${r.id}/${r.v} +${Math.round(r.b.added * 100)}%`).join(' ') || 'none'}; per minute crawl ${(avg(per) * 6000).toFixed(1)} %, mash ${(avg(mashPer) * 6000).toFixed(1)} %`);
   // tutorial = visual only: each stage glows the controls it needs (no banner text); the key glows at spawn
   const glows = (LEVELS.level01.stages || []).flatMap(s => s.glow || []).concat(LEVELS.level01.glow || []);
-  check('level01 tutorial glows teach KEY, steering, 4WD, shifter, F/R locks, WINCH (no hint text)',
-    ['key', 'wheel', 'fourWD', 'shifter', 'lockF', 'lockR', 'winch'].every(k => glows.includes(k)) && (LEVELS.level01.stages || []).every(s => !s.hint), glows.join(' '));
-  const other = Object.keys(LEVELS).filter(id => id !== 'level01');
+  const iconOnly = Object.keys(LEVELS).filter(id => id === 'level01' || LEVELS[id].tutorial);   // HUD + stage hints icon-only (signs may carry <= 12 ch)
+  check('level01 tutorial glows teach KEY, steering, 4WD, shifter, F/R locks, WINCH; level01 + tutorial levels: no stage hint / stuck text',
+    ['key', 'wheel', 'fourWD', 'shifter', 'lockF', 'lockR', 'winch'].every(k => glows.includes(k)) && iconOnly.every(id => (LEVELS[id].stages || []).every(s => !s.hint && !s.stuck)), `${glows.join(' ')} | ${iconOnly.join(', ')}`);
+  const other = Object.keys(LEVELS).filter(id => !iconOnly.includes(id));
   check('non-tutorial levels: no crossing hints, every stage has a short stuck tip',
     other.every(id => (LEVELS[id].stages || []).every(s => !s.hint && typeof s.stuck === 'string' && s.stuck.length > 0 && s.stuck.length <= 70)), other.join(', '));
 });
@@ -2102,7 +2161,7 @@ test('part 2 two-lane terrain: per-level laneOffset (near − far) tilts only wh
   check('lane:"far" rock: far tyres ride over it, near ones pass beside it', pf.far > 0.2 && pf.near < 0.05 && pf.x > 8, `far up ${n3(pf.far)} near up ${n3(pf.near)} m, x ${n2(pf.x)}`);
   check('lane:"near" rock: the mirror', pn.near > 0.2 && pn.far < 0.05 && pn.x > 8, `near up ${n3(pn.near)} far up ${n3(pn.far)} m`);
   check('lane:"both" (default): both sides climb it together', pb.far < 0.05 && pb.near < 0.05 && pb.x > 8, `side diff ${n3(Math.max(pb.far, pb.near))} m`);
-  for (const id of ['level01', 'level02', 'level03', 'level05']) {
+  for (const id of Object.keys(LEVELS_P2)) {
     const lv = LEVELS_P2[id], lo = lv.laneOffset || [];
     const hMax = Math.max(0, ...lo.map(p => Math.abs(p[1]))), tags = (lv.obstacles || []).filter(o => o.kind === 'off-camber');
     const tagged = lo.every(p => !p[1] || tags.some(o => Math.abs(o.x - p[0]) < 15));
@@ -2340,6 +2399,7 @@ test('tilt: gravity roll is screen-relative, recline-independent, either landsca
 
 // ---- Part 3 (1): camera spring, impact event -> effect mapping + throttling, particle pool caps, tyre squash ----------
 const FX = await import('../engine/fx.js');
+const HUD_M = await import('../engine/hud.js');
 const P3 = (() => {   // renderer on a stub canvas (no DOM in node): pool / impact / squash logic only
   const noop = () => {}, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : (k === 'measureText' ? () => ({ width: 10 }) : /Gradient/.test(k) ? () => ({ addColorStop: noop }) : noop), set: (t, k, v) => { t[k] = v; return true; } });
   return { noop, ctx, cv: { getContext: () => ctx, width: 800, height: 400, style: {}, getBoundingClientRect: () => ({ width: 800, height: 400 }), addEventListener: noop } };
@@ -2567,7 +2627,7 @@ test('spec-00 controls: locked controls do nothing, unlocks fire at their x (tru
     !seq[0][1].length && !seq[1][1].length && seq[2][1].join() === 'L-,L,L+' && !seq[3][1].length && !seq[4][1].length && seq[5][1].join() === '4wd,lockR,lockF' && L.isLocked('winch'),
     seq.map(([x, u]) => `${x}:${u.join('/') || '-'}`).join(' '));
   const none = new LX.ControlLocks(undefined), done = new LX.ControlLocks(DEV.controls, true);
-  check('no controls key (every shipped level) / unlocksDone flag = nothing locked', !none.locked.size && !done.locked.size && ['level01', 'level02', 'level03', 'level05'].every(id => !LEVELS_P2[id].controls));
+  check('no controls key / unlocksDone flag = nothing locked', !none.locked.size && !done.locked.size);
   // pressing every locked control each frame (the glue path: HUD state -> controls -> enforce) == never pressing them
   const press = (mash) => {
     const { phys, car } = make(DEV, DEV.spawn, CFG), c = car.controls, lk = new LX.ControlLocks(DEV.controls);
@@ -2743,7 +2803,7 @@ test('spec-00 water: grip drops with depth, buoyancy at the box, intake under wa
   }
 });
 
-test('start screen: no ?level= = level01 (dev levels unlisted); level rigs limit the rig choice (cNN short ids); no shipped level sets rigs', check => {
+test('start screen: no ?level= = level01 (dev levels unlisted); level rigs limit the rig choice (cNN short ids)', check => {
   const ids = MANIFEST.vehicles.map(v => v.id);
   const a = LX.startSelection({}), b = LX.startSelection({ qLevel: 'dev_prep', qVehicle: 'crawler03' }), c = LX.startSelection({ storedVehicle: 'crawler02' });
   check('default selection: level01 + crawler01; ?level= / ?vehicle= win; the stored truck is kept; level01 is the first card; dev_prep stays unlisted',
@@ -2756,8 +2816,6 @@ test('start screen: no ?level= = level01 (dev levels unlisted); level rigs limit
       && LX.allowedRigs({}, ids) === null && LX.allowedRigs({ rigs: ['nope'] }, ids) === null && LX.allowedRigs(null, ids) === null);
   check('a run on a rigs level uses an allowed rig (picked one if allowed, else the first allowed)',
     LX.pickRig(one, 'crawler04', ids) === 'crawler01' && LX.pickRig(two, 'crawler05', ids) === 'crawler05' && LX.pickRig({}, 'crawler04', ids) === 'crawler04');
-  const used = Object.entries(LEVELS_P2).filter(([, lv]) => lv && lv.rigs != null).map(([id]) => id).concat(DEV.rigs != null ? ['dev_prep'] : []);
-  check('no level applies rigs yet', used.length === 0, used.join(', '));
 });
 
 test('spec-00 props + signs: visual only (zero physics bodies), deterministic fill + clear ranges, validators, render smoke', check => {
@@ -2858,6 +2916,67 @@ test('lip crossing: crawling slowly over the edge lip, the tyre height moves < 5
   });
   check('(b) crawled out over the lip: hub < 5 mm and velocity change < 1 mm per sub-step, ground under it stair-free, drawn hub < 2 cm/frame stair-free (every truck)',
     rows.every(r => r.ok), rows.map(r => r.d).join('; '));
+});
+
+// ---- level prep (900 m tutorial): refuel zones, fuel-burned score, tree anchors, rock marks, winch camera, routes --------
+test('level prep: refuel zones fill only parked + engine off (key on stops it), timer pause + ledger; score = fuel burned; tree anchors, marks, pump, winch camera, routes', check => {
+  const { scoreRun } = HUD_M;
+  const lv = flat('rock', { refuel: [{ x0: -3, x1: 6, rate: 0.2 }], anchors: [{ x: 14, y: 1, kind: 'tree', name: 't' }, { x: 40, y: 1 }],
+    marks: [{ x: 3, z: 0.4, kind: 'arrow' }, { x: 5, z: -0.5, kind: 'x' }, { x: 7, z: 0, kind: 'dot' }, { x: 9, z: 0, kind: 'bar' }], finish: { x: 60 }, spawn: { x: 0, y: 0 } });
+  // (a) refuel: engine running = no fill; key off parked = fills at rate; key on = stops; outside the zone / rolling = no fill
+  {
+    const { phys, car } = make(lv, { x: 0, y: 0 }); car.hc.fuel = 0.5; run(phys, 1);
+    const f0 = car.hc.fuel; run(phys, 1);
+    const runFill = car.hc.fuel - f0, t0 = car.refuelTime;
+    car.controls.ignition++; run(phys, 1.5);                         // key off (parked)
+    const offFill = car.hc.fuel - (f0 + runFill), st = car.getState();
+    car.controls.ignition++; run(phys, 0.2); const atKey = car.hc.fuel; run(phys, 2);
+    const keyOnFill = car.hc.fuel - atKey;
+    check('refuel: running engine never fills; key off parked fills at the zone rate (0.2 /s); turning the key stops it',
+      runFill <= 0 && t0 === 0 && offFill > 0.2 && offFill < 0.31 && st.refuelling && keyOnFill <= 0 && !car.getState().refuelling,
+      `running ${n3(runFill)}, off 1.5 s +${n3(offFill)}, key on ${n3(keyOnFill)}`);
+    check('refuel ledger: fuelUsed (burn) and fuelAdded (fill) kept apart; refuelTime = s spent filling',
+      car.fuelUsed > 0 && Math.abs(car.fuelAdded - offFill) < 0.02 && car.refuelTime > 1 && car.refuelTime < 1.6, `used ${n3(car.fuelUsed)} added ${n3(car.fuelAdded)} t ${n2(car.refuelTime)} s`);
+  }
+  {
+    const { phys, car } = make(lv, { x: 20, y: 0 }); car.hc.fuel = 0.5; run(phys, 1); car.controls.ignition++; run(phys, 2);
+    const out = car.hc.fuel;
+    const R2 = make(lv, { x: 0, y: 0 }); R2.car.hc.fuel = 0.5; run(R2.phys, 1); R2.car.controls.ignition++;
+    R2.car.chassis.setLinearVelocity(PL.Vec2(0.6, 0)); let moving = 0;
+    run(R2.phys, 0.3, () => { if (Math.abs(R2.car.getState().speed) > 0.15 && R2.car.getState().refuelling) moving++; });
+    check('refuel: outside the zone or rolling (> 0.1 m/s): no fill', Math.abs(out - 0.5) < 0.01 && moving === 0, `outside ${n3(out)}, rolling fills ${moving}`);
+    const R3 = make(lv, { x: 0, y: 0 }); R3.car.hc.fuel = 0.99; run(R3.phys, 0.5); R3.car.controls.ignition++; run(R3.phys, 1);
+    check('refuel: stops at full (timer resumes)', R3.car.hc.fuel === 1 && !R3.car.getState().refuelling && R3.car.refuelTime < 0.2, `t ${n2(R3.car.refuelTime)} s`);
+  }
+  // (b) score: fuel BURNED vs fuelRef (refuel never buys points back); par override
+  const a = scoreRun({ time: 100, par: 100, burned: 0.3, fuel: 1, damage: 0 }), b = scoreRun({ time: 100, par: 100, fuel: 0.7, damage: 0 });
+  const c = scoreRun({ time: 100, par: 100, burned: 1.2, fuel: 1, fuelRef: LX.fuelRef({ spawn: { x: 2 }, finish: { x: 902 } }), damage: 0 });
+  check('score: fuel term = 300 x (1 - burned / fuelRef) (a full tank after refuelling still pays for the burn; legacy fuel-left = same); fuelRef = a tank per 245 m',
+    a.fuel === 210 && b.fuel === 210 && Math.abs(LX.fuelRef({ spawn: { x: 2 }, finish: { x: 902 } }) - 900 / 245) < 1e-9 && c.fuel === Math.round(300 * (1 - 1.2 / (900 / 245))) && scoreRun({ time: 1, burned: Infinity }).fuel === 0,
+    `${a.fuel} / ${b.fuel} / 900 m ${c.fuel}`);
+  // (c) anchors keep kind; static view carries refuel + marks
+  const P = new PhysicsWorld(lv), S = P.getStatic();
+  check('anchors keep kind (tree / post default); getStatic has refuel + marks', S.anchors[0].kind === 'tree' && S.anchors[1].kind === 'post' && S.refuel.length === 1 && S.marks.length === 4 && S.marks[0].kind === 'arrow');
+  // (d) routes + refuel helpers
+  const RT = { routes: [{ x0: 10, x1: 12, kmh: 3 }, { x: 5, gear: 'L-' }, { x: 20, gear: 'L+', kmh: 6 }, { x0: 30, x1: 40, risk: 'low' }] };
+  check('routes: spans win, point entries hold until the next point; data-only entries ignored',
+    LX.routeAt(RT, 4) === null && LX.routeAt(RT, 7).gear === 'L-' && LX.routeAt(RT, 11).kmh === 3 && LX.routeAt(RT, 25).gear === 'L+' && LX.routeAt(RT, 35).gear === 'L+' && LX.refuelAt(lv, 2) && !LX.refuelAt(lv, 7));
+  // (e) winch camera: anchor inside the view = no bias; far ahead = shifted so it is on screen, the truck stays on screen
+  const C = TUNING.fx.camera, vw = 20, vh = 10, near = FX.anchorLook(5, 0, 2, 0, 8, 0, vw, vh), far = FX.anchorLook(5, 0, 2, 0, 30, 6, vw, vh);
+  const vis = (t, x, lo, hi, m) => x >= t - lo + m - 1e-9 && x <= t + hi - m + 1e-9;
+  check('winch camera: no bias when the anchor is on screen; else the anchor comes on screen while the truck stays in view',
+    near[0] === 0 && near[1] === 0 && far[0] > 0 && vis(5 + far[0], 2, 0.46 * vw, 0.54 * vw, C.truckMargin - 1e-6) && far[1] > 0
+      && FX.winchAnchor({ x: 0, winch: { attached: false, mx: 2, my: 0.5, maxLength: 16 } }, [{ x: 14, y: 1 }, { x: 40, y: 1 }]).x === 14
+      && FX.winchAnchor({ x: 0, winch: { attached: false, mx: 2, my: 0.5, maxLength: 16 } }, [{ x: 40, y: 1 }]) === null,
+    `near ${near.map(n2)}, far ${far.map(n2)}`);
+  // (f) render smoke: tree anchor, pump, marks, camera bias in 2D + 2.5D
+  if (P3R) {
+    const R = P3R, { phys, car } = make(lv, { x: 0, y: 0 });
+    R.setAtmosphere('day'); R.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look });
+    let err = null, dyn = phys.getDynamic();
+    for (let f = 0; f < 30 && !err; f++) { phys.step(1 / 60); dyn = phys.getDynamic(dyn); try { R.draw({ vehicle: car.getState(), dyn, cam: f < 15 ? '2D' : '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: phys.time } }); } catch (e) { err = e; } }
+    check('render: tree anchor, fuel pump, paint marks draw in 2D + 2.5D; camera eases toward the anchor in reach', !err && R._ancK > 0.3, err ? String(err.stack).split('\n').slice(0, 3).join(' | ') : `anchor bias k ${n2(R._ancK)}`);
+  }
 });
 
 // ---- summary -----------------------------------------------------------------------------------

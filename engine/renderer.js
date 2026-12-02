@@ -8,7 +8,7 @@ import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
 import { roughAt } from './rough.js';
 import { buildProps, PROP_KINDS } from './levelx.js';
-import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx } from './fx.js';
+import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx, anchorLook, winchAnchor } from './fx.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -628,7 +628,16 @@ export class Renderer {
     // framing: truck ~46 % down the screen (more trail under / ahead of it, less sky); slope look-ahead: climbing looks up the
     // hill, descending looks down the drop (chassis pitch, eased by the camera lag below)
     const pitch = Math.max(-0.6, Math.min(0.6, v.angle || 0));
-    const tx = v.x + lookAhead(v.speed) + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
+    let tx = v.x + lookAhead(v.speed) + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
+    {                                                                 // winch framing: bias the look toward the anchor (fx.anchorLook)
+      const A = winchAnchor(v, this.level && this.level.anchors), C = TUNING.fx.camera, an0 = frame.anchor;
+      this._ancK = (this._ancK || 0) + ((A ? 1 : 0) - (this._ancK || 0)) * Math.min(1, clamp(frame.dt || 0, 0, 0.05) * C.anchorRate);
+      if (A) this._ancA = A;
+      if (this._ancK > 1e-3 && this._ancA) {
+        const d = anchorLook(tx, ty, v.x, v.y, this._ancA.x, this._ancA.y, w / ppm, h / ppm, an0 ? an0[0] : 0.46, an0 ? an0[1] : 0.5, C);
+        tx += d[0] * this._ancK; ty += d[1] * this._ancK;
+      }
+    }
     if (!cam.ready) { cam.x = tx; cam.y = ty; cam.vx = cam.vy = 0; cam.ready = true; this._heave = null; this._brS = null; this._sec = null; }
     {                                                                 // critically damped 2nd-order spring (TUNING.fx.camera lag ~0.15 s): no overshoot, trails by `lag` at constant speed
       const C = TUNING.fx.camera, om = omegaForLag(C.lag, C.zeta), cdt = clamp(frame.dt || 0.016, 0, 0.05);
@@ -638,7 +647,7 @@ export class Renderer {
       cam.x = sx.x; cam.vx = sx.v; cam.y = sy.x; cam.vy = sy.v;
     }
     const fdt = clamp(frame.dt || 0, 0, 0.05), d3 = frame.cam === '2.5D';
-    this._fdt = fdt;
+    this._fdt = fdt; this._d3 = d3; this._dynLogs = frame.dyn ? frame.dyn.logs : null;   // rock paint marks (_markY)
     if (this.cps) for (const c of this.cps) if (c.flash > 0) c.flash = Math.max(0, c.flash - fdt * 1.4);   // checkpoint pass flash (~0.7 s)
     // weight: a landing / ledge drop (the chassis' fall stopped hard) throws the camera on down with the truck's momentum,
     // then a damped spring (~1.6 Hz) brings it back -- a heavy thump instead of a toy's dead stop
@@ -1555,14 +1564,9 @@ export class Renderer {
     for (const g of this.signs) this._sign(g, this.groundY(g.x));
     for (const st of L.stages || []) this._stagePost(st.x, this.groundY(st.x), st.name);
     for (const c of this.cps || []) this._cpPost(c, this.groundY(c.x));
-    for (const a of L.anchors) {
-      const gy = this.groundY(a.x);
-      ctx.lineWidth = 0.22; ctx.strokeStyle = '#5b4026';
-      ctx.beginPath(); ctx.moveTo(a.x, gy - 0.1); ctx.lineTo(a.x, a.y + 0.25); ctx.stroke();
-      const hot = v.winch.attached && Math.abs(v.winch.ax - a.x) < 0.01 && Math.abs(v.winch.ay - a.y) < 0.01;
-      ctx.lineWidth = 0.07; ctx.strokeStyle = hot ? '#ffd23c' : '#e8e2c8';
-      ctx.beginPath(); ctx.arc(a.x, a.y, 0.14, 0, TAU); ctx.stroke();
-    }
+    for (const a of L.anchors) this._anchorArt(a, this.groundY(a.x), v.winch.attached && Math.abs(v.winch.ax - a.x) < 0.01 && Math.abs(v.winch.ay - a.y) < 0.01);
+    for (const q of L.refuel || []) { const x = this._pumpX(q); this._pump(x, this.groundY(x), v.refuelling && v.x >= q.x0 && v.x <= q.x1); }
+    for (const m of L.marks || []) { const y = this._markY(m); if (Number.isFinite(y)) { ctx.save(); ctx.translate(m.x, y + 0.01); ctx.scale(1, 0.35); this._mark(m.kind); ctx.restore(); } }
     if (L.finish) {
       const x = L.finish.x, gy = this.groundY(x);
       ctx.lineWidth = 0.08; ctx.strokeStyle = '#f2f2f2';
@@ -1572,6 +1576,69 @@ export class Renderer {
         ctx.fillRect(x + i * 0.3, gy + 1.8 + j * 0.3, 0.3, 0.3);
       }
     }
+  }
+
+  /** Winch anchor art, foot at (a.x, gy): kind 'tree' = tapered trunk + canopy with a strap ring at a.y; else a post + ring. hot = hooked. */
+  _anchorArt(a, gy, hot) {
+    const ctx = this.ctx, ring = hot ? '#ffd23c' : '#e8e2c8';
+    if (a.kind === 'tree') {
+      const top = Math.max(a.y + 1.6, gy + 2.8), w0 = 0.26, w1 = 0.15, k = (a.x * 7.13) % 1;   // half widths at foot / crown; k = per-tree jitter
+      ctx.fillStyle = '#5a3f27';
+      ctx.beginPath(); ctx.moveTo(a.x - w0 - 0.08, gy - 0.12); ctx.lineTo(a.x - w1, top); ctx.lineTo(a.x + w1, top); ctx.lineTo(a.x + w0 + 0.08, gy - 0.12); ctx.closePath(); ctx.fill();
+      ctx.lineWidth = 0.035; ctx.strokeStyle = 'rgba(0,0,0,0.28)';   // bark grain
+      ctx.beginPath(); ctx.moveTo(a.x - 0.08, gy); ctx.lineTo(a.x - 0.05, top - 0.3); ctx.moveTo(a.x + 0.1, gy + 0.3); ctx.lineTo(a.x + 0.07, top - 0.6); ctx.stroke();
+      const C = [[0, 0.5, 1.2, '#2c5228'], [-0.85, 0.05, 0.85, '#2f5a2a'], [0.9, 0.1 + 0.2 * k, 0.85, '#2f5a2a'], [0.15, 1.35, 0.85, '#346230'], [-0.3, 0.75, 0.5, '#3f7438'], [0.45, 0.95, 0.4, '#447a3c']];
+      for (const [dx, dy, r, col] of C) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(a.x + dx, top + dy, r, 0, TAU); ctx.fill(); }
+      const hw = w0 + (w1 - w0) * Math.max(0, Math.min(1, (a.y - gy) / Math.max(0.1, top - gy))) + 0.03;   // trunk half width at the strap
+      ctx.fillStyle = hot ? '#ffd23c' : '#e2742a';                    // tree-saver strap round the trunk + its ring
+      ctx.fillRect(a.x - hw, a.y - 0.07, 2 * hw, 0.14);
+      ctx.lineWidth = 0.06; ctx.strokeStyle = ring;
+      ctx.beginPath(); ctx.arc(a.x + hw + 0.1, a.y, 0.12, 0, TAU); ctx.stroke();
+      return;
+    }
+    ctx.lineWidth = 0.22; ctx.strokeStyle = '#5b4026';
+    ctx.beginPath(); ctx.moveTo(a.x, gy - 0.1); ctx.lineTo(a.x, a.y + 0.25); ctx.stroke();
+    ctx.lineWidth = 0.07; ctx.strokeStyle = ring;
+    ctx.beginPath(); ctx.arc(a.x, a.y, 0.14, 0, TAU); ctx.stroke();
+  }
+
+  /** Fuel pump x for a refuel zone (at its far end, inside the zone). */
+  _pumpX(q) { return Math.max(q.x0, q.x1 - 0.8); }
+  /** Fuel pump prop (refuel zone), foot at (x, gy): red body, lit display (green + pulsing while filling), hose + nozzle. */
+  _pump(x, gy, on) {
+    const ctx = this.ctx, w = 0.56, h = 1.5, x0 = x - w / 2;
+    ctx.fillStyle = '#6d6a63'; ctx.fillRect(x0 - 0.12, gy - 0.05, w + 0.24, 0.14);                 // concrete plinth
+    ctx.fillStyle = '#c23a2c'; ctx.strokeStyle = '#5e1810'; ctx.lineWidth = 0.03;
+    ctx.fillRect(x0, gy + 0.09, w, h); ctx.strokeRect(x0, gy + 0.09, w, h);
+    ctx.fillStyle = '#e9e3d2'; ctx.fillRect(x0 - 0.04, gy + h + 0.05, w + 0.08, 0.14);              // top cap
+    const p = on ? 0.6 + 0.4 * Math.sin((this.t || 0) * 6) : 0;
+    ctx.fillStyle = on ? mix('#3fbf6a', '#d8ffe0', p * 0.5) : '#25312a'; ctx.fillRect(x0 + 0.1, gy + h - 0.42, w - 0.2, 0.3);   // display
+    if (on) { ctx.globalAlpha = 0.25 * p; ctx.fillStyle = '#7dff9a'; ctx.beginPath(); ctx.arc(x, gy + h - 0.27, 0.45, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+    ctx.lineWidth = 0.06; ctx.strokeStyle = '#1d1d1d';                                               // hose to the holstered nozzle
+    ctx.beginPath(); ctx.moveTo(x0 + w, gy + h - 0.1); ctx.quadraticCurveTo(x0 + w + 0.35, gy + 0.6, x0 + w + 0.12, gy + 0.85); ctx.stroke();
+    ctx.fillStyle = '#d9b43a'; ctx.fillRect(x0 + w - 0.02, gy + 0.78, 0.14, 0.2);
+  }
+
+  /** Rock paint mark top y at (m.x, m.z): drawn surface or a boulder top there (whichever is higher). */
+  _markY(m) {
+    let y = this._surfY(m.x, this._d3 ? m.z : null);
+    const dl = this._dynLogs, defs = (this.level && this.level.logDefs) || [];
+    if (dl) for (let i = 0; i < dl.length; i++) {
+      const l = dl[i], d = defs[i] || {}, dx = m.x - l.x;
+      if (!/rock|stone/.test(d.surface || '') || Math.abs(dx) >= l.r || m.z < (d.z0 ?? -9) || m.z > (d.z1 ?? 9)) continue;
+      y = Math.max(y, l.y + Math.sqrt(l.r * l.r - dx * dx));
+    }
+    return y;
+  }
+  /** One paint mark (trail blaze) in local ground units (u = +x, w = across), centred at the origin. */
+  _mark(kind) {
+    const ctx = this.ctx;
+    ctx.fillStyle = kind === 'x' ? '#d8352a' : '#f4f1e6'; ctx.strokeStyle = ctx.fillStyle; ctx.lineCap = 'round';
+    if (kind === 'arrow') { ctx.lineWidth = 0.07; ctx.beginPath(); ctx.moveTo(-0.16, 0.13); ctx.lineTo(0.08, 0); ctx.lineTo(-0.16, -0.13); ctx.moveTo(-0.2, 0); ctx.lineTo(0.08, 0); ctx.stroke(); }
+    else if (kind === 'x') { ctx.lineWidth = 0.07; ctx.beginPath(); ctx.moveTo(-0.13, -0.13); ctx.lineTo(0.13, 0.13); ctx.moveTo(-0.13, 0.13); ctx.lineTo(0.13, -0.13); ctx.stroke(); }
+    else if (kind === 'bar') ctx.fillRect(-0.05, -0.2, 0.1, 0.4);
+    else { ctx.beginPath(); ctx.arc(0, 0, 0.12, 0, TAU); ctx.fill(); }
+    ctx.lineCap = 'butt';
   }
 
   _dynamic(dyn, L) {
@@ -2781,15 +2848,19 @@ export class Renderer {
     });
     // winch anchors: posts along the far edge
     const wn = v.winch;
-    for (const a of L.anchors) add(dm.zA, dm.zA, a.x - 0.2, a.x + 0.2, a.y, () => {
+    for (const a of L.anchors) add(dm.zA, dm.zA, a.x - (a.kind === 'tree' ? 2.1 : 0.2), a.x + (a.kind === 'tree' ? 2.1 : 0.2), a.y, () => {
       this._z(dm.zA);
       const gy = this.groundY(a.x) + laneOffset(T, this.dyZones, a.x, a.y, dm.zA);
-      ctx.lineWidth = 0.22; ctx.strokeStyle = '#5b4026';
-      ctx.beginPath(); ctx.moveTo(a.x, gy - 0.1); ctx.lineTo(a.x, a.y + 0.25); ctx.stroke();
-      const hot = wn.attached && Math.abs(wn.ax - a.x) < 0.01 && Math.abs(wn.ay - a.y) < 0.01;
-      ctx.lineWidth = 0.07; ctx.strokeStyle = hot ? '#ffd23c' : '#e8e2c8';
-      ctx.beginPath(); ctx.arc(a.x, a.y, 0.14, 0, TAU); ctx.stroke();
+      this._anchorArt(a, gy, wn.attached && Math.abs(wn.ax - a.x) < 0.01 && Math.abs(wn.ay - a.y) < 0.01);
     });
+    // refuel zones: a fuel pump on the far edge at the zone's far end (display lit green while filling)
+    for (const q of L.refuel || []) { const x = this._pumpX(q), z = dm.zA - 0.15; add(z, z, x - 0.5, x + 0.6, this.groundY(x), () => {
+      const g = this.groundY(x); this._z(z); this._pump(x, g + laneOffset(T, this.dyZones, x, g, z), v.refuelling && v.x >= q.x0 && v.x <= q.x1); this._z(0);
+    }); }
+    // rock paint marks: flat blazes on the surface (sheared into the ground plane), drawn after the rocks under them
+    for (const m of L.marks || []) { const y = this._markY(m); if (Number.isFinite(y)) add(m.z, m.z, m.x - 0.25, m.x + 0.25, y, () => {
+      this._z(0); ctx.save(); ctx.transform(1, 0, C30, -S30, m.x + m.z * C30, y + 0.012 - m.z * S30); this._mark(m.kind); ctx.restore();
+    }, undefined, true, y - 0.05, y + 0.05); }
     // jerry cans (fuel pickups) standing in their lane until collected
     const cans = L.cans || [], taken = dyn.cans || [];
     for (let i = 0; i < cans.length; i++) if (!taken[i]) {

@@ -289,7 +289,9 @@ export class PhysicsWorld {
     this.rough = buildRough(level.rough);   // spec-00 per-section roughness (rough.js): tyre-lane height offsets, null = none
     // spec-00 level water [{x0, x1, y}] (surface height y; the ground under it keeps its own surface); waterAt(x) = y | null
     this.water = (level.water || []).filter(q => q.x1 > q.x0 && Number.isFinite(q.y)).map(q => ({ x0: q.x0, x1: q.x1, y: q.y })).sort((a, b) => a.x0 - b.x0);
-    this.anchors = (level.anchors || []).map(a => ({ x: a.x, y: a.y, name: a.name || '' }));
+    this.anchors = (level.anchors || []).map(a => ({ x: a.x, y: a.y, name: a.name || '', kind: a.kind || 'post' }));   // kind: post | tree (renderer look)
+    // refuel zones [{x0, x1, rate}] (rate = tank fraction per s): the vehicle fills while parked inside with the engine off (_refuel)
+    this.refuel = (level.refuel || []).filter(q => q.x1 > q.x0).map(q => ({ x0: q.x0, x1: q.x1, rate: q.rate > 0 ? q.rate : TUNING.refuel.rate })).sort((a, b) => a.x0 - b.x0);
     // jerry cans: {x, y, z, fuel (tank fraction)}; the vehicle collects one it drives over (getDynamic().cans = taken flags)
     this.cans = (level.cans || []).map(c => ({ x: c.x, y: c.y ?? 0, z: c.z ?? 0, fuel: c.fuel ?? 0.2, taken: false }));
     this.tank = Math.min(1, Math.max(0.05, level.tank ?? 1));   // starting fill of every truck's tank (fraction)
@@ -1026,6 +1028,8 @@ export class PhysicsWorld {
       trail: { ...TRAIL },
       anchors: this.anchors.map(a => ({ ...a })),
       cans: this.cans.map(c => ({ x: c.x, y: c.y, z: c.z, fuel: c.fuel })),
+      refuel: this.refuel.map(q => ({ ...q })),                         // refuel zones (renderer: pump prop)
+      marks: (L.marks || []).filter(m => Number.isFinite(m.x)).map(m => ({ x: m.x, z: m.z ?? 0, kind: m.kind || 'dot' })),   // rock paint marks (visual only)
       stages: (L.stages || []).map((st, i) => ({ x: st.x, name: st.name || `STAGE ${i + 1}` })),   // trailside posts (renderer)
       surfaces: this.surfaces,
       finish: L.finish || null,

@@ -199,3 +199,37 @@ export function checkEdges(level) {
     return { x: e.x0, ok: !why.length, why };
   });
 }
+
+//   refuel  [{x0, x1, rate?}]  refuel zones: parked inside (< 0.1 m/s) with the engine off, the tank fills at `rate` tank/s
+//           (TUNING.refuel.rate default); starting the engine stops it; the level timer pauses while filling (vehicle.refuelTime)
+/** The refuel zone holding x, or null. */
+export const refuelAt = (level, x) => (level.refuel || []).find(q => x >= q.x0 && x <= q.x1) || null;
+/** Validator for level `refuel`: [{x, ok, why[]}] (x0 < x1, rate > 0 if given). */
+export function checkRefuel(level) {
+  return (level.refuel || []).map(q => {
+    const why = [];
+    if (!(Number.isFinite(q.x0) && Number.isFinite(q.x1) && q.x1 > q.x0)) why.push('x0 < x1');
+    if (q.rate != null && !(q.rate > 0)) why.push(`rate ${q.rate}`);
+    return { x: q.x0, ok: !why.length, why };
+  });
+}
+/** Fuel score reference (tank fractions, hud scoreRun): the starting tank per FUEL_REF_M of trail (never below one tank). */
+export const FUEL_REF_M = 245;
+export const fuelRef = level => (level.tank ?? 1) * Math.max(1, ((level.finish?.x ?? 0) - (level.spawn?.x ?? 0)) / FUEL_REF_M);
+
+//   routes  [{x0, x1, gear?, kmh?, risk?, note?}] or [{x, gear?, kmh?}]  per-x driving hints (content bots; risk / note are
+//           data-only). A span applies over [x0, x1]; a point entry applies from its x to the next point entry. First match wins
+//           (spans before points). gear: H | L+ | L | L- ; kmh: speed cap.
+/** Route hint at x: {gear?, kmh?} or null. */
+export function routeAt(level, x) {
+  const R = level.routes || [];
+  for (const r of R) if (r.x0 != null && x >= r.x0 && x <= r.x1 && (r.gear || r.kmh)) return r;
+  let best = null;
+  for (const r of R) if (r.x0 == null && Number.isFinite(r.x) && r.x <= x && (!best || r.x > best.x)) best = r;
+  return best && (best.gear || best.kmh) ? best : null;
+}
+
+//   marks   [{x, z, kind dot | arrow | x | bar}]  paint marks on rock tops (visual only: trail blazes for the line)
+export const MARK_KINDS = ['dot', 'arrow', 'x', 'bar'];
+//   anchors[].kind  post (default) | tree: drawn as a trunk + canopy with a strap ring at the anchor y (2D + 2.5D)
+//   tutorial true   tutorial level: content tests use the tutorial rules (tests.md)

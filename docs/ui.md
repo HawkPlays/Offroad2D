@@ -9,7 +9,7 @@
 
 ## API
 - `createHud(root, {onRecover, onRestart, onPlayAgain, onMenu, onPause?, ui?, onUi?, onVolume?, cam?, onCam?, onShift?(tick|drive|key)})` → `{state (+gate, range, reverse, ignition, horn), resetControls(), update(v, redline), toast(text | {icon, badge?, val?, tone?, label?}, ms), hint, glow(ids), haptic(kind, k), showFinish(run) → score, showFailed(run), hideFinish, pause(open?), paused, ui, setSteerMode, recenterTilt, dodge, destroy, setRig, setRunInfo, setRepair, setLocked, unlock, setDrive, shiftBlocked, lockEngaged, spot}`.
-- `scoreRun({time, par, fuel, tank, damage})` → {total /1000 = time 400·(par/time) + fuel 300 + condition 300, stars ≥ 850 / ≥ 650}.
+- `scoreRun({time, par, burned, fuel?, tank?, fuelRef?, damage})` → {total /1000 = time 400·(par/time) + fuel 300·(1 − burned/fuelRef) + condition 300, stars ≥ 850 / ≥ 650}. `burned` = `vehicle.fuelUsed` (refuels / repair refills never buy points back; dry = 0); `fuelRef` = `LX.fuelRef(level)` (a tank per 245 m, ≥ 1 tank); no `burned` = legacy tank − fuel. Time = `phys.time − vehicle.refuelTime` (refuel stops pause the level timer); par = level `par` or length / 1.2. The finish FUEL tile still shows fuel left.
 - `createMenu(root, manifest, initial, onStart, onSelect?, {onMenu, blocked?})` → `{…, stage(), setRigs}`.
 
 ## Panels

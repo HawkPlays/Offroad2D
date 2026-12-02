@@ -76,6 +76,8 @@ export const TUNING = {
   //   spinning > airSpin m/s off ground speed (engagement waits). Hard ground: rolling drag × (1 + drag); fuel × fuel;
   //   steering rack slew × rack and a firmer HUD steering feel (+steerLoad): 2WD steers lighter. Traction capacity
   //   (~+40 %) is not a multiplier: it comes from driving the front axle too (tests measure it).
+  // refuel zones (level `refuel` [{x0, x1, rate}]): default rate = tank fraction per s; fills only below vStop m/s, engine off
+  refuel: { rate: 0.08, vStop: 0.1 },
   fourWD: { maxKmh: 72, airSpin: 6, drag: 0.05, fuel: 1.12, rack: 0.85, steerLoad: 0.2 },
 
   // -- diff lockers (F, R). Open = equal split, torque limited by the weaker side (≈ 2·min C); locked = wL = wR (the grippy
@@ -179,7 +181,10 @@ export const TUNING = {
   //   sec      second-order springs (render): antenna whip, cargo crate bounce; chassis acceleration low-passed over accTau s, exaggerated
   //            by antGain / cargoGain (a crawl's 1-3 m/s² must show); smokeLag = exhaust smoke carried-velocity lag (s)
   fx: {
-    camera: { lag: 0.15, zeta: 1, lookBase: 1.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6 },
+    camera: { lag: 0.15, zeta: 1, lookBase: 1.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6,
+      // winch framing: winch in use or an anchor within rope reach -> look-ahead biased so the anchor is on screen (margin m from
+      // the screen edge; the truck keeps truckMargin m from the other edge); eased in / out at anchorRate /s
+      anchorMargin: 1.5, truckMargin: 2.5, anchorRate: 2.5 },
     impact: { minGap: 0.08,
       bump:  { refV: 3,   refI: 300, minK: 0.1, trauma: 0.42, dust: 7, snd: 'bump',  vib: 'thump', vibK: 0.9 },
       droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },

@@ -45,6 +45,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - Every level starts full (no level `tank`, no jerry cans in content; `cans` support kept in code).
 - Spin term ×0.35 while the winch reels in.
 - 0 → `dry` (power 0, `out-of-fuel`). Recover keeps fuel, reset refills.
+- Per-run ledger (never reset by reset / repair; a new run = a new Vehicle): `fuelUsed` (engine burn), `fuelAdded` (refuel zones + cans), `refuelTime` (s filling), `refuelling`; also in `getState()`. Refuel zones: `_refuel` (level-format.md `refuel`), events `refuel-start` / `refuel-full`.
 
 ## Hardcore rules (always on; per truck `hardcore {}` = keys of `DEFAULT_HARDCORE`)
 - Bind: a locked diff on gripping rock (`bindMu`) at high throttle/speed builds axle stress → 1 snaps the shaft (`axle-snap`). No bind load while L- engine drag holds back (gas held on a descent: delivered torque against the drive ≥ half the engine-drag torque).

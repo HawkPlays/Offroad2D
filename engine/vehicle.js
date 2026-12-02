@@ -291,6 +291,9 @@ export class Vehicle {
     this.fuelCfg = { ...DEFAULT_FUEL, ...(cfg.fuel || {}) };
     this.hc = freshDamage();
     this.hc.fuel = phys.tank ?? 1;
+    // per-run fuel ledger (tank fractions; never cleared by reset / repair: a new run builds a new Vehicle): burned by the engine,
+    // added by refuel zones + cans, seconds spent filling (the glue pauses the level timer for them)
+    this.fuelUsed = 0; this.fuelAdded = 0; this.refuelTime = 0; this.refuelling = false;
     this._climb = 0;            // climb angle in the drive direction (deg, + = uphill), set each step
     this._build();
     this._pre = dt => this._preStep(dt);
@@ -822,9 +825,29 @@ export class Vehicle {
       c.taken = true;
       const hc = this.hc, before = hc.fuel;
       hc.fuel = Math.min(1, hc.fuel + c.fuel);
+      this.fuelAdded += hc.fuel - before;
       if (hc.dry && hc.fuel > 0) hc.dry = false;                    // engine still needs the key
       this._event('fuel-can', { amount: hc.fuel - before, fuel: hc.fuel });
     }
+  }
+
+  /** Refuel zones (level `refuel`, phys.refuel): fills at the zone rate while the chassis centre is inside, the truck is stopped
+   *  (< TUNING.refuel.vStop) and the engine is off (not running, not cranking). Starting the engine stops it. */
+  _refuel(dt, on) {
+    const Z = this.phys.refuel, hc = this.hc;
+    let fill = false;
+    if (Z && Z.length && !on && hc.crank <= 0 && hc.fuel < 1) {
+      const p = this.chassis.getPosition(), v = this.chassis.getLinearVelocity();
+      const q = Z.find(q => p.x >= q.x0 && p.x <= q.x1);
+      if (q && Math.hypot(v.x, v.y) < TUNING.refuel.vStop) {
+        const before = hc.fuel;
+        hc.fuel = Math.min(1, hc.fuel + q.rate * dt);
+        this.fuelAdded += hc.fuel - before; this.refuelTime += dt; fill = true;
+        if (hc.dry && hc.fuel > 0) hc.dry = false;                  // engine still needs the key
+        if (hc.fuel >= 1) this._event('refuel-full', { fuel: 1 });
+      }
+    }
+    if (fill !== this.refuelling) { this.refuelling = fill; if (fill) this._event('refuel-start', { fuel: hc.fuel }); }
   }
 
   /** True while the engine runs (not off / stalled / cranking). */
@@ -1583,6 +1606,7 @@ export class Vehicle {
     this.rpm += (tgt - this.rpm) * Math.min(1, dt * (on ? 14 : 6));
     this._hardcore(dt, on);
     this._fuel(dt, on);
+    this._refuel(dt, on);
     this._cans();
     this._impacts(dt);
   }
@@ -1640,7 +1664,9 @@ export class Vehicle {
     const reel = this.winch && this.winch.attached && this.controls.winch ? 0.35 : 1;   // the drum does the pulling: tyres only paddle
     const kr = (this.gears[this.gearKey()] || {}).revFuel ?? 1;   // Low / R redline at the cap: rev term scaled per gear
     const idle = thr <= 0.001 && this.rpm > e.idleRpm * 1.05 ? 0 : F.idle;   // off the gas above idle rpm: overrun fuel cut
+    const before = hc.fuel;
     hc.fuel = Math.max(0, hc.fuel - (idle + F.rev * kr * r * r * thr + F.spin * reel * Math.min(spin / F.spinRef, 1) * thr) * k4 * dt / F.tank);
+    this.fuelUsed += before - hc.fuel;
     if (hc.fuel <= 0) { hc.dry = true; this._event('out-of-fuel'); this._stall('fuel'); }
   }
 
@@ -1786,6 +1812,7 @@ export class Vehicle {
     hs.engineHeat = hc.engine; hs.engineHot = hc.engineHot; hs.stalled = hc.stalled; hs.cranking = hc.crank > 0; hs.noStart = !!hc.noStart;   // last key turn didn't catch (HUD: red KEY)
     hs.engineOff = hc.off && hc.crank <= 0; hs.lugStall = hc.lug; hs.crank = hc.crank > 0 ? 1 - hc.crank / (hc.crankLen || this.hcCfg.crankTime) : 0; hs.crankCoughs = hc.crankCough || 0;
     hs.bog = hc.bog; hs.transTemp = hc.trans; hs.transHot = hc.transHot; hs.body = hc.body; hs.shock = hc.shock; hs.power = this.power ?? 1; hs.misfire = hc.misfire; hs.fuel = hc.fuel; hs.dry = hc.dry;
+    st.fuelUsed = this.fuelUsed; st.fuelAdded = this.fuelAdded; st.refuelTime = this.refuelTime; st.refuelling = this.refuelling;
     st.fuel = hc.fuel;
     hs.water = !!hc.water;                                           // intake went under water (spec-00 flag for the future damage system)
     const wt = this.wet; st.wade = wt && wt.any ? { depth: wt.depth, sub: wt.sub, intake: wt.intake, y: wt.y } : null;   // level water immersion (m per wheel)
