@@ -47,6 +47,7 @@
 - `impact` events {kind bump|droop|rock, wheel, name, speed, impulse, surf}: bump > 1.5 m/s at `variance.bumpEvAt` 0.78 of travel + `bumpV` 1.0 (event only; the bump stop itself engages at `suspension.bumpAt`); droop strap armed by compression > 5 %, fired near 0 when extending > 0.25 m/s; rock vn > 1 m/s per-wheel cooldown.
 
 ## Soft terrain and ruts (`RUT`, `TUNING.dig`)
+- Mud preset "deep" = surface `deepmud` {mu 0.26, rr 0.08, dig 2, split 0.95, drag 0.3, rrSink 0}: `split` = near lane (+z) mu × (1 − split·z/laneZ) (far side grippy: open diffs spin the near tyre away); `drag` = a sunk tyre bulldozes (drag × load × sink/r on the hub, not the spin); `rrSink` per-surface override of `dig.rrSink` (0: the sink drag no longer brakes a spinning tyre = no free open-diff torque). Stopped in it: 2WD / open diffs stuck, 4WD + both lockers reverse out in ~4–5 s (even dug in), momentum in L / L+ passes (test 'deep mud'). Stock `mud` unchanged.
 - Surface `dig` (`/mud|bog/` 1, `/clay/` 0.6) → per-run rut grid `d[i·nz + lane]` (TRAIL.nz lanes, soft flats resampled at `TRAIL.res`).
 - Slip > `RUT.slip` 0.8 digs the lanes under that tyre: `kDig` 0.025 × excess slip × lane dig × load share, ≤ `maxRate` 0.3 m/s; ≤ `maxDepth` 0.35, walls ≤ `wall`, fades at grade `bank`.
 - Rolling resistance ×(1 + 6·sink/r) from `rutDepthAt` under the tyre. Drag sink follows the rut at once, recovers at `dig.recover` 0.05 m/s only when patch slip < 0.8 m/s.
@@ -56,6 +57,7 @@
 - Logs/boulders settle, then bed on a gravity-compensated spring-damper (`hz`/`zeta`, `vhz`, `twist`/`creep`). Keep zeta 0.85 + twist 0.25: stiffer hz/vhz launched a truck off a log in the determinism course.
 - ROCK logs (boulders, ridges) freeze `setStatic()` at their bed pose once sunk (`t.frozen`). Terrain-resting ones sink `embed`×diameter, drop ground collision; never roll away (`free: true` = loose prop).
 - `addBridge(def)`: slack plank chain on a parabola (`BRIDGE.sag`·span, `angDamp`); `bridges[]` {x0,x1,y,rail,planks,joints,intact}.
+- Abutments (`abutGround`, at world build): under each deck end the ground is filled flush with the unloaded deck line (end tangent) for `BRIDGE.abut` 0.8 m into the span (1 cm under the deck at its inner end), then the authored gorge drops: no gap, no rock face under the deck end. Physics lanes, chassis chain and renderer (`getStatic().ground`) all see it. Test 'bridges: every bridge'.
 - `_bridgeCheck`: on the deck faster than `breakSpeed` 9 m/s for `fastTime` 0.6 s (`br.fast`) or a hit > `breakVn` 4.5 → `breakBridge(k,x)` drops the plank nearest the hit, event `bridge-break` {cause speed|impact, v}. Steady crawling never breaks it.
 
 ## Water (`TUNING.water` {grip 0.30, buoy 0.35, cd 2500, cdW 600, maxG 0.5})

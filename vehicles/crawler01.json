@@ -39,8 +39,8 @@
   "fuel": { "tank": 1.1 },
   "brakes": { "torque": 2600 },
   "winch": {
-    "mount": [2.05, 0.05], "maxLength": 16, "minLength": 0.8, "reelSpeed": 0.9,
-    "maxPull": 24000, "breakTension": 40000, "stiffness": 220000, "damping": 15000
+    "mount": [2.05, 0.05], "maxLength": 16, "minLength": 0.8, "reelSpeed": 0.4,
+    "maxPull": 30000, "breakTension": 40000, "stiffness": 220000, "damping": 15000
   },
   "hardcore": { "bogAngle": 22, "tcStallRpm": 2250, "lockSpeed": 5, "transGain": 0.18, "transSteepGain": 1.5 }
 }

@@ -236,8 +236,8 @@
   ],
   "maxLength": 18,
   "minLength": 0.8,
-  "reelSpeed": 1.8,
-  "maxPull": 20000,
+  "reelSpeed": 0.8,
+  "maxPull": 25000,
   "breakTension": 32000,
   "stiffness": 200000,
   "damping": 12000

@@ -38,8 +38,8 @@
   "drivetrain": { "lowRatio": 70, "highRatio": 24.5, "highTorque": 0.952, "lowMult": 3.0, "torqueScale": 1.26, "lowSpeed": 0.35, "lowBrake": 1.5, "efficiency": 0.88, "ranges": { "L+": { "torque": 1.00 }, "L": { "torque": 0.96 }, "L-": { "torque": 0.91 } } },
   "brakes": { "torque": 5800 },
   "winch": {
-    "mount": [2.65, 0.12], "maxLength": 20, "minLength": 0.8, "reelSpeed": 0.8,
-    "maxPull": 36000, "breakTension": 60000, "stiffness": 300000, "damping": 22000
+    "mount": [2.65, 0.12], "maxLength": 20, "minLength": 0.8, "reelSpeed": 0.36,
+    "maxPull": 45000, "breakTension": 60000, "stiffness": 300000, "damping": 22000
   },
   "hardcore": { "bogAngle": 22, "tcStallRpm": 2100, "lockSpeed": 5.5, "transGain": 0.3, "transSteepGain": 2.5 }
 }

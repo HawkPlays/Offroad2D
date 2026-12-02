@@ -37,10 +37,11 @@
 ## Run flow
 - Finish = `x > level.finish.x` (+ `audio.jingle('finish')`). FINISH panel NEXT › = same truck, next manifest level (greyed on the last; key N).
 - Start: `hud.resetControls()` in `start()` + `car.resetControls()` in ctor/`reset()`: 2WD, lockers open, range H, engine off.
-- RESET tap → `recoverRun()` → `recover(0.9, heal)`. Ignored while the truck is in a committed fall (`car.falling`), unless the failed panel is up.
-  - Vehicle `RECOVER`: footprint within `margin` 0.35 m of a log / boulder / wall shelf it overlaps in z → backs off along the trail in 0.25 m steps ≤ 8 m (never onto a bridge span / before spawn) to clear ground at `_surfaceTop` + 0.35 m, else lifts in place.
-  - `grace` 1.5 s after any recover = no impact damage / crash stall. Without it, lifting onto the boulder it hung on slammed it back down (+0.16 body per tap). Test 'recover on a boulder'.
-  - Recovery is unlimited. Recover keeps damage, fuel and z.
+- RESET tap → `recoverRun()` → `recover(0.9, heal)`: frees ANY stuck state (flipped, wedged nose-up, chassis sunk into the ground / a rock, off the edge, stalled). Ignored while the truck is in a committed fall (`car.falling`), unless the failed panel is up.
+  - Vehicle `RECOVER`: z back on the trail (±half), upright on the local grade (≤ `maxGrade` 0.6 rad) with the wheels down `lift` 0.12 m above the highest surface under the footprint (`_topAt`: ground + zone steps, rock polygons, logs / boulders, an intact bridge deck), zero motion, engine started (unless dry).
+  - Footprint within `margin` 0.35 m of a log / boulder / wall shelf it overlaps in z → first backs off along the trail in 0.25 m steps ≤ 8 m (never onto a bridge span / before spawn) to clear ground, else recovers in place.
+  - `grace` 1.5 s after any recover = no impact damage / crash stall. Without it, lifting onto the boulder it hung on slammed it back down (+0.16 body per tap). Tests 'recover on a boulder', 'RESET tap'.
+  - Recovery is unlimited. Recover keeps damage and fuel.
 - FIELD REPAIR (`REPAIR`): heals 0.6 of body/shock/axle-stress (snapped axles stay). Ready at run start, recharges `REPAIR.cool` 120 s of run time after use, not spent with nothing to fix. RESET border amber + fill bar while charging (`hud.setRepair(f)`).
 - HOLD RESET = restart (`reset()`: full repair, refuel). On a level with `checkpoints` hold = respawn at the last checkpoint (level-format.md).
 - No other full restart besides the FINISH/FAILED panels and MENU → LEVELS → START.

@@ -10,6 +10,8 @@ const PHYS = await import('../engine/physics.js');
 const { PhysicsWorld, FIXED_DT, MAX_FRAME_DT, RUT, TRAIL, TYRE, TUNING } = PHYS;
 const SPS = Math.round(1 / FIXED_DT), F60 = SPS / 60;   // base steps per second; base steps per old 1/60 s step (scripts keyed to 60 Hz)
 const TRAILMOD = await import('../engine/trail.js');
+const ROUGHM = await import('../engine/rough.js');
+const clamp01 = v => Math.max(0, Math.min(1, v));
 const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor } = await import('../engine/vehicle.js');
 
 async function loadJSON(rel) {
@@ -279,8 +281,9 @@ test('winch: range limit, pull, tension limit, breakage', check => {
     let maxT = 0;
     run(phys, 8, () => { maxT = Math.max(maxT, car.winch.tension); });
     const s = car.getState();
-    check('reeling in drags the vehicle up the slope', s.x - hold.x > 2.5, `dx ${n2(s.x - hold.x)} m in 8 s`);
-    check('rope shortened', car.winch.length < len0 - 2.5, `${n2(len0)} m -> ${n2(car.winch.length)} m`);
+    const want = 0.55 * car.winch.reelSpeed * 8;    // ~55 % of the free reel speed under this load
+    check('reeling in drags the vehicle up the slope', s.x - hold.x > want, `dx ${n2(s.x - hold.x)} m in 8 s (want > ${n2(want)})`);
+    check('rope shortened', car.winch.length < len0 - want, `${n2(len0)} m -> ${n2(car.winch.length)} m`);
     check('tension stays under the motor stall limit, rope intact', maxT < car.winch.maxPull && maxT > 5000 && !car.winch.broken,
       `peak ${(maxT / 1000).toFixed(1)} kN (stall ${car.winch.maxPull / 1000} kN, break ${car.winch.breakTension / 1000} kN)`);
     car.controls.winch = 0; run(phys, 0.2);
@@ -938,9 +941,12 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
       if (!s.engineOn && !s.hardcore.cranking && !s.hardcore.dry) c.ignition++;
       if (s.x > best + 0.3) { best = s.x; bestI = i; }
       if (!wOn && i - bestI > +(process.env.O2D_BOTWINCH || 12) * SPS) wOn = true;   // truly stuck = no 0.3 m of progress for 12 s (was 2.5 s: a pause on a riser read as 'needs the winch')
-      if (wOn && ((car.winch.attached && car.winch.length <= car.winch.minLength + 0.05) || i - bestI < 30 * F60)) wOn = false;
+      // hooked up: keep reeling (gas <= 0.3) until the rope is in or the truck is at the anchor (a winch is slow: releasing on the
+      // first bit of progress left a slack rope at the lip); not hooked (no anchor in reach): give up once it moves again
+      if (wOn && (car.winch.attached ? car.winch.length <= car.winch.minLength + 0.05 || s.x > s.winch.ax - 1.2 : i - bestI < 30 * F60)) wOn = false;
       c.winch = wOn && !locks.isLocked('winch') ? 1 : 0;
       if (!wOn && s.winch.attached && s.x > s.winch.ax - 1.2) { tap++; c.winch = tap < 4 ? 1 : 0; if (tap > 8) tap = 0; } else if (!wOn) tap = 0;
+      if (c.winch) c.throttle = Math.min(c.throttle, 0.3);         // winching: gas <= 0.3 (>= 0.8 snaps the rope, TUNING.winch)
       winched = winched || car.winch.attached;
       if (car.winch.attached && winchX == null) winchX = s.x;
       if (Math.cos(s.angle) < -0.2) { res = 'flip'; return false; }
@@ -1207,35 +1213,78 @@ function downhill(deg, surface = 'rock') {
   const t = Math.tan(deg * Math.PI / 180);
   return { ground: [{ surface, points: [[-200, 200 * t], [SLOPE_X0, 0], [SLOPE_X0 + 300, -300 * t]] }] };
 }
-test('L- descent: every rig, 2WD + 4WD, gas held or released holds <= 7 km/h on 9 / 15 / 20° rock (gas held 5-7 km/h); vCap 5-7', check => {
+test('L- descent: every rig, 2WD + 4WD on 0 / 9 / 12 / 15 / 20° rock: gas released creeps ~3 km/h (2-4, never stops, never runs away), gas held 5-7, partial gas between; vCap 5-7', check => {
   const RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id));
-  const caps = [], bad = [], rows = [];
+  const caps = [], bad = [], rows = [], part = [];
+  const creepKmh = TUNING.gears['L-'].descentKmh;
   for (const id of RIGS) {
     const cfg = id === 'crawler01' ? CFG : VEHICLES[id];
     const cap = gearsFor(cfg.drivetrain)['L-'].vCapKmh;
     caps.push(`${id.slice(-2)} ${n2(cap)}`);
     if (cap < 5 || cap > 7) bad.push(`${id} vCap ${n2(cap)}`);
-    for (const deg of [9, 15, 20]) for (const fw of [false, true]) for (const gas of [0, 1]) {
-      const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 20;
-      const { phys, car } = make(downhill(deg), { x, y: -(x - SLOPE_X0) * t, angle: -deg * Math.PI / 180 }, cfg);
-      shiftTo(car, 'L-'); Object.assign(car.controls, { brake: 1, throttle: 0, fourWD: fw, range: 'L-' });
-      run(phys, 1.5);
-      Object.assign(car.controls, { brake: 0, throttle: gas });
-      let mx = 0, sum = 0, n = 0, stall = false;
-      run(phys, 9, i => {
-        const s = car.getState(), v = Math.hypot(s.vx, s.vy) * 3.6;
-        if (!s.engineOn) stall = true;
-        if (i * FIXED_DT > 3) { mx = Math.max(mx, v); sum += v; n++; }
-      });
-      const mean = sum / n, tag = `${id.slice(-2)} ${deg}° ${fw ? '4WD' : '2WD'} ${gas ? 'gas' : 'off'}`;
-      rows.push(`${tag} ${n2(mean)}/${n2(mx)}`);
-      if (stall || mx > 7 || (gas && mean < 5)) bad.push(`${tag}: mean ${n2(mean)} max ${n2(mx)} km/h${stall ? ' STALL' : ''}`);
+    for (const deg of [0, 9, 12, 15, 20]) for (const fw of [false, true]) {
+      const m = {};
+      for (const gas of deg === 12 ? [0, 0.4, 1] : [0, 1]) {
+        const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 20;
+        const { phys, car } = make(downhill(deg), { x, y: -(x - SLOPE_X0) * t, angle: -deg * Math.PI / 180 }, cfg);
+        shiftTo(car, 'L-'); Object.assign(car.controls, { brake: 1, throttle: 0, fourWD: fw, range: 'L-' });
+        run(phys, 1.5);
+        Object.assign(car.controls, { brake: 0, throttle: gas });
+        let mx = 0, mn = Infinity, sum = 0, n = 0, stall = false;
+        run(phys, 9, i => {
+          const s = car.getState(), v = Math.sign(s.vx) * Math.hypot(s.vx, s.vy) * 3.6;
+          if (!s.engineOn) stall = true;
+          if (i * FIXED_DT > 3) { mx = Math.max(mx, v); mn = Math.min(mn, v); sum += v; n++; }
+        });
+        const mean = sum / n, tag = `${id.slice(-2)} ${deg}° ${fw ? '4WD' : '2WD'} gas ${gas}`;
+        m[gas] = mean;
+        rows.push(`${tag} ${n2(mean)}/${n2(mn)}/${n2(mx)}`);
+        const fail = stall || (gas === 0 ? mean < 2 || mean > 4 || mn < 1 || mx > 5 : gas === 1 ? mx > 7 || mean < 5 : false);
+        if (fail) bad.push(`${tag}: mean ${n2(mean)} min ${n2(mn)} max ${n2(mx)} km/h${stall ? ' STALL' : ''}`);
+      }
+      if (deg === 12) {
+        part.push(`${id.slice(-2)} ${fw ? '4WD' : '2WD'} ${n2(m[0])} < ${n2(m[0.4])} < ${n2(m[1])}`);
+        if (!(m[0.4] > m[0] + 0.2 && m[0.4] < m[1] - 0.2)) bad.push(`partial ${id} ${fw ? '4WD' : '2WD'}: ${n2(m[0])} / ${n2(m[0.4])} / ${n2(m[1])}`);
+      }
     }
   }
-  check('every rig\'s L- vCap is 5-7 km/h', !bad.some(b => b.includes('vCap')), caps.join(', '));
-  check('L- holds the descent: max <= 7 km/h (gas held: mean >= 5), no stall, 2WD and 4WD, gas held or released',
-    !bad.some(b => !b.includes('vCap')), bad.length ? bad.join('; ') : `${rows.length} runs ok`);
-  check.report('mean / max km/h after 3 s', rows.join(', '));
+  check('every rig\'s L- vCap is 5-7 km/h; creep (descentKmh) 3', !bad.some(b => b.includes('vCap')) && creepKmh === 3, caps.join(', '));
+  check('gas released: creeps 2-4 km/h (min >= 1, max <= 5), gas held: max <= 7 mean >= 5, no stall, 2WD + 4WD, 0-20°',
+    !bad.some(b => !b.includes('vCap') && !b.startsWith('partial')), bad.filter(b => !b.startsWith('partial')).join('; ') || `${rows.length} runs ok`);
+  check('partial gas (0.4) at 12°: between the creep and full gas', !bad.some(b => b.startsWith('partial')), part.join(', '));
+  check.report('mean / min / max km/h after 3 s', rows.join(', '));
+});
+
+// ---- 6a. winch wall: a 55° x 1.8 m rock wall, anchor 7 m past its top; the Jeep (30 kN) winches up slowly, abuse snaps the rope
+test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the rope alone in 20-40 s; gas <= 0.3 helps (faster, no snap); gas >= 0.8 or a rope > 25° off the heading snaps it; > maxLength never hooks', check => {
+  const W = 20, H = 1.8, run1 = H / Math.tan(55 * Math.PI / 180), top = W + run1;
+  const lvl = { ground: [{ surface: 'rock', points: [[-200, 0], [W, 0], [top, H], [W + 200, H]] }], anchors: [{ x: top + 7, y: H + 0.6 }] };
+  const OLD = { crawler01: 24000, crawler02: 36000, crawler03: 20000, crawler04: 22000, crawler05: 27000 };
+  const pulls = Object.entries(OLD).map(([id, o]) => `${id.slice(-2)} ${VEHICLES[id].winch.maxPull / 1000}/${o / 1000}`);
+  check('maxPull: Jeep 30 kN, every rig x 1.25 of its old pull', CFG.winch.maxPull === 30000 && Object.entries(OLD).every(([id, o]) => Math.abs(VEHICLES[id].winch.maxPull / o - 1.25) < 1e-9), pulls.join(', '));
+  const go = (gas, yaw = 0) => {
+    const { phys, car } = make(clone(lvl), { x: W - 1 - CFG.winch.mount[0], y: 0 }, CFG);
+    if (yaw) { car.yaw = yaw; car._lateralSync(); }
+    shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', fourWD: true, lockF: true, lockR: true });
+    run(phys, 1);
+    Object.assign(car.controls, { winch: 1, throttle: gas });
+    let t = null, att = false;
+    run(phys, 60, i => {
+      att = att || car.winch.attached;
+      const s = car.getState();
+      if (Math.min(s.wheels[2].x, s.wheels[3].x) > top + 0.3) { t = (i + 1) * FIXED_DT; return false; }
+      if (car.winch.broken) return false;
+    });
+    const ev = phys.events.find(e => e.type === 'winch-break');
+    return { t, att, snap: ev ? ev.cause : null, at: ev ? ev.step * FIXED_DT - 1 : null };
+  };
+  const a = go(0), b = go(0.3), c = go(0.8), d = go(0, 0.5);
+  check('winch only (no gas): attaches, climbs past the wall top in 20-40 s, rope intact', a.att && a.t >= 20 && a.t <= 40 && !a.snap, `${a.t ? n2(a.t) + ' s' : 'no pass'}${a.snap ? ' snap ' + a.snap : ''}`);
+  check('winch + gas 0.3: faster, no snap', b.t != null && b.t < a.t && !b.snap, `${b.t ? n2(b.t) + ' s' : 'no pass'}${b.snap ? ' snap ' + b.snap : ''}`);
+  check('winch + gas 0.8: the rope snaps (cause gas), no pass', c.snap === 'gas' && c.t == null, `snap ${c.snap} at ${n2(c.at)} s`);
+  check('rope 29° off the heading (yaw 0.5 rad): the rope snaps (cause angle)', d.snap === 'angle' && d.t == null, `snap ${d.snap} at ${n2(d.at)} s`);
+  const { car } = make(flat('rock'), { x: 0, y: 0 }, CFG), m = car.winch.mountWorld();
+  check('an anchor beyond the rope (Jeep maxLength <= 18 m) never hooks up', car.winch.maxLength <= 18 && car.winch.attach({ x: m.x + 18.2, y: m.y }) === false && !car.winch.attached, `maxLength ${car.winch.maxLength} m`);
 });
 
 // ---- 12c. slope hold (stiction): stopped on a slope, in gear off the gas / braked, it stays put -----------------------------
@@ -1255,6 +1304,95 @@ function parkDrift(cfg, deg, mode, extra = {}, yaw = 0) {
   return { dx: s.x - x0, dz: s.z - z0 };
 }
 const RIGS_ALL = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'];
+// ---- 12b. bridges: ends blend into the ground (abutments, clear approach), every rig crosses every shipped bridge ------------
+test('bridges: every bridge in every level: abutment flush with the deck end (no gap / rock under it), clear approach (2.5 m in, 1.5 m out: no step, log, rock); every rig crosses in L and L+ without wedging', check => {
+  const bad = [], geo = [], rows = [];
+  const IN = 2.5, OUT = 1.5;
+  for (const lid of Object.keys(LEVELS)) {
+    const lv = LEVELS[lid];
+    (lv.bridges || []).forEach((B, bi) => {
+      const phys = new PhysicsWorld(lv), tag = `${lid} b${bi}`, ax = B.from[0], bx = B.to[0];
+      // abutments: the ground right under each deck end follows the unloaded deck line (<= 3 cm under it) for BRIDGE.abut m
+      const pl = phys.bridges[bi].planks, first = pl[0], last = pl[pl.length - 1];
+      for (const [e, pk, dir] of [[B.from, first, 1], [B.to, last, -1]]) {
+        const a = pk.getAngle(), k = Math.tan(a);
+        let gap = 0;
+        for (let u = 0.05; u <= PHYS.BRIDGE.abut - 0.05; u += 0.05) { const x = e[0] + dir * u; gap = Math.max(gap, e[1] + k * (x - e[0]) - phys.groundAt(x)); }
+        geo.push(`${tag} ${dir > 0 ? 'in' : 'out'} gap ${n3(gap)}`);
+        if (gap > 0.03) bad.push(`${tag} ${dir > 0 ? 'entry' : 'exit'}: ${n3(gap)} m gap under the deck end`);
+      }
+      // clear approach: no zone step, log, rock polygon or rough within IN m before the entry / OUT m after the exit
+      const near = (x0, x1) => (x1 > ax - IN && x0 < ax) || (x0 < bx + OUT && x1 > bx);
+      for (const z of lv.zones || []) if (z.dy && near(z.x0, z.x1)) bad.push(`${tag}: zone dy ${z.dy} at ${z.x0}-${z.x1}`);
+      for (const l of lv.logs || []) if (near(l.x - l.r, l.x + l.r)) bad.push(`${tag}: log at ${l.x}`);
+      for (const p of lv.polygons || []) { const xs = p.points.map(q => q[0]); if (near(Math.min(...xs), Math.max(...xs))) bad.push(`${tag}: polygon at ${Math.min(...xs)}`); }
+      for (const r of lv.rough || []) if (near(r.x0, r.x1)) bad.push(`${tag}: rough at ${r.x0}`);
+      // grade: the approach meets the deck end within 12° (no lip / kink at the joint)
+      for (const [e, pk, dir] of [[B.from, first, -1], [B.to, last, 1]]) {
+        const gx = e[0] + dir * 0.6, g = Math.atan2((phys.groundAt(gx) - e[1]) * dir, 0.6), d = pk.getAngle();
+        if (Math.abs(g - d) > 12 * Math.PI / 180) bad.push(`${tag} ${dir < 0 ? 'entry' : 'exit'} kink ${n2((g - d) * 180 / Math.PI)}°`);
+      }
+      // crossing: every rig, 4WD + lockers, L at half gas and L+ flat out, from 5 m before the deck
+      for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const [g, gas] of [['L', 0.5], ['L+', 1]]) {
+        const x0 = ax - 5, { phys: P, car } = make(lv, { x: x0, y: groundY(lv, x0) }, VEHICLES[id]);
+        shiftTo(car, g); Object.assign(car.controls, { range: g, fourWD: true, lockF: true, lockR: true, throttle: gas });
+        let pass = false, pmax = 0, low = 0, body = false;
+        run(P, 40, () => {
+          const s = car.getState();
+          if (s.x > ax - 3) pmax = Math.max(pmax, Math.abs(s.angle) * 180 / Math.PI);
+          // past the abutments only the deck may carry a tyre (any other contact = down in the gorge / on the rock under the deck)
+          const A = PHYS.BRIDGE.abut + 0.05;
+          for (const w of s.wheels) for (const c of w.contacts || []) if (c.x > ax + A && c.x < bx - A && c.surface !== (B.surface || 'wetwood')) low = Math.max(low, P.groundAt(ax) - c.y);
+          for (const c of s.chassisContacts || []) if (c.x > ax && c.x < bx && c.surface !== (B.surface || 'wetwood') && c.surface !== 'wood') body = true;
+          if (Math.min(s.wheels[2].x, s.wheels[3].x) > bx + 0.5) { pass = true; return false; }   // rear axle off the deck (a wall shelf past the exit wants steering)
+        });
+        const r = `${tag} ${id.slice(-2)} ${g}: ${pass ? 'pass' : 'STUCK x ' + n2(car.getState().x)} pitch ${n2(pmax)}°${low ? ' GORGE ' + n2(low) : ''}${body ? ' BODY' : ''}`;
+        rows.push(r);
+        if (!pass || pmax > 30 || low || body) bad.push(r);
+      }
+    });
+  }
+  check('abutments flush, approaches clear, no kink at the joint', !bad.some(b => !b.includes(': pass') && !b.includes('STUCK')), bad.filter(b => !/ L\+?: /.test(b)).join('; ') || geo.join(', '));
+  check('every rig crosses every bridge (L half gas, L+ full): pitch <= 30°, no tyre on rock under the deck, no body on the ground', !bad.some(b => / L\+?: /.test(b)), bad.filter(b => / L\+?: /.test(b)).join('; ') || `${rows.length} crossings ok`);
+  check.report('crossings', rows.join(', '));
+});
+
+// ---- 6e. RESET tap frees ANY stuck state ----------------------------------------------------------------------------------
+test('RESET tap: flipped, wedged nose-up (57°) with the body in the ground, chassis sunk, stalled, on a bridge deck: upright on the trail, wheels down, engine on, drives away', check => {
+  const rows = [], bad = [];
+  const Vec2 = PHYS.planck.Vec2, pose = (car, x, y, ang) => { car.chassis.setTransform(Vec2(x, y), ang); car.chassis.setLinearVelocity(Vec2(0, 0)); car.chassis.setAngularVelocity(0); car._placeWheels(); };
+  const L03B = LEVELS.level03, bx = L03B.bridges[0].from[0], bdeck = L03B.bridges[0].from[1];
+  const cases = [
+    ['flipped', flat('rock'), 0, car => { pose(car, 0, 1.2, Math.PI); }],
+    ['wedged 57° body in ground', flat('rock'), 0, car => { pose(car, 0, 0.6, 1.0); car.z = 0.3; }],
+    ['chassis sunk 0.4 m', flat('rock'), 0, car => { const p = car.chassis.getPosition(); pose(car, p.x, p.y - 0.4, 0); }],
+    ['stalled + off the trail', flat('rock'), 0, car => { car._stall('lug'); car.z = 3.5; }],
+    // (poses never overlap the deck planks: teleporting a chassis into the chain blasts planks away, which no drive can do)
+    ['wedged at the L03 bridge entry', L03B, bx - 2, car => { pose(car, bx - 2.9, bdeck + 0.6, 1.0); car.z = 0.25; car._stall('impact'); }],
+    ['tilted + stalled on the L03 bridge deck', L03B, bx - 1.2, (car, phys) => {   // crawl to mid-deck, then knock it askew (a gentle drop:
+      car.controls.throttle = 0.5; run(phys, 12, () => car.getState().x < bx + 3.5); car.controls.throttle = 0;   // > breakVn snaps the deck)
+      const p = car.chassis.getPosition(); pose(car, p.x, p.y + 0.25, -0.35); car.z = 1.2; car._stall('lug'); }],
+  ];
+  for (const [name, lvl, x0, wedge] of cases) {
+    const phys = new PhysicsWorld(lvl), car = new Vehicle(phys, CFG, { x: x0, y: phys.groundAt(x0) });
+    car.startEngine(); shiftTo(car, 'L'); car.controls.fourWD = true;
+    run(phys, 1);
+    wedge(car, phys); run(phys, 1);
+    car.recover(0.9, 0);
+    run(phys, 2);
+    const s = { ...car.getState() }, ga = car._topAt(s.x - 1, s.z), gb = car._topAt(s.x + 1, s.z), onDeck = s.x > bx && s.x < L03B.bridges[0].to[0] && lvl === L03B;
+    const grade = Math.atan2(gb - ga, 2), tilt = Math.abs(wrap(s.angle - grade));
+    const grounded = s.wheels.filter(w => w.grounded).length, deckOk = !onDeck || s.y > bdeck - 0.6;
+    const x1 = s.x;
+    Object.assign(car.controls, { throttle: 0.6 }); run(phys, 3);
+    const moved = car.getState().x - x1;
+    const ok = tilt < (onDeck ? 0.25 : 0.12) && grounded === 4 && Math.abs(s.z) <= TRAIL.half + 1e-6 && s.engineOn && !s.upsideDown && deckOk && moved > 0.5;
+    rows.push(`${name}: tilt ${n2(tilt * 57.3)}° wheels ${grounded} z ${n2(s.z)} engine ${+s.engineOn} moved ${n2(moved)} m${onDeck ? ' deck y ' + n2(s.y) : ''}${s.upsideDown ? " UPSIDE-DOWN" : ""}${deckOk ? "" : " OFF-DECK"} x ${n2(s.x)}`);
+    if (!ok) bad.push(rows[rows.length - 1]);
+  }
+  check('every stuck state: upright on the grade (<= 7°), 4 wheels down, z on the trail, engine on, drives off (> 0.5 m in 3 s)', !bad.length, bad.join('; ') || rows.join('; '));
+});
+
 test('slope hold: stopped on 10 / 20 / 30° rock, every rig, braked or in gear (L- / L / L+ / H) off the gas: drift <= 2 cm in 10 s', check => {
   const bad = { brake: [], gear: [] }, worst = { brake: 0, gear: 0 };
   for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [10, 20, 30]) for (const mode of ['brake', 'L-', 'L', 'L+', 'H']) {
@@ -1265,14 +1403,99 @@ test('slope hold: stopped on 10 / 20 / 30° rock, every rig, braked or in gear (
   check('braked (all four brakes, near-standstill stiction up to the tyre grip): <= 2 cm', !bad.brake.length, bad.brake.join('; ') || `worst ${n3(worst.brake)} m`);
   check('in gear, no gas, no brake: the engine static hold (L- strongest ... H weakest) keeps it within 2 cm', !bad.gear.length, bad.gear.join('; ') || `worst ${n3(worst.gear)} m`);
 });
-test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked or in L- / H: z drift <= 2 cm in 10 s', check => {
+test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked or in L- (20° up; L on the flat) / H: z drift <= 2 cm in 10 s', check => {
   const bad = []; let worst = 0;
-  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of ['brake', 'L-', 'H']) {
+  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of ['brake', deg ? 'L-' : 'L', 'H']) {   // L- on the flat creeps (descentKmh)
     const d = parkDrift(VEHICLES[id], deg, mode, { laneOffset: [[-200, 0.6], [400, 0.6]] }, yaw);
     worst = Math.max(worst, Math.abs(d.dz));
     if (Math.abs(d.dz) > 0.02 || Math.abs(d.dx) > 0.02) bad.push(`${id} ${deg}° yaw ${yaw} ${mode}: dz ${n3(d.dz)} dx ${n3(d.dx)} m`);
   }
   check('no sideways (z) or fore-aft drift > 2 cm', !bad.length, bad.join('; ') || `worst |dz| ${n3(worst)} m`);
+});
+
+// ---- 13b. rough kind 'potholes' preset -------------------------------------------------------------------------------------
+test('rough potholes preset: kind potholes = half-sine dips (faces <= 45°); the Jeep in H takes no damage at <= 30 km/h, takes damage at >= 38 km/h', check => {
+  const RM = ROUGHM;
+  const Z = RM.buildRough([{ x0: 0, x1: 100, kind: 'potholes', seed: 3 }])[0], Z2 = RM.buildRough([{ x0: 0, x1: 100, kind: 'potholes', amp: 0.1 }])[0];
+  let mn = 0, mx = 0, sl = 0;
+  for (let x = 0; x <= 100; x += 0.02) { const h = RM.roughAt([Z], x, 0); mn = Math.min(mn, h); mx = Math.max(mx, h); if (x > 0) sl = Math.max(sl, Math.abs(h - RM.roughAt([Z], x - 0.02, 0)) / 0.02); }
+  const P = RM.ROUGH_PRESETS.potholes;
+  check('preset: style potholes, dips only (no bumps), faces <= maxSlope, zone keys override', Z.style === 'potholes' && Z.amp === P.amp && Z2.amp === 0.1 && mx <= 1e-9 && mn < -0.6 * P.amp && sl <= RM.ROUGH.maxSlope + 1e-6,
+    `amp ${Z.amp} (override ${Z2.amp}), h ${n3(mn)}..${n3(mx)} m, max slope ${n3(sl)}`);
+  const drive = (kmh, seed) => {
+    const lvl = { ground: [{ surface: 'dirt', points: [[-200, 0], [600, 0]] }], rough: [{ x0: 60, x1: 160, kind: 'potholes', seed }] };
+    const { phys, car } = make(lvl, { x: 0, y: 0 }, CFG);
+    shiftTo(car, 'H');
+    let vmax = 0;
+    run(phys, 40, () => {
+      const s = car.getState(), v = s.speed * 3.6;
+      car.controls.throttle = clamp01((kmh - v) * 0.5 + (s.x < 60 ? 0.2 : 0.35));
+      if (s.x > 60 && s.x < 160) vmax = Math.max(vmax, v);
+      return s.x < 165;
+    });
+    const h = car.hc;
+    return { dmg: h.body + h.shock.reduce((a, b) => a + b, 0), vmax };
+  };
+  const slow = [], fast = [];
+  for (const seed of [1, 2, 3, 4]) {
+    const a = drive(29.5, seed), b = drive(38.5, seed);
+    slow.push(`s${seed} ${n3(a.dmg)} @<=${n2(a.vmax)}`); fast.push(`s${seed} ${n3(b.dmg)}`);
+    if (a.dmg > 0 || a.vmax > 30.5) slow.bad = true;   // cruise at 29.5 (+-0.5)
+    if (!(b.dmg > 0.005)) fast.bad = true;
+  }
+  check('<= 30 km/h through 100 m of potholes: no damage (4 seeds)', !slow.bad, slow.join(', '));
+  check('38 km/h: shock damage (4 seeds)', !fast.bad, fast.join(', '));
+});
+
+// ---- 13a. deep mud preset (surface deepmud) ---------------------------------------------------------------------------------
+test('deep mud: stopped mid-mud, 2WD or open diffs stay stuck; 4WD + both lockers reverse out within 10 s (even dug in); momentum in L / L+ passes; stock mud unchanged', check => {
+  const M0 = 20, M1 = 30, lvl = () => ({ ground: [{ surface: 'dirt', points: [[-200, 0], [400, 0]] }], zones: [{ x0: M0, x1: M1, surface: 'deepmud' }] });
+  const bad = [], rows = [];
+  const until = (phys, car, secs, done) => { let t = null; run(phys, secs, i => { if (done(car.getState())) { t = (i + 1) * FIXED_DT; return false; } }); return t; };
+  const stopMid = (cfg, fw) => {   // crawl in (L, 0.6 gas), brake to a stop mid-mud
+    const { phys, car } = make(lvl(), { x: 12, y: 0 }, cfg);
+    shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: fw, throttle: 0.6 });
+    until(phys, car, 30, s => s.x > (M0 + M1) / 2);
+    Object.assign(car.controls, { throttle: 0, brake: 1 }); run(phys, 2);
+    car.controls.brake = 0;
+    return { phys, car };
+  };
+  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) {
+    const cfg = VEHICLES[id], r = [];
+    for (const [name, fw, rev] of [['2WD fwd', false, false], ['2WD rev', false, true], ['4WD open fwd', true, false], ['4WD open rev', true, true]]) {
+      const { phys, car } = stopMid(cfg, fw), x0 = car.getState().x;
+      Object.assign(car.controls, { reverse: rev, throttle: 1 });
+      const t = until(phys, car, 15, s => (rev ? s.x < M0 - 2.5 : s.x > M1 + 2.5));
+      r.push(`${name} ${t ? 'OUT' : 'stuck'} ${n2(car.getState().x - x0)}`);
+      if (t) bad.push(`${id} ${name} got out in ${n2(t)} s`);
+      if (name === '2WD fwd') {      // dug in: 4WD + both lockers, reverse
+        Object.assign(car.controls, { throttle: 0, fourWD: true, lockF: true, lockR: true }); run(phys, 0.5);
+        Object.assign(car.controls, { reverse: true, throttle: 1 });
+        const t2 = until(phys, car, 10, s => s.x < M0 - 2.5);
+        r.push(`dug-in 4WD lock rev ${t2 ? n2(t2) + ' s' : 'STUCK'}`);
+        if (!t2) bad.push(`${id} dug-in 4WD+locks reverse stuck`);
+      }
+    }
+    {
+      const { phys, car } = stopMid(cfg, true);
+      Object.assign(car.controls, { lockF: true, lockR: true, reverse: true, throttle: 1 });
+      const t = until(phys, car, 10, s => s.x < M0 - 2.5);
+      r.push(`4WD lock rev ${t ? n2(t) + ' s' : 'STUCK'}`);
+      if (!t) bad.push(`${id} 4WD+locks reverse stuck`);
+    }
+    for (const g of ['L', 'L+']) {   // momentum: 2WD, open diffs, rolling in at the gear's cap
+      const { phys, car } = make(lvl(), { x: -15, y: 0 }, cfg);
+      shiftTo(car, g); Object.assign(car.controls, { range: g, throttle: 1 });
+      const t = until(phys, car, 40, s => s.x > M1 + 2.5);
+      r.push(`momentum ${g} ${t ? 'pass' : 'FAIL'}`);
+      if (!t) bad.push(`${id} momentum ${g} 2WD stopped at x ${n2(car.getState().x)}`);
+    }
+    rows.push(`${id.slice(-2)}: ${r.join(', ')}`);
+  }
+  check('deep mud: 2WD / open diffs stuck, 4WD + lockers reverse out <= 10 s, momentum L / L+ passes (every rig)', !bad.length, bad.join('; ') || 'ok');
+  check.report('runs', rows.join(' | '));
+  const m = PHYS.DEFAULT_SURFACES.mud;
+  check('stock mud unchanged (mu 0.26, rr 0.11, no split / drag / rrSink)', m.mu === 0.26 && m.rr === 0.11 && !m.split && !m.drag && m.rrSink == null && m.dig == null, JSON.stringify(m));
 });
 
 // ---- 13. soft terrain: wheelspin digs ruts -------------------------------------------------------

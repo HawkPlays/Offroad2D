@@ -17,7 +17,7 @@ const DEG = Math.PI / 180;
 const INF = 1e9;
 // RESET-tap recovery: footprint clear `margin` m of logs / boulders / wall shelves, else back off in `step`s up to `back` m;
 // placed `lift` m above the surface there; `grace` s after any recover: no impact damage / crash stall (the drop back down)
-export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.35, grace: 1.5 };
+export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1.5, maxGrade: 0.6 };   // lift: drop height above the surface; maxGrade: rad
 
 // Steering (2.5D, controls.steer -1 left .. +1 right; a vehicle JSON may tune any key via `steer {}`):
 //   maxYaw    heading limit (rad)        maxSteer  front-wheel angle at full lock (rad)     rack  wheel-angle slew (rad/s)
@@ -459,7 +459,8 @@ export class Vehicle {
     this._4wd = false; this.fourWDPending = false;   // 4WD engaged / requested but waiting (too fast, or a wheel spinning in the air)
     this._lockOut = false; this.lockAuto = false;    // e-locker auto-out above TUNING.locks.offKmh (HUD flashes while requested)
     this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
-    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Th: 0, vHold: 0, Ts: 0, alpha: 0 };   // per-step drive request, applied per sub-step
+    this._drv = { mode: 0, sgn: 1, sRed: 0, sHold: 0, Tw: 0, Tb: 0, Th: 0, vHold: 0, Ts: 0, alpha: 0 };   // per-step drive request, applied per sub-step
+    this._creep = false; this._creepRef = 0;   // L- idle creep (gear descentKmh) state + its easing hold target (rad/s)
   }
 
   /** Chassis z span [lo, hi] at world x for trail pose (z, yaw): centre z + xl·sin yaw ± halfTrack·cos yaw (xl = chassis-local x). */
@@ -879,25 +880,66 @@ export class Vehicle {
     if (this.engineRunning()) this.rpm = this.cfg.engine.idleRpm;
   }
 
-  /** Recover in place: set the vehicle upright, `lift` metres above where it is. `heal` 0..1 = fraction of the body / shock /
-   *  axle-stress damage repaired (HUD RESET tap = 0.5; a snapped axle stays snapped, only hold-RESET fixes that). */
+  /** RESET tap: frees the truck from ANY stuck state (flipped, wedged nose-up, chassis sunk into the ground / a rock, hanging
+   *  off the edge): z back on the trail, upright on the local grade with its wheels down just above the highest surface under
+   *  its footprint (ground + zone steps, rock polygons, logs / boulders, an intact bridge deck), zero motion, engine running
+   *  (unless the tank is dry). Hung up ON / against a rock, log or wall shelf it backs off along the trail to the nearest
+   *  clear footprint (_recoverX; lifting in place dropped it straight back onto the obstacle). `lift` (m) = the old in-place
+   *  lift: the drop is now RECOVER.lift above the surface whatever it is. `heal` 0..1 = fraction of the body / shock /
+   *  axle-stress damage repaired (a snapped axle stays snapped, only hold-RESET fixes that). */
   recover(lift = 0.9, heal = 0) {
-    const p = this.chassis.getWorldCenter(), down = this.fell || this.offEdge || Math.abs(this.roll) > 0.05;
+    const p = this.chassis.getWorldCenter();
     this.hc.rolled = false;
     if (heal > 0) {
       const hc = this.hc, k = 1 - Math.min(1, heal);
       hc.body *= k; for (let i = 0; i < 4; i++) hc.shock[i] *= k;
       for (let i = 0; i < 2; i++) if (!hc.axleBroken[i]) hc.axle[i] *= k;
     }
-    // keeps the trail position z; off the edge it comes back onto the trail (z within half) at the ground there.
-    // Hung up ON / against a rock, log or wall shelf: lifting in place dropped it straight back onto the obstacle (chassis
-    // slam = damage + crash stall, stuck again: mashing RESET only wrecked the truck). Then it backs off along the trail to
-    // the nearest spot whose footprint is clear of it (a short run-up to try another line) at the surface there.
-    const zc = down ? clamp(this.z, -TRAIL.half, TRAIL.half) : this.z, xb = this._recoverX(p.x, zc);
-    if (xb != null) this._teleport(xb, this._surfaceTop(xb, zc) + RECOVER.lift, 0);
-    else this._teleport(p.x, down ? this.phys.groundAt(p.x) + lift : p.y - this.rideOffset + lift, 0);
+    const zc = clamp(this.z, -TRAIL.half, TRAIL.half), x = this._recoverX(p.x, zc) ?? p.x;
+    this.z = zc;
+    const P = this.phys, ga = this._topAt(x - 1, zc), gb = this._topAt(x + 1, zc);
+    const ang = clamp(Math.atan2(gb - ga, 2), -RECOVER.maxGrade, RECOVER.maxGrade), t = Math.tan(ang);
+    const [e0, e1] = this._extent(), hw = this.halfTrack;
+    let y = -INF;                                                      // highest surface point relative to the grade line
+    for (let i = 0; i <= 16; i++) {
+      const xs = x + e0 + (e1 - e0) * i / 16;
+      for (const zz of [zc - hw, zc, zc + hw]) y = Math.max(y, this._topAt(xs, zz) - t * (xs - x));
+    }
+    if (!(y > -INF / 2)) y = P.groundAt(x);
+    this._teleport(x, y + RECOVER.lift, ang);
+    for (const w of this.wheels) { w.body.setLinearVelocity(Vec2(0, 0)); w.body.setAngularVelocity(0); }
     this._edgeClear();
+    if (!this.engineRunning()) this.startEngine();                   // running again (a dry tank stays dead)
     this._grace = RECOVER.grace;                                     // the drop back onto the trail never damages / stalls
+  }
+
+  /** Highest solid surface at (x, trail z) for a recover: ground + zone step (laneOffset), rock polygons, logs / boulders whose
+   *  z span covers z, and an intact bridge deck. */
+  _topAt(x, z) {
+    const P = this.phys, g = P.groundAt(x);
+    let y = g > -INF / 2 ? g + laneOffset(TRAIL, P.dyZones, x, g, z) : -INF;
+    for (const pg of P.level.polygons || []) {
+      if (pg.lane === 'near' && z < 0 || pg.lane === 'far' && z > 0) continue;
+      const q = pg.points;
+      for (let i = 0; i < q.length; i++) {
+        const a = q[i], b = q[(i + 1) % q.length];
+        if ((a[0] - x) * (b[0] - x) > 0 || a[0] === b[0]) continue;
+        y = Math.max(y, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]));
+      }
+    }
+    for (const b of P.logs) {
+      const u = b.getUserData(), q = b.getPosition(), r = u.r || 0, dx = x - q.x;
+      if (!(r > 0) || Math.abs(dx) >= r || (u.zs && (z < u.zs.lo || z > u.zs.hi))) continue;
+      y = Math.max(y, q.y + Math.sqrt(r * r - dx * dx));
+    }
+    for (const br of P.bridges || []) {
+      if (!br.intact || x < br.x0 || x > br.x1) continue;
+      for (const pk of br.planks) {
+        const q = pk.getPosition(), a = pk.getAngle(), u = pk.getUserData(), c = Math.cos(a), lx = (x - q.x) / c;
+        if (Math.abs(lx) <= u.hw) y = Math.max(y, q.y + Math.tan(a) * (x - q.x) + u.hh / c);
+      }
+    }
+    return y;
   }
 
   /** Checkpoint snapshot (level `checkpoints`, spec-00): chassis x, every hardcore value except the engine's run state (fuel,
@@ -974,17 +1016,6 @@ export class Vehicle {
       if (this.phys.groundAt(xb) > -INF / 2 && !this._recoverHit(xb, z)) return xb;
     }
     return null;
-  }
-
-  /** Highest trail surface (authored ground + zones at z) under the truck's footprint at chassis x. */
-  _surfaceTop(x, z) {
-    const P = this.phys, [e0, e1] = this._extent(), Z = P.dyZones, hw = this.halfTrack;
-    let y = -INF;
-    for (let t = 0; t <= 8; t++) {
-      const xs = x + e0 + (e1 - e0) * t / 8, g = P.groundAt(xs);
-      for (const zz of [z - hw, z + hw]) y = Math.max(y, g + laneOffset(TRAIL, Z, xs, g, zz));
-    }
-    return y;
   }
 
   destroy() {
@@ -1178,6 +1209,15 @@ export class Vehicle {
     // descent governor (gear holdG, L- = hill-descent control): running engine in gear only; holds the cap, never brakes below it
     D.Th = on && connected ? Math.max(Tb, (gear.holdG || 0) * this.weight * cfg.wheels.radius) : Tb;
     D.vHold = on && connected && gear.holdG ? kmh(gear.vCapKmh) / cfg.wheels.radius : 0;
+    // L- idle creep (gear descentKmh): off the gas the shaft is driven / held at the creep speed; stopped pointing uphill
+    // (climb > creepUpDeg) it hands over to the static hold (staticG), and takes over again once level / downhill
+    const sCreep = gear.descentKmh ? kmh(gear.descentKmh) / cfg.wheels.radius : 0;
+    const winchIn = !!(this.winch && this.winch.attached && this.winch.reel > 0);
+    if (!(sCreep > 0 && on && connected && !this.reverse && brk <= 0.05 && !winchIn)) this._creep = false;
+    else if (a > 0.001 || this._climb <= gear.creepUpDeg) this._creep = true;
+    else if (this._creep && shaft * cfg.wheels.radius < kmh(0.3)) this._creep = false;   // stalled on a climb: static hold
+    if (!this._creep || a > 0.001) this._creepRef = Math.max(sCreep, Math.abs(shaft));
+    else this._creepRef = Math.max(sCreep, Math.min(this._creepRef, Math.max(shaft, 0) + 0.5 * sCreep) - (gear.descentDecel || 0) * 9.81 / cfg.wheels.radius * dt);
     // static hold in gear off the gas (TUNING gears staticG): the driven wheels' joint motors near standstill (wheel loop below)
     D.Ts = connected && gear.staticG ? Math.max(Tb, gear.staticG * this.weight * cfg.wheels.radius) : Tb;
     if (on && a > 0.001 && connected) {
@@ -1185,9 +1225,14 @@ export class Vehicle {
       let sRed = Math.min(e.redlineRpm * Math.PI / 30 / G, kmh(gear.vCapKmh) / cfg.wheels.radius);
       if (low) {                      // pedal span: idle .. the cap (= redline)
         const sIdle = e.idleRpm * Math.PI / 30 / G;
-        sRed = Math.min(sRed, sIdle + Math.max(0, sRed - sIdle) * Math.pow(a, LOW_PEDAL));
+        sRed = Math.max(Math.min(sRed, sIdle + Math.max(0, sRed - sIdle) * Math.pow(a, LOW_PEDAL)), this.reverse ? 0 : sCreep);
       }
       D.mode = 1; D.sgn = sgn; D.sRed = sRed; D.Tw = Tw; D.alpha = Te / (e.inertia * G);   // free-rev shaft acceleration
+      D.sHold = sRed;
+    } else if (this._creep) {         // L- idle creep: drive up to creepG toward the creep speed; hold back at the easing target
+      const Tc = (gear.creepG || 0) * this.weight * cfg.wheels.radius;
+      D.mode = 1; D.sgn = 1; D.sRed = sCreep; D.Tw = Tc; D.sHold = this._creepRef;
+      D.alpha = power * torqueAt(e.torqueCurve, e.idleRpm) / (e.inertia * G);
     } else D.mode = 0;
     if (hc.crank > 0) this._rpmTarget = e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
     else if (!this.engineRunning()) this._rpmTarget = 0;
@@ -1233,11 +1278,19 @@ export class Vehicle {
         else if (this.phys.digOf(surf) > 0) {                         // drag sink: up with the rut at once, slow recovery when not spinning
           const d = this.phys.rutDepthAt(w.body.getPosition().x, w.z), s0 = w.sink || 0;
           w.sink = d >= s0 ? d : Math.abs(w.tire.slip || 0) >= T.dig.slip0 ? s0 : Math.max(d, s0 - T.dig.recover * dt);
-          rr *= 1 + T.dig.rrSink * w.sink / R;
+          rr *= 1 + (this.phys.surface(surf).rrSink ?? T.dig.rrSink) * w.sink / R;   // deep mud: rrSink 0 (its sink drags the hub)
         }
         else w.sink = 0;
       } else w.sink = 0;
       w.rr = rr;
+      // surface `drag` (deep mud): a sunk tyre bulldozes mud, drag x load x sink / r against the hub's motion along the ground
+      // (on the hub, not the spin: an open diff's spinning tyre gets no free torque from it); near-Coulomb below 3 cm/s
+      const sd = surf && w.sink > 0 ? this.phys.surface(surf).drag : 0;
+      if (sd > 0 && recs.length) {
+        const n = recs[0], tx = n.ny, ty = -n.nx, v = w.body.getLinearVelocity(), vt = v.x * tx + v.y * ty;
+        const F = -sd * w.load * Math.min(1, w.sink / R) * clamp(vt / 0.03, -1, 1);
+        w.body.applyForce(Vec2(F * tx, F * ty), w.body.getWorldCenter(), true);
+      }
       // brake stiction (TUNING.stiction): near standstill the brake holds up to the tyre's own grip (x brakeK): no creep
       let Tbr = brake * cfg.brakes.torque * w.brakeBias;
       if (brake > 0) {
@@ -1265,6 +1318,23 @@ export class Vehicle {
     if (!down && this._winchDown && this._winchWasAttached && this._winchSteps < 0.25) wn.detach();   // tap < 0.25 s
     wn.reel = down && wn.attached ? 1 : 0;
     this._winchDown = down;
+    this._winchSnap(dt, pedal);
+  }
+
+  /** Winch abuse (TUNING.winch): reeling in with the gas >= snapGas, or under load (> snapLoad x maxPull) with the rope > snapDeg
+   *  off the heading (plan view: anchor at trail z 0 vs the bumper's z), for snapTime s snaps the rope (winch-break, cause gas | angle). */
+  _winchSnap(dt, pedal) {
+    const wn = this.winch, W = TUNING.winch;
+    if (!wn.attached || wn.reel <= 0) { this._snapT = 0; return; }
+    const m = wn.mountWorld(), a = wn.anchorWorld(), arm = this.cfg.winch.mount[0] - this._rearLx;
+    const mz = this.z + Math.sin(this.yaw) * arm, d = Math.atan2(-mz, Math.max(1e-3, Math.abs(a.x - m.x))) - this.yaw, off = Math.abs(Math.atan2(Math.sin(d), Math.cos(d)));
+    const cause = pedal >= W.snapGas ? 'gas' : off > W.snapDeg * Math.PI / 180 && wn.tension >= W.snapLoad * wn.maxPull ? 'angle' : null;
+    this._snapT = cause ? (this._snapT || 0) + dt : 0;
+    if (this._snapT < W.snapTime) return;
+    this._snapT = 0;
+    const T = wn.tension;
+    wn.detach(); wn.broken = true; wn.peakTension = Math.max(wn.peakTension, T);
+    this._event('winch-break', { tension: T, cause, deg: off * 180 / Math.PI });
   }
 
   /** Chassis box (chassis-local bounding box of every chassis part) + the air intake height (cfg.intakeY, default box top). */
@@ -1396,7 +1466,7 @@ export class Vehicle {
       // gas on: up to Tw forward; past the ceiling (downhill / gas eased) the engine holds back with its engine braking
       dl.minImp = sg > 0 ? -D.Tb * h : -D.Tw * h;
       dl.maxImp = sg > 0 ? D.Tw * h : D.Tb * h;
-      dl.holdW = D.Th > D.Tb ? D.sRed : 0; dl.holdSgn = sg; dl.holdImp = D.Th * h;   // past the ceiling: the governor budget
+      dl.holdW = D.Th > D.Tb ? D.sHold : 0; dl.holdSgn = sg; dl.holdImp = D.Th * h;   // past the ceiling: the governor budget
     } else {
       dl.target = 0; dl.initImp = 0; dl.minImp = -D.Tb * h; dl.maxImp = D.Tb * h;   // off the gas: in-gear engine braking toward a stop
       // descent governor off the gas: where brakeG cannot stop it (steep descent), the driven shaft is held at vCap

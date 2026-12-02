@@ -5,7 +5,9 @@
 //     amp       peak height (m, 0.02-0.30)            wave   dominant spacing (m, 0.4-3.0)
 //     laneBias  0 = both lanes identical bumps ... 1 = fully independent far / near lanes (cross-axle articulation); default 0.5
 //     style     wave (smooth rolling value noise, +-amp) | lumps (rock-like half-sine bumps 0.3-1.0 x wave wide, random gaps)
-//               | roots (narrow 0.15-0.3 m ridges, <= amp); default wave
+//               | roots (narrow 0.15-0.3 m ridges, <= amp) | potholes (half-sine dips, <= amp deep, flat road between);
+//               default wave. Preset: `{kind: 'potholes'}` = style potholes with the POTHOLES amp / wave (tuned to the Jeep: no
+//               damage at <= 30 km/h, damage from 38 km/h); amp / wave / laneBias given in the zone still win
 //     seed      integer; same seed + input = same heights on every run / device (integer PRNG + arithmetic only: no Math.random,
 //               no trig)
 //   Edges fade in / out over ROUGH.fade (1.5 m): no steps. Every generated face is clamped to <= ROUGH.maxSlope (tan 45° minus a
@@ -17,7 +19,9 @@
 import { TRAIL } from './trail.js';
 import { TUNING } from './tuning.js';
 
-export const ROUGH = { fade: 1.5, maxSlope: 0.9, tol: 0.01, cell: 0.05, zFade: 0.3, crestMin: 0.35, styles: ['wave', 'lumps', 'roots'] };
+// rough zone presets (`kind`): defaults under the zone's own keys
+export const ROUGH_PRESETS = { potholes: { style: 'potholes', amp: 0.215, wave: 1.2, laneBias: 0.3 } };
+export const ROUGH = { fade: 1.5, maxSlope: 0.9, tol: 0.01, cell: 0.05, zFade: 0.3, crestMin: 0.35, styles: ['wave', 'lumps', 'roots', 'potholes'] };
 
 /** Deterministic 32-bit PRNG (mulberry32) -> [0, 1). */
 export function rng(seed) {
@@ -56,6 +60,17 @@ function profile(Z, n, dx, salt) {
     for (let i = 0; i < n; i++) { const x = i * dx; h[i] = A * (0.68 * vnoise(x / W + o, s) + 0.32 * vnoise(x / (W * 0.43) + o * 1.7 + 11, s + 1)); }
     return h;
   }
+  // potholes: half-sine DIPS 0.8-1.0 x wave wide and 0.85-1 x amp deep (even: a clear speed threshold), 2-4 x wave of road between (each hole hit on its own)
+  if (Z.style === 'potholes') {
+    let x = 0.5 * W * R();
+    while (x < len) {
+      const w = W * (0.95 + 0.05 * R()), D = A;
+      const i0 = Math.max(0, Math.floor(x / dx)), i1 = Math.min(n - 1, Math.ceil((x + w) / dx));
+      for (let i = i0; i <= i1; i++) { const v = -D * hsin((i * dx - x) / w); if (v < h[i]) h[i] = v; }
+      x += w + W * (2 + 2 * R());
+    }
+    return h;
+  }
   // lumps: half-sine rock bumps of random width 0.3-1.0 x wave and height 0.55-1 x amp, with random gaps; roots: narrow ridges
   // 0.15-0.3 m wide, 0.4-1 x amp high, spaced ~0.6-1.4 x wave
   const roots = Z.style === 'roots';
@@ -86,7 +101,8 @@ function lipschitz(h, dx, k) {
 export function buildRough(defs) {
   if (!Array.isArray(defs) || !defs.length) return null;
   const out = [];
-  for (const d of defs) {
+  for (const d0 of defs) {
+    const d = d0 && ROUGH_PRESETS[d0.kind] ? { ...ROUGH_PRESETS[d0.kind], ...d0 } : d0;
     const x0 = +d.x0, x1 = +d.x1;
     if (!(x1 > x0)) continue;
     const Z = { x0, x1, amp: clampNum(d.amp, 0, 0.3, 0.1), wave: clampNum(d.wave, 0.4, 3, 1.2), b: clampNum(d.laneBias, 0, 1, 0.5),

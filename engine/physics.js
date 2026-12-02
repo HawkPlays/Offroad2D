@@ -31,6 +31,9 @@ export const DEFAULT_SURFACES = {
   wood:    { mu: 0.60, rr: 0.020, color: '#9a7850' },
   ice:     { mu: 0.08, rr: 0.010, color: '#bcd9e6' },
   berm:    { mu: 0.72, rr: 0.085, color: '#8a6a43', dig: 0 },   // soft dirt trail-edge berms (TRAIL)
+  // mud preset "deep": near lane softer (split), digs 2x, a sunk tyre bulldozes (drag x load x sink / r on the hub, rrSink 0):
+  // stopped in it, 2WD or open diffs stay stuck; 4WD + both lockers reverse out; momentum in L / L+ carries through
+  deepmud: { mu: 0.26, rr: 0.08, color: '#3a2a1e', dig: 2, split: 0.95, drag: 0.3, rrSink: 0 },
 };
 
 const INF = 1e9;
@@ -70,7 +73,9 @@ export const RUT = { res: 0.25, maxDepth: 0.35, slip: TUNING.dig.slip0, rate: TU
 //   faceMu / faceNy  tyre friction cap on a partial-width boulder (rock log with z0 / z1) where the contact normal is
 //            steeper than |ny| < faceNy: its flank cannot be climbed or launched off, only driven around
 // timber bridges: sag x span (slack chain), rail = |z| of the rope rails (tyre walls), plank angular damping, breaking
-export const BRIDGE = { sag: 0.03, rail: 1.85, angDamp: 0.25, breakSpeed: 9.0, fastTime: 0.6, breakVn: 4.5 };   // sturdy (2026-11-24 r3): only a hard slam (4.5 m/s) or a near-flat-out run (32 km/h held 0.6 s) breaks it
+// abut: the ground under each deck end is filled flush with the unloaded deck line this far into the span (abutGround), so a
+// sagging deck end or a tyre between plank and bank finds solid ground (no gap, no rock face under the deck end)
+export const BRIDGE = { sag: 0.03, rail: 1.85, angDamp: 0.25, breakSpeed: 9.0, fastTime: 0.6, breakVn: 4.5, abut: 0.8 };   // sturdy (2026-11-24 r3): only a hard slam (4.5 m/s) or a near-flat-out run (32 km/h held 0.6 s) breaks it
 // tyre bite vs wheelspin: planck friction is Coulomb (the same mu sticking or sliding), so a spinning tyre pulled as hard as
 // a gripping one and feathering the gas earned nothing. Real tread grips best near zero slip; a spinning carcass polishes
 // rock / rolls loose stones and loses bite. Tyre mu x (1 − loss · smoothstep((slip − s0) / (s1 − s0))), slip = the tyre's
@@ -92,6 +97,42 @@ function resample(pts, res, need) {
     out.push(b);
   }
   return out;
+}
+
+/** Bridge abutments: each bridge end's unloaded deck line (the chain parabola's end tangent, as addBridge lays it) is filled
+ *  down to the ground for BRIDGE.abut m into the span, sitting 1 cm under the deck at its inner end, then the authored gorge
+ *  takes over (a near-vertical drop). Returns new runs (same order / surfaces); levels without bridges are returned as-is. */
+export function abutGround(runs, bridges) {
+  if (!Array.isArray(bridges) || !bridges.length) return runs;
+  const A = BRIDGE.abut, ends = [];
+  for (const b of bridges) {
+    if (!b || !b.from || !b.to) continue;
+    const ax = b.from[0], ay = b.from[1], bx = b.to[0], by = b.to[1], span = Math.hypot(bx - ax, by - ay);
+    if (!(span > 2 * A)) continue;
+    const ux = (bx - ax) / span, uy = (by - ay) / span, s4 = 4 * (b.sag ?? BRIDGE.sag * span), d = Math.sign(bx - ax) || 1;
+    ends.push({ x: ax, y: ay, dir: d, k: (by - ay - ux * s4) / (bx - ax + uy * s4) });
+    ends.push({ x: bx, y: by, dir: -d, k: (by - ay + ux * s4) / (bx - ax - uy * s4) });
+  }
+  if (!ends.length) return runs;
+  return runs.map(r => {
+    let pts = r.points;
+    if (!pts || pts.length < 2) return r;
+    for (const e of ends) {
+      const xf = e.x + e.dir * A, lo = Math.min(e.x, xf), hi = Math.max(e.x, xf);
+      if (hi <= pts[0][0] || lo >= pts[pts.length - 1][0]) continue;
+      const at = x => { for (let i = 1; i < pts.length; i++) { const a = pts[i - 1], c = pts[i]; if (x >= a[0] && x <= c[0]) return c[0] > a[0] ? a[1] + (c[1] - a[1]) * (x - a[0]) / (c[0] - a[0]) : Math.max(a[1], c[1]); } return null; };
+      const line = x => e.y + e.k * (x - e.x) - 0.01 * Math.abs(x - e.x) / A;
+      const xo = xf + e.dir * 0.02, yo = at(xo);
+      if (yo == null || at(xf) == null) continue;
+      const fill = pts.filter(p => p[0] > lo && p[0] < hi).map(p => [p[0], Math.max(p[1], line(p[0]))]);
+      const inner = e.dir > 0 ? [...fill, [xf, Math.max(at(xf), line(xf))], [xo, yo]] : [[xo, yo], [xf, Math.max(at(xf), line(xf))], ...fill];
+      const before = pts.filter(p => p[0] <= Math.min(lo, xo) + (e.dir > 0 ? 1e-9 : -1e-9) && (e.dir > 0 ? p[0] <= e.x : p[0] < xo));
+      const after = pts.filter(p => (e.dir > 0 ? p[0] > xo : p[0] >= e.x));
+      if (e.dir > 0) pts = [...before, ...inner, ...after];
+      else pts = [...pts.filter(p => p[0] < xo), ...inner, ...after];
+    }
+    return pts === r.points ? r : { ...r, points: pts };
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -271,7 +312,8 @@ export class PhysicsWorld {
     this._dig = [];        // per-step [patch, wheelBody, contactRec, tire] quads from _preSolve
     this._digOf = {};      // surface name -> dig factor
     this._touched = []; this._cp = Vec2(0, 0); this._zero = Vec2(0, 0);
-    this._buildGround(level.ground || []);
+    this._ground = abutGround(level.ground || [], level.bridges);   // bridge abutments: deck ends blend into the bank
+    this._buildGround(this._ground);
     this._buildPolygons(level.polygons || []);
     for (const l of (level.logs || [])) this.addLog(l);
     for (const b of (level.bridges || [])) this.addBridge(b);
@@ -711,7 +753,11 @@ export class PhysicsWorld {
     }
     const z = o.tire ? o.tire.z : null;
     const name = s.terrain ? this.surfaceAt(s.surface, px, py, z, !!s.lane) : s.surface;
-    let mu = this.surface(name).mu * (o.tire ? o.tire.grip : (o.bodyMu ?? 0.5));
+    const sf = this.surface(name);
+    let mu = sf.mu * (o.tire ? o.tire.grip : (o.bodyMu ?? 0.5));
+    // surface `split` (deep mud): the near lane (+z) is softer than the far one, mu x (1 - split·z/laneZ) (clamped): an open diff
+    // spins its near-side tyre away, a locker pulls with the far side
+    if (sf.split && z != null) mu *= 1 - sf.split * Math.max(-1, Math.min(1, z / TUNING.terrain.laneZ));
     if (o.tire) {                                                      // slip curve f(λ) (TUNING.slip): per tyre, once per sub-step
       const t = o.tire;
       if (t.kt) { contact.o2dK = t.kt; contact.o2dC = t.ct; contact.o2dD = t.tMax; }   // tyre spring (Part 2): soft contact (planck patch)
@@ -970,7 +1016,7 @@ export class PhysicsWorld {
     const L = this.level;
     return {
       name: L.name || '', scenery: L.scenery || null,
-      ground: (L.ground || []).map((r, i) => ({ surface: r.surface || 'dirt', points: this._lay[i] || r.points })),   // TRAIL.res resample
+      ground: this._ground.map((r, i) => ({ surface: r.surface || 'dirt', points: this._lay[i] || r.points })),   // TRAIL.res resample
       polygons: (L.polygons || []).map(p => ({ surface: p.surface || 'rock', points: p.points, lane: p.lane || 'both' })),
       zones: Object.assign(this.zones.map(z => ({ ...z })), { camber: this.camber }),
       camber: this.camber,
