@@ -946,7 +946,7 @@ test('content: manifest entries load and settle; 4-stage continuous trails are c
       if (wOn && (car.winch.attached ? car.winch.length <= car.winch.minLength + 0.05 || s.x > s.winch.ax - 1.2 : i - bestI < 30 * F60)) wOn = false;
       c.winch = wOn && !locks.isLocked('winch') ? 1 : 0;
       if (!wOn && s.winch.attached && s.x > s.winch.ax - 1.2) { tap++; c.winch = tap < 4 ? 1 : 0; if (tap > 8) tap = 0; } else if (!wOn) tap = 0;
-      if (c.winch) c.throttle = Math.min(c.throttle, 0.3);         // winching: gas <= 0.3 (>= 0.8 snaps the rope, TUNING.winch)
+      if (c.winch) c.throttle = Math.min(c.throttle, 0.3);         // winching: gas <= 0.3 (a careful driver: no slack / shock load)
       winched = winched || car.winch.attached;
       if (car.winch.attached && winchX == null) winchX = s.x;
       if (Math.cos(s.angle) < -0.2) { res = 'flip'; return false; }
@@ -1207,56 +1207,58 @@ test('drivetrain defaults 2WD/H; L+ / L / L- capped 15 / 10 / 6.2 km/h (= redlin
   }
 });
 
-// ---- 12b. L- descent governor (hill-descent control) ---------------------------------------------------------------------
+// ---- 12b. L- engine braking: idle governor + rpm-rising engine drag (no target-speed hold) -----------------------------------
 /** A constant rock DOWNHILL (+x) of `deg` from x = SLOPE_X0. */
 function downhill(deg, surface = 'rock') {
   const t = Math.tan(deg * Math.PI / 180);
   return { ground: [{ surface, points: [[-200, 200 * t], [SLOPE_X0, 0], [SLOPE_X0 + 300, -300 * t]] }] };
 }
-test('L- descent: every rig, 2WD + 4WD on 0 / 9 / 12 / 15 / 20° rock: gas released creeps ~3 km/h (2-4, never stops, never runs away), gas held 5-7, partial gas between; vCap 5-7', check => {
+test('L- descent: every rig, 2WD + 4WD, gas off on 0 / 5 / 12 / 20° rock: idle creep ~1 km/h on the flat, speed rises steadily with grade (~2.5 / ~4.5 / ~redline 6.2), 30° passes redline (needs the brake); gas = plain throttle (full = redline, no hold, no floor)', check => {
   const RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id));
-  const caps = [], bad = [], rows = [], part = [];
-  const creepKmh = TUNING.gears['L-'].descentKmh;
+  const bad = [], rows = [], gasRows = [];
+  const BAND = { 0: [0.5, 1.5], 5: [1.8, 3.2], 12: [3.5, 5.5], 20: [5.5, 7.0] };
+  const ride = (cfg, deg, gas, fw, secs = 9) => {
+    const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 20;
+    const { phys, car } = make(downhill(deg), { x, y: -(x - SLOPE_X0) * t, angle: -deg * Math.PI / 180 }, cfg);
+    shiftTo(car, 'L-'); Object.assign(car.controls, { brake: 1, throttle: 0, fourWD: fw, range: 'L-' });
+    run(phys, 1.5);
+    Object.assign(car.controls, { brake: 0, throttle: gas });
+    let mn = Infinity, mx = 0, sum = 0, n = 0, stall = false;
+    run(phys, secs, i => {
+      const s = car.getState(), v = Math.sign(s.vx) * Math.hypot(s.vx, s.vy) * 3.6;
+      if (!s.engineOn) stall = true;
+      if (i * FIXED_DT > secs - 4) { mx = Math.max(mx, v); mn = Math.min(mn, v); sum += v; n++; }
+    });
+    return { mean: sum / n, mn, mx, stall };
+  };
   for (const id of RIGS) {
     const cfg = id === 'crawler01' ? CFG : VEHICLES[id];
-    const cap = gearsFor(cfg.drivetrain)['L-'].vCapKmh;
-    caps.push(`${id.slice(-2)} ${n2(cap)}`);
-    if (cap < 5 || cap > 7) bad.push(`${id} vCap ${n2(cap)}`);
-    for (const deg of [0, 9, 12, 15, 20]) for (const fw of [false, true]) {
-      const m = {};
-      for (const gas of deg === 12 ? [0, 0.4, 1] : [0, 1]) {
-        const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 20;
-        const { phys, car } = make(downhill(deg), { x, y: -(x - SLOPE_X0) * t, angle: -deg * Math.PI / 180 }, cfg);
-        shiftTo(car, 'L-'); Object.assign(car.controls, { brake: 1, throttle: 0, fourWD: fw, range: 'L-' });
-        run(phys, 1.5);
-        Object.assign(car.controls, { brake: 0, throttle: gas });
-        let mx = 0, mn = Infinity, sum = 0, n = 0, stall = false;
-        run(phys, 9, i => {
-          const s = car.getState(), v = Math.sign(s.vx) * Math.hypot(s.vx, s.vy) * 3.6;
-          if (!s.engineOn) stall = true;
-          if (i * FIXED_DT > 3) { mx = Math.max(mx, v); mn = Math.min(mn, v); sum += v; n++; }
-        });
-        const mean = sum / n, tag = `${id.slice(-2)} ${deg}° ${fw ? '4WD' : '2WD'} gas ${gas}`;
-        m[gas] = mean;
-        rows.push(`${tag} ${n2(mean)}/${n2(mn)}/${n2(mx)}`);
-        const fail = stall || (gas === 0 ? mean < 2 || mean > 4 || mn < 1 || mx > 5 : gas === 1 ? mx > 7 || mean < 5 : false);
-        if (fail) bad.push(`${tag}: mean ${n2(mean)} min ${n2(mn)} max ${n2(mx)} km/h${stall ? ' STALL' : ''}`);
+    for (const fw of [false, true]) {
+      const tag = `${id.slice(-2)} ${fw ? '4WD' : '2WD'}`, ms = [];
+      for (const deg of [0, 5, 12, 20]) {
+        const r = ride(cfg, deg, 0, fw), [lo, hi] = BAND[deg];
+        ms.push(r.mean);
+        if (r.stall || r.mean < lo || r.mean > hi || r.mn < 0.3) bad.push(`${tag} ${deg}°: ${n2(r.mean)} (${n2(r.mn)}-${n2(r.mx)})${r.stall ? ' STALL' : ''}`);
       }
-      if (deg === 12) {
-        part.push(`${id.slice(-2)} ${fw ? '4WD' : '2WD'} ${n2(m[0])} < ${n2(m[0.4])} < ${n2(m[1])}`);
-        if (!(m[0.4] > m[0] + 0.2 && m[0.4] < m[1] - 0.2)) bad.push(`partial ${id} ${fw ? '4WD' : '2WD'}: ${n2(m[0])} / ${n2(m[0.4])} / ${n2(m[1])}`);
-      }
+      rows.push(`${tag} ${ms.map(n2).join('/')}`);
+      if (!ms.every((v, i) => i === 0 || v > ms[i - 1] + 0.8)) bad.push(`${tag}: not rising with grade ${ms.map(n2).join('/')}`);
     }
   }
-  check('every rig\'s L- vCap is 5-7 km/h; creep (descentKmh) 3', !bad.some(b => b.includes('vCap')) && creepKmh === 3, caps.join(', '));
-  check('gas released: creeps 2-4 km/h (min >= 1, max <= 5), gas held: max <= 7 mean >= 5, no stall, 2WD + 4WD, 0-20°',
-    !bad.some(b => !b.includes('vCap') && !b.startsWith('partial')), bad.filter(b => !b.startsWith('partial')).join('; ') || `${rows.length} runs ok`);
-  check('partial gas (0.4) at 12°: between the creep and full gas', !bad.some(b => b.startsWith('partial')), part.join(', '));
-  check.report('mean / min / max km/h after 3 s', rows.join(', '));
+  check('gas off: 0° 0.5-1.5 (idle creep, never stops), 5° 1.8-3.2, 12° 3.5-5.5, 20° 5.5-7 km/h, +0.8 km/h per step, every rig, 2WD + 4WD, no stall',
+    !bad.length, bad.join('; ') || rows.join(', '));
+  const cap = TUNING.gears['L-'].vCapKmh, steep = ride(CFG, 30, 0, true, 8);
+  check('30° gas off (4WD): runs past redline (the engine cannot hold it: needs the brake)', steep.mean > cap * 1.15, `${n2(steep.mean)} km/h (redline ${cap})`);
+  const g0 = ride(CFG, 0, 1, true, 6), gp = ride(CFG, 0, 0.4, true, 6), g12 = ride(CFG, 12, 1, true, 6), o12 = ride(CFG, 12, 0, true, 6), p12 = ride(CFG, 12, 0.4, true, 6);
+  gasRows.push(`flat full ${n2(g0.mean)} / 0.4 ${n2(gp.mean)}, 12° off ${n2(o12.mean)} / 0.4 ${n2(p12.mean)} / full ${n2(g12.mean)}`);
+  check('gas: full = redline (5.6-6.6) on the flat and 12°; 0.4 on the flat between creep and full; partial gas on 12° never held below the gas-off speed (no governor)',
+    g0.mean > 5.6 && g0.mean < 6.6 && g12.mean > 5.6 && g12.mean < 6.6 && gp.mean > 1.5 && gp.mean < g0.mean - 1 && p12.mean > o12.mean - 0.3, gasRows.join(''));
+  check('no descent-governor keys left (holdG / descentKmh): engine drag dragG + idle governor creepG instead',
+    !Object.values(TUNING.gears).some(g => 'holdG' in g || 'descentKmh' in g) && TUNING.gears['L-'].dragG > 0 && TUNING.gears['L-'].creepG > 0);
 });
 
-// ---- 6a. winch wall: a 55° x 1.8 m rock wall, anchor 7 m past its top; the Jeep (30 kN) winches up slowly, abuse snaps the rope
-test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the rope alone in 20-40 s; gas <= 0.3 helps (faster, no snap); gas >= 0.8 or a rope > 25° off the heading snaps it; > maxLength never hooks', check => {
+// ---- 6a. winch wall: a 55° x 1.8 m rock wall, anchor 7 m past its top; the Jeep (30 kN) winches up slowly; no snap from gas or
+//      angle (a side pull is slow: pull x cos); only a shock load snaps the rope
+test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the rope alone in 20-40 s; gas helps (no snap from gas); a rope off the heading pulls x cos (slower, no snap); only a shock load snaps it; > maxLength never hooks', check => {
   const W = 20, H = 1.8, run1 = H / Math.tan(55 * Math.PI / 180), top = W + run1;
   const lvl = { ground: [{ surface: 'rock', points: [[-200, 0], [W, 0], [top, H], [W + 200, H]] }], anchors: [{ x: top + 7, y: H + 0.6 }] };
   const OLD = { crawler01: 24000, crawler02: 36000, crawler03: 20000, crawler04: 22000, crawler05: 27000 };
@@ -1268,21 +1270,22 @@ test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the ro
     shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', fourWD: true, lockF: true, lockR: true });
     run(phys, 1);
     Object.assign(car.controls, { winch: 1, throttle: gas });
-    let t = null, att = false;
+    let t = null, att = false, k = 1;
     run(phys, 60, i => {
       att = att || car.winch.attached;
+      if (car.winch.attached && car.winch.tension > 0.3 * car.winch.maxPull) k = Math.min(k, car.winch.pullK);
       const s = car.getState();
       if (Math.min(s.wheels[2].x, s.wheels[3].x) > top + 0.3) { t = (i + 1) * FIXED_DT; return false; }
       if (car.winch.broken) return false;
     });
-    const ev = phys.events.find(e => e.type === 'winch-break');
-    return { t, att, snap: ev ? ev.cause : null, at: ev ? ev.step * FIXED_DT - 1 : null };
+    return { t, att, snap: !!phys.events.find(e => e.type === 'winch-break'), k };
   };
-  const a = go(0), b = go(0.3), c = go(0.8), d = go(0, 0.5);
-  check('winch only (no gas): attaches, climbs past the wall top in 20-40 s, rope intact', a.att && a.t >= 20 && a.t <= 40 && !a.snap, `${a.t ? n2(a.t) + ' s' : 'no pass'}${a.snap ? ' snap ' + a.snap : ''}`);
-  check('winch + gas 0.3: faster, no snap', b.t != null && b.t < a.t && !b.snap, `${b.t ? n2(b.t) + ' s' : 'no pass'}${b.snap ? ' snap ' + b.snap : ''}`);
-  check('winch + gas 0.8: the rope snaps (cause gas), no pass', c.snap === 'gas' && c.t == null, `snap ${c.snap} at ${n2(c.at)} s`);
-  check('rope 29° off the heading (yaw 0.5 rad): the rope snaps (cause angle)', d.snap === 'angle' && d.t == null, `snap ${d.snap} at ${n2(d.at)} s`);
+  const a = go(0), b = go(0.3), c = go(1), d = go(0, 0.5);
+  const f = o => `${o.t ? n2(o.t) + ' s' : 'no pass'}${o.snap ? ' SNAP' : ''}`;
+  check('winch only (no gas): attaches, climbs past the wall top in 20-40 s, rope intact', a.att && a.t >= 20 && a.t <= 40 && !a.snap, f(a));
+  check('winch + gas 0.3 / full gas: faster, no snap (gas never snaps the rope by itself)', b.t != null && b.t < a.t && !b.snap && !c.snap, `0.3 ${f(b)}, full ${f(c)}`);
+  check('rope ~29° off the heading (yaw 0.5 rad): pull x cos (<= 0.9), slower than straight, no snap', !d.snap && d.k < 0.9 && (d.t == null || d.t > a.t), `${f(d)}, pullK ${n2(d.k)}`);
+  check('no gas / angle snap keys left (TUNING.winch gone)', !TUNING.winch);
   const { car } = make(flat('rock'), { x: 0, y: 0 }, CFG), m = car.winch.mountWorld();
   check('an anchor beyond the rope (Jeep maxLength <= 18 m) never hooks up', car.winch.maxLength <= 18 && car.winch.attach({ x: m.x + 18.2, y: m.y }) === false && !car.winch.attached, `maxLength ${car.winch.maxLength} m`);
 });
@@ -1405,7 +1408,7 @@ test('slope hold: stopped on 10 / 20 / 30° rock, every rig, braked or in gear (
 });
 test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked or in L- (20° up; L on the flat) / H: z drift <= 2 cm in 10 s', check => {
   const bad = []; let worst = 0;
-  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of ['brake', deg ? 'L-' : 'L', 'H']) {   // L- on the flat creeps (descentKmh)
+  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of ['brake', deg ? 'L-' : 'L', 'H']) {   // L- on the flat creeps (idle governor)
     const d = parkDrift(VEHICLES[id], deg, mode, { laneOffset: [[-200, 0.6], [400, 0.6]] }, yaw);
     worst = Math.max(worst, Math.abs(d.dz));
     if (Math.abs(d.dz) > 0.02 || Math.abs(d.dx) > 0.02) bad.push(`${id} ${deg}° yaw ${yaw} ${mode}: dz ${n3(d.dz)} dx ${n3(d.dx)} m`);
@@ -1562,7 +1565,7 @@ test('part 1: open-diff wheel flares only to vCap, per-gear ramps + engine braki
     return (v0 - car.getState().speed) / 0.2 / g;
   };
   const dLm = lift('L-'), dL = lift('L');
-  check('engine braking on lift ~ brakeG (+ rolling drag): L- 0.25 g, L 0.18 g', Math.abs(dLm - G['L-'].brakeG) < 0.06 && Math.abs(dL - G.L.brakeG) < 0.06, `L- ${n3(dLm)} g, L ${n3(dL)} g`);
+  check('engine braking on lift (+ rolling drag): L- at redline ~ dragG 0.28 g, L ~ brakeG 0.18 g', Math.abs(dLm - G['L-'].dragG) < 0.06 && Math.abs(dL - G.L.brakeG) < 0.06, `L- ${n3(dLm)} g, L ${n3(dL)} g`);
   // (c) F locker needs 4WD; yaw + scrub penalties on hard ground, none on mud
   const pen = surface => {
     const { phys, car } = make(flat(surface)); shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: true, lockF: true, lockR: true });

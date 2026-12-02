@@ -7,16 +7,17 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - × the truck's `drivetrain.torqueScale` on Low gears + R only (C01 1.467 → L = 4.4× H, Bogger 1.26, Buggy 0.92, Truggy 1.17, Fango 1.1).
 - Per-WHEEL surface-speed cap vCap: H 55, L+ 15, L 10, L- 6.2, R 10 km/h (Low caps: same for every rig). DrivelineJoint `capW`: the fastest driven wheel ≤ vCap/r; an unloaded open-diff wheel flares to it, no further.
 - Throttle ramp L- 0.6 … H 0.12 s, release instant. Glue passes the raw pedal.
-- Engine braking `brakeG` × weight at the wheels: 0.25/0.18/0.10/0.04 g; dead engine ×3. With gas the governor also holds back past the ceiling.
+- Engine braking `brakeG` × weight at the wheels: 0.25/0.18/0.10/0.04 g; dead engine ×3. With gas the governor also holds back past the ceiling. L- uses rpm-rising `dragG` instead (below).
 - Static holds (`TUNING.stiction`, near-zero speed, below `vStatic` 0.15 m/s tread, smoothstep): stopped on a slope it stays put (test 'slope hold': all rigs, 10/20/30°, ≤ 2 cm in 10 s).
   - In gear off the gas: gear `staticG` (L- 1.0 / L 0.8 / L+ 0.6 / H 0.55 / R 0.8 g × weight at the wheels) on the driven wheels' joint motors (engine on or off; N none; off while the winch reels in: a driver winches with the drivetrain free). Overpowered, the wheels turn past vStatic and it fades to `brakeG`.
   - Brakes: a braked wheel near standstill holds up to brake × `brakeK` 2 × tyre μ × load × r (tyre grip is the limit, not the brake torque; dynamic braking unchanged above vStatic).
   - Why the motors, not the DrivelineJoint: its velocity target left a steady 1-2 cm/s solver creep (wheels + tyre patches); the wheel-joint motors (like the brakes) hold exactly.
   - Cross-slope: z moves only as vx·tan(yaw), so a held truck never drifts sideways (test 'cross-slope hold').
-- L- descent governor (hill-descent control, gear keys `holdG` 0.6 g + `descentKmh` 3, L- only): a separate hold-back budget on the diff carrier (mean driven shaft, `DrivelineJoint.holdW`), not per wheel (per-wheel braking through an open diff spins one wheel backward). Running engine in gear only.
-  - Gas off (no brake, not winching): idle creep at `descentKmh` on the flat and any descent: drive budget `creepG` 0.2 g, hold-back `holdG`; after a lift the hold target eases down at `descentDecel` 0.25 g (no slam). Stopped pointing uphill > `creepUpDeg` 3° it hands over to the `staticG` hold. Never stops dead, never runs away.
-  - Gas on: holds the pedal's ceiling, floored at `descentKmh` (partial gas sits between the creep and full gas).
-  - Test 'L- descent': every rig, 2WD/4WD, 0/9/12/15/20° rock: gas off 2.8–3.1 km/h, full gas ~5.9–6.1, 0.4 gas ~3.8 at 12°.
+- L- engine braking (gear keys `dragG` 0.28, `dragP` 1.23, `creepG` 0.2, `creepUpDeg` 3; L- only): no target-speed hold. Running engine in gear only.
+  - Engine drag (friction + pumping) at the wheels = `dragG` × weight × r × x^`dragP`, x = (rpm − idle)/(redline − idle) of the mean driven shaft (0 at/below idle, unclamped above redline). Normalised per rig (g of its own weight), so every rig follows the same curve. It is `Tb` (the driveline's hold-back budget) on the gas or idle-governing; braked / winching / held uphill keep `brakeG` (rope-only winch time unchanged), a dead engine `brakeG` × 3.
+  - Gas off (no brake, not winching): idle governor only (overrun fuel cut above idle): drives the shaft up to idle speed with `creepG` (flat creep ~0.7–1 km/h), engine drag above it. A descent settles where drag = slope pull: steeper = faster. Stopped pointing uphill > `creepUpDeg` it hands over to the `staticG` hold.
+  - Gas on: plain throttle (pedal ceiling idle..redline, no floor); past the ceiling on a descent the same drag holds back.
+  - Gas-off speeds (all rigs, 2WD/4WD): 0° 0.7–1, 5° 2.3–2.6, 12° 4.3–4.6, 20° 6.3–6.5 (≈ redline 6.2), 30° (4WD) 8.5 = over-rev: needs the brake.
 - rpm mapping (`_ratio`): Low gears/R redline AT the cap (L+ 15, L 10, L- 6.2 km/h, every rig; R = L's): full gas on the flat reaches the rev limiter at the range's top speed (test 'drivetrain defaults'). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
 - Per-truck `drivetrain.ranges {L+|L|L-: {torque, brake}}` = MULTIPLIERS on the stock gear entry (no `speed`: caps + rpm map are the same for every rig) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
 - Old per-truck `lowMult/lowSpeed/lowBrake/engineBrake` + `RANGE_CFG` are no longer used.
@@ -39,23 +40,24 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 
 ## Fuel
 - `hc.fuel` 1→0 (`DEFAULT_FUEL`, per truck `fuel {}`).
-- burn/s = (idle + rev·`revFuel`·(rpm/redline)²·thr + spin·min(slip/spinRef,1)·thr) / `fuel.tank`. Gear `revFuel` 0.5 in L-/L/L+/R (they redline at the cap, so a crawl runs high revs), 1 in H/N. Planned crawl: 16–36 % per level (Buggy most).
+- burn/s = (idle + rev·`revFuel`·(rpm/redline)²·thr + spin·min(slip/spinRef,1)·thr) / `fuel.tank`. Gear `revFuel` 0.5 in L-/L/L+/R (they redline at the cap, so a crawl runs high revs), 1 in H/N. Planned crawl: 16–36 % per level (Buggy most). Idle term 0 off the gas above 1.05 × idle rpm (overrun fuel cut).
 - Tank evens out per-truck burn: C01 1.1, Buggy 0.6, Truggy 0.75, Fango 0.8 (C01 / Fango keep the content crawl ≤ 45 % with L capped at 10 km/h).
 - Every level starts full (no level `tank`, no jerry cans in content; `cans` support kept in code).
 - Spin term ×0.35 while the winch reels in.
 - 0 → `dry` (power 0, `out-of-fuel`). Recover keeps fuel, reset refills.
 
 ## Hardcore rules (always on; per truck `hardcore {}` = keys of `DEFAULT_HARDCORE`)
-- Bind: a locked diff on gripping rock (`bindMu`) at high throttle/speed builds axle stress → 1 snaps the shaft (`axle-snap`). No bind load while the L- descent governor holds back (gas held on a governed descent: delivered torque against the drive ≥ half the engine-brake torque).
+- Bind: a locked diff on gripping rock (`bindMu`) at high throttle/speed builds axle stress → 1 snaps the shaft (`axle-snap`). No bind load while L- engine drag holds back (gas held on a descent: delivered torque against the drive ≥ half the engine-drag torque).
 - 4WD centre bind heats the transfer case → 2WD until cool.
 - Redline > 70 % gas heats the engine → limp (low ranges ×`engineLowGain` 0.25). Overheat steam rises off the bonnet.
 - Torque converter (4H): tread < `bogSpeed` under > 25 % gas → bog: rpm = `tcStallRpm`, wheel torque ≤ grade-holding torque of `bogAngle`° (×(1+`tcRollback`) rolling back), k² blend to full 4H at `lockSpeed`. Bog heats `transTemp` (×`transSteepGain` > `transSteepDeg`); at 1 4H drive = 0 until < `transRecover`.
 - Lug meter `hc.lug` → `stall` {cause}: Low back-driven > `stallBack` (`lug`), Low brake+gas > 50 % (`brake`: Low out-pulls brakes), 4H transHot floored in a bog (`trans`), dry (`fuel`). GAS never restarts, only the key.
 
-## Winch (`physics.js` `Winch`, truck `winch {}`, `TUNING.winch`)
+## Winch (`physics.js` `Winch`, truck `winch {}`)
 - Pull `maxPull` (stall), reel `reelSpeed` × (1 − tension/maxPull), `maxLength` (no hook-up beyond), `breakTension`. Jeep 30 kN / 0.4 m/s; every rig ×1.25 of its old pull, reel ×0.45 (Bogger 45, Buggy 25, Truggy 27.5, Fango 33.75 kN).
-- Abuse snaps the rope (`_winchSnap`, event `winch-break` {cause}): reeling in with gas ≥ `snapGas` 0.8, or under load (> `snapLoad` 0.1 × maxPull) with the rope > `snapDeg` 25° off the heading (plan view), for `snapTime` 0.3 s. Gas ≤ 0.3 helps without a snap.
-- Test 'winch wall': 55° × 1.8 m wall, Jeep rope-only ~25 s, + gas 0.3 ~6 s.
+- Rope angle (`_winchAngle`): `pullK` = cos(rope angle off the heading, plan view: anchor at z 0 vs the bumper's z) → the motor stalls at maxPull × pullK. A bad angle is slow, never a snap.
+- Only shock loading snaps the rope (tension > `breakTension`, event `winch-break`): e.g. driving ahead of the line makes slack, then a jerk. Gas and angle never snap it.
+- Test 'winch wall': 55° × 1.8 m wall, Jeep rope-only ~25 s, + gas faster, 29° side pull slower; no snaps.
 
 ## Ignition
 - Engine OFF on spawn/`reset()` (`hc.off`). Key = `controls.ignition` counter change / `ignition()` → crank `crankTime` 0.9 s → run (`start`/`restart`; dry → `no-start`). Running → `shutdown`.

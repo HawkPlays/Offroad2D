@@ -34,21 +34,23 @@ export const TUNING = {
   //            Low gears: the SAME cap for every rig (L- 6.2 / L 10 / L+ 15 km/h) and the rpm map puts redline AT the cap:
   //            full gas on the flat reaches the rev limiter at the gear's top speed (Low pedal spans idle .. redline = vCap)
   //   ramp     s for the applied throttle to rise 0 -> 1 (release is instant)
-  //   brakeG   in-gear engine braking (g of the whole truck's weight, at the wheels) when off the gas / over the cap
-  //   holdG    descent governor (L- = hill-descent control): extra hold-back budget (g) used ONLY to keep the driven shaft (diff carrier)
-  //            at the pedal's ceiling (gas on; floored at descentKmh) or at the creep speed (gas off).
-  //   descentKmh  L- off the gas (engine on, no brake, not winching): idle creep at this speed on the flat and any descent
-  //            (never stops dead, never runs away): drive budget creepG (g), hold-back budget holdG; the hold target eases down
-  //            to the creep speed at descentDecel (g) after a lift (no slam). Gas on: the pedal ceiling is floored at descentKmh.
-  //            Pointed uphill more than creepUpDeg and stopped (or rolling back), creep hands over to the staticG hold.
+  //   brakeG   in-gear engine braking (g of the whole truck's weight, at the wheels) when off the gas / over the cap; a dead
+  //            engine in gear drags 3x. Gears with dragG use it only when braked / winching / held uphill / engine off.
+  //   dragG, dragP  real engine braking (L-): friction + pumping drag rising with rpm, at the wheels through the gear ratio:
+  //            dragG x weight x r x x^dragP, x = (rpm - idle) / (redline - idle) (unclamped: over-rev drags harder; 0 at or
+  //            below idle), on the gas or idle-governing. Normalised per rig (g of its own weight) so every rig follows the same speed-vs-grade curve: a
+  //            descent settles where drag = slope pull (steeper = faster; ~20 deg reaches redline, steeper needs the brake).
+  //   creepG   idle governor (L-): off the gas (engine on, no brake, not winching) the engine fuels only below idle rpm and
+  //            drives the shaft up to the idle speed with this budget (g): a flat-ground idle creep (~1 km/h). Uphill more than
+  //            creepUpDeg and stopped (or rolling back) it hands over to the staticG hold. Gas on: plain throttle (no floor).
   //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to vCap (engine pitch per gear)
-  //   revFuel  × the fuel rev term (burn ~ rpm²) in that gear: Low ranges redline at their cap, so a crawl runs high revs;
+  //   revFuel  x the fuel rev term (burn ~ rpm^2) in that gear: Low ranges redline at their cap, so a crawl runs high revs;
   //            this keeps a careful crawl at ~15-45 % of a tank per level (tests 'content' fuel)
   //   staticG  in gear, off the gas, near standstill (driven tread < stiction.vStatic): the engine's static hold (g of the truck's
   //            weight at the wheels) on the driven wheels (their joint motors, shared). L- strongest; H (torque converter) weakest
   gears: {
-    'L-': { torque: 5.0, vCapKmh: 6.2, ramp: 0.6,  brakeG: 0.25, holdG: 0.6, staticG: 1.0, revFuel: 0.5,
-            descentKmh: 3, creepG: 0.2, creepUpDeg: 3, descentDecel: 0.25 },
+    'L-': { torque: 5.0, vCapKmh: 6.2, ramp: 0.6,  brakeG: 0.25, staticG: 1.0, revFuel: 0.5,
+            dragG: 0.28, dragP: 1.23, creepG: 0.2, creepUpDeg: 3 },
     L:    { torque: 3.0, vCapKmh: 10,  ramp: 0.4,  brakeG: 0.18, staticG: 0.8, revFuel: 0.5 },
     'L+': { torque: 1.8, vCapKmh: 15,  ramp: 0.25, brakeG: 0.10, staticG: 0.6, revFuel: 0.5 },
     H:    { torque: 1.0, vCapKmh: 55, ramp: 0.12, brakeG: 0.04, staticG: 0.55 },
@@ -83,10 +85,9 @@ export const TUNING = {
   //   rolling drag × (1 + scrub per engaged lock).
   locks: { offKmh: 20, onKmh: 18, yawF: 0.85, yawR: 0.90, yawAll: 0.70, scrub: 0.08 },
 
-  // -- winch abuse (vehicle.js _winchSnap): while reeling in, the rope snaps after snapTime s of gas >= snapGas (tyres fighting
-  //   the drum), or of a rope more than snapDeg off the heading (plan view: a side pull) under load (tension > snapLoad x maxPull).
-  //   Gas <= ~0.3 helps the pull without a snap. Anchors beyond the rig's maxLength never hook up.
-  winch: { snapGas: 0.8, snapDeg: 25, snapLoad: 0.1, snapTime: 0.3 },
+  // -- winch (physics Winch, vehicle.js _winchAngle): the motor's pull is x cos(rope angle off the heading, plan view: anchor
+  //   at trail z 0 vs the bumper's z), so a side pull is slow, never a snap. Only shock loading (tension > breakTension, e.g.
+  //   driving ahead of the line -> slack -> a jerk) snaps the rope. Anchors beyond the rig's maxLength never hook up.
 
   // -- surfaces: soft = no 4WD / locker hard-ground penalties (mud, bog, clay, snow, sand, water) -------------------------
   softSurface: /mud|bog|clay|snow|sand|swamp|silt|water|river|ford/,

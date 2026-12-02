@@ -148,6 +148,7 @@ function _zMiss(a, b) {
 // Winch: one-sided spring-damper rope between a body-mounted drum and an anchor.
 //   maxLength   rope on the drum (m)      maxPull       motor stall tension (N)
 //   breakTension rope snaps above this (N) reelSpeed    no-load line speed (m/s)
+//   pullK       motor pull efficiency 0..1 (set by the vehicle: cos of the rope angle off the heading): stalls at maxPull x pullK
 // ---------------------------------------------------------------------------------------------
 export class Winch {
   constructor(phys, body, cfg) {
@@ -167,6 +168,7 @@ export class Winch {
     this.tension = 0;       // N, last step
     this.peakTension = 0;   // N, since attach
     this.reel = 0;          // +1 reel in, -1 pay out, 0 hold
+    this.pullK = 1;         // pull efficiency (rope angle off the heading)
     this.target = null;
   }
 
@@ -216,7 +218,7 @@ export class Winch {
   step(dt) {
     if (!this.attached) { this.tension = 0; return; }
     if (this.reel > 0) {
-      const sp = this.reelSpeed * Math.max(0, 1 - this.tension / this.maxPull); // stalls at maxPull
+      const sp = this.reelSpeed * Math.max(0, 1 - this.tension / (this.maxPull * this.pullK + 1e-6)); // stalls at maxPull x pullK
       this.length = Math.max(this.minLength, this.length - sp * dt);
     } else if (this.reel < 0) {
       this.length = Math.min(this.maxLength, this.length + this.reelSpeed * dt);
