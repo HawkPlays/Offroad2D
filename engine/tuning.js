@@ -23,7 +23,8 @@ export const TUNING = {
     lockKickPx: 2,      // lock engage: camera kick (CSS px) ...
     lockKickS: 0.08,    // ... over this many seconds
     farTyre: { veil: 0.22 },   // far-lane tyres: dark translucent veil over the tyre (darker + softer than the near ones)
-    contact: { maxA: 0.5, loadRef: 1.4, w: 0.34, h: 0.07, minLoad: 0.05 },   // tyre contact blob: peak alpha at loadRef x the static share, blob half-width / half-height (m), load share under which it's gone
+    propFadeA: 0.3,     // near props overlapping the truck fade to this alpha ...
+    propFadeS: 0.2,     // ... in this many seconds (linear ramp; props a tyre touches stay opaque)
     treadBlurW: 15,     // rad/s: tread-blur band drawn over the lugs above this wheel speed (full at treadBlurW + treadBlurSpan)
     treadBlurSpan: 10,
     mudMax: 150,        // live mud particles (clumps / rooster tail) cap — inside the renderer's per-tier FX cap

@@ -18,7 +18,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 ## Camera
 - `viewHeight` 8.3 m, speed zoom 1 → 0.75 at 55 km/h (`zoom`, `zoomTau`), anchor 0.46/0.5, ty = y + 0.3 + 1.6·sin(pitch).
 - Critically damped spring (`fx.camera.lag` 0.15 s, zeta 1) on x/y, look-ahead `lookBase` 2.0 + `lookSpeed·speed` (±`lookMax`); reversing (speed < −0.4) eases `lookBase` out over `revTau` 0.6 s so the truck stays framed.
-- Contact shadows `_contactBlob` (tight dark blob at each tyre's force-weighted contact point; alpha ∝ normal load share, eased out airborne; `TUNING.render.contact`). Far-lane tyres get a dark veil (`render.farTyre`).
+- No tyre contact shadows (removed; redo at the tyre air step). Far-lane tyres get a dark veil (`render.farTyre`).
 - Bridge planks that stood still ≥ 3 frames are drawn into an offscreen sprite (`_plankDraw`, `_pkc`) and stamped with one drawImage; moving planks draw direct.
 - Winch framing (`fx.winchAnchor` + `fx.anchorLook`): winch hooked, or an anchor ahead within rope reach of the drum → the target shifts so the anchor sits `anchorMargin` 1.5 m inside the screen edge, the truck keeping `truckMargin` 2.5 m from the other edge (truck wins); eased by `anchorRate` 2.5/s (`_ancK`).
 - Level art: anchors `kind` tree = trunk + canopy + strap ring at `a.y` (`_anchorArt`, 2D + 2.5D far edge); refuel zones = fuel pump (`_pump`); rock paint `marks` (`_markY`, `_mark`: 2.5D sheared into the ground plane, prop item after the rocks).
@@ -39,7 +39,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 - `_wallDetail` (rock strata, pebbles, wet gloss), `_slabDetail` per surface, world-anchored (rock joints, gravel, mud sheen + puddles; NB `mix()` needs hex input), ford ripples + foam, rut sheen, `_roughDetail` (stones on lump crests, roots).
 - Boulders: rounded low-poly LUMPS (`_lumpMesh`/`_rockLump`, every vertex seated on `_surfY`: never floats or shows under the surface), every lump ON the physics log circle (x ±r, top r, ±2 % jitter, unstaggered rings; a smaller drawn rock = a ghost gap before contact), clamped inside the lip. Full-width ridges = fractured blocks (superellipse, ±5 %, no x shift). Ground-contact faces not drawn / no outline.
 - `_decor` seeded by level name from `scenery`: far flora, near tufts, puddles, gorge `rivers`. `PALETTES`.
-- Props (`buildProps(level)`, deterministic mulberry32): layers far / edgeFar / edgeNear (height ≤ `EDGE_MAX_H` 0.46 m, no pines) / near (taller than a wheel radius fades to 30 % while overlapping the truck). `PROP_KINDS` pine bush fern grass rock_s/m/l log stump branch. 2D draws far + edgeFar only. Signs `_sign`.
+- Props (`buildProps(level)`, deterministic mulberry32): layers far / edgeFar / edgeNear (height ≤ `EDGE_MAX_H` 0.46 m, no pines) / near (taller than a wheel radius fades to `propFadeA` 0.3 while overlapping the truck: linear ramp over `propFadeS` 0.2 s, hysteresis box, never a toggle; props a tyre touches stay opaque). `PROP_KINDS` pine bush fern grass rock_s/m/l log stump branch. 2D draws far + edgeFar only. Signs `_sign`.
 - Water: `_water2d` band (2D) / 2.5D slab-sliced translucent surface + near face + ripples; entry SPLASH + BOW WAVE (`WATER_FX`, > `bowV` 1.5 m/s).
 
 ## Atmosphere and lights

@@ -107,6 +107,8 @@ export const QUALITY_MODES = ['auto', 'low', 'med', 'high'];
 const NOTCHES = [1, 1.25, 1.5, 1.75, 2, 2.5];
 const AUTO = { win: 60, lag: 1.06, smooth: 1.025, downAfter: 2, upAfter: 10, cool: 4, warm: 2.5, relax: 3, minHz: 55 };   // frames / window, ratios to the refresh interval, windows, s
 const FX_MAX = 180;                 // hard cap on live particles (mobile budget); per-tier cap q.fx, roost <= 83 % of it
+const HAIR_PX = 1.5;               // thin lines / skid marks: minimum device px width (no shimmer)
+const TRACK_FADE_IN = 0.25;        // s: a new skid-mark segment fades in
 const TRACK_MAX = 360;              // skid-mark segments in the ring buffer
 // atmosphere presets (renderer.setAtmosphere; random per playthrough): sky gradient, 4 parallax ridges far->near,
 // screen tint over the world, sun / moon, stars + headlights at night (lamp = headlight strength: night 1, dusk / overcast dim, day off)
@@ -191,6 +193,7 @@ export class Renderer {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
+    this._minLine(this.ctx);
     // metres visible vertically at zoom 1 (landscape): TUNING.render refViewPx / PX_PER_M = 332 / 40 = 8.3 m (was 9.5: ~14 % closer)
     this.viewHeight = opts.viewHeight || TUNING.render.refViewPx / TUNING.render.PX_PER_M;
     this.zoom = 1;                              // speed zoom-out (TUNING.render zoomMin at zoomAtKmh), eased
@@ -595,9 +598,6 @@ export class Renderer {
     sv[0] = v.angle; sv[1] = v.y; sv[2] = v.bodyRoll || 0;
     for (let i = 0; i < 2 && i < W.length; i++) { sv[3 + 4 * i] = W[i].mountY; sv[4 + 4 * i] = W[i].linkY; sv[5 + 4 * i] = W[i + 2] ? W[i + 2].mountY : 0; sv[6 + 4 * i] = W[i + 2] ? W[i + 2].linkY : 0; }
     if (v.pitchDyn && g > 1) v.angle = sv[0] + (g - 1) * clamp(v.pitchDyn, -0.5, 0.5);
-    try { return this._draw(frame); } finally {
-      v.angle = sv[0]; v.y = sv[1]; v.bodyRoll = sv[2];
-      for (let i = 0; i < 2 && i < W.length; i++) { W[i].mountY = sv[3 + 4 * i]; W[i].linkY = sv[4 + 4 * i]; if (W[i + 2]) { W[i + 2].mountY = sv[5 + 4 * i]; W[i + 2].linkY = sv[6 + 4 * i]; } }
     const TH = typeof window !== 'undefined' ? window.__O2D_TEST : null;   // test hook (tests/render-angle-tests.js): inert unless set
     if (TH) {
       if (TH.atmo && TH.atmo !== this.atmoName) this.setAtmosphere(TH.atmo);
@@ -606,6 +606,9 @@ export class Renderer {
       if (TH.roll != null && frame.cam === '2.5D') v.bodyRoll = TH.roll;
       TH.bulb = TH.beam = null; TH.scale = this.canvas ? this.canvas.getBoundingClientRect().width / this.canvas.width : 1;   // canvas px -> CSS px
     }
+    try { return this._draw(frame); } finally {
+      v.angle = sv[0]; v.y = sv[1]; v.bodyRoll = sv[2];
+      for (let i = 0; i < 2 && i < W.length; i++) { W[i].mountY = sv[3 + 4 * i]; W[i].linkY = sv[4 + 4 * i]; if (W[i + 2]) { W[i + 2].mountY = sv[5 + 4 * i]; W[i + 2].linkY = sv[6 + 4 * i]; } }
     }
   }
 
@@ -1080,10 +1083,10 @@ export class Renderer {
         // on crests / landings)
         const GX = gx + (d3 ? gz * C30 : 0), GY = fy + (gx - fx) * Math.tan(v.angle) - (d3 ? gz * S30 : 0);
         const aim = Math.min(v.angle - 0.14, Math.max(v.angle - 0.6, Math.atan2(GY - LY, GX - LX)));
+        if (typeof window !== 'undefined' && window.__O2D_TEST && lz === hlz) { ctx.save(); ctx.translate(LX, LY); const q = ctx.getTransform(); window.__O2D_TEST.beam = [q.e, q.f]; ctx.restore(); }   // test hook: near lamp beam origin (canvas px)
         ctx.save(); ctx.translate(LX, LY); ctx.rotate(aim); ctx.globalAlpha = a * I; ctx.drawImage(T.img, 0, -hw, Lf, 2 * hw); ctx.restore();
         ctx.globalAlpha = 0.35 * bl * I; ctx.drawImage(G, LX - 0.32, LY - 0.32, 0.64, 0.64);   // lens bloom (far lamp: faint, peeks over the bonnet)
         ctx.globalAlpha = 0.8 * bl * I; ctx.drawImage(G, LX - 0.09, LY - 0.09, 0.18, 0.18);
-        if (typeof window !== 'undefined' && window.__O2D_TEST && lz === hlz) { ctx.save(); ctx.translate(LX, LY); const q = ctx.getTransform(); window.__O2D_TEST.beam = [q.e, q.f]; ctx.restore(); }   // test hook: near lamp beam origin (canvas px)
       }
       if (S.near) this._nearPool(v, d3, fw, fx, fy, I, S.near);
       ctx.restore();
@@ -2573,18 +2576,31 @@ export class Renderer {
     }
   }
 
-  /** Skid marks whose trail z lies in [z0, z1). */
+  /** Thin strokes never shimmer: every world-space line is at least HAIR_PX device px wide (the canvas is in device px, scale = ppm).
+   *  Screen-space px widths are far above 1.5 / ppm and unaffected. */
+  _minLine(ctx) {
+    const d = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx) || {}, 'lineWidth'), me = this;
+    if (!d || !d.set) return;
+    Object.defineProperty(ctx, 'lineWidth', { configurable: true, get() { return d.get.call(this); }, set(w) { d.set.call(this, Math.max(w, HAIR_PX / (me.ppm || 1))); } });
+  }
+  /** Snap a world point to the device pixel grid under the current transform (writes into out[0..1]). */
+  _snap(m, x, y, out) {
+    const sx = Math.round(m.a * x + m.c * y + m.e), sy = Math.round(m.b * x + m.d * y + m.f), k = 1 / (m.a * m.d - m.b * m.c);
+    out[0] = (m.d * (sx - m.e) - m.c * (sy - m.f)) * k; out[1] = (m.a * (sy - m.f) - m.b * (sx - m.e)) * k;
+  }
+
+  /** Skid marks whose trail z lies in [z0, z1). Pixel-snapped quads, >= HAIR_PX wide on screen, fading in over TRACK_FADE_IN. */
   _tracks3d(z0, z1, xl, xr) {
-    const ctx = this.ctx, T = this.tracks, D = this.dims;
+    const ctx = this.ctx, T = this.tracks, D = this.dims, m = ctx.getTransform(), P = this._sp || (this._sp = [0, 0]), q = [0, 0, 0, 0, 0, 0, 0, 0];
     ctx.fillStyle = '#140e0a';
     for (let j = 0; j < TRACK_MAX; j++) {
       const age = this.t - T.born[j], zc = T.z[j];
       if (zc < z0 || zc >= z1 || age > TRACK_LIFE || age < 0 || T.x1[j] < xl || T.x0[j] > xr) continue;
-      const hw = D.tw * (T.w[j] > 0.1 ? 0.45 : 0.36), a = zc - hw, b = zc + hw;
-      ctx.globalAlpha = T.a[j] * (1 - age / TRACK_LIFE) * 0.8;
+      const hw = Math.max(D.tw * (T.w[j] > 0.1 ? 0.45 : 0.36), HAIR_PX / this.ppm / (2 * S30)), a = zc - hw, b = zc + hw;
+      ctx.globalAlpha = T.a[j] * (1 - age / TRACK_LIFE) * Math.min(1, age / TRACK_FADE_IN) * 0.8;
+      const xs = [T.x0[j] + a * C30, T.x1[j] + a * C30, T.x1[j] + b * C30, T.x0[j] + b * C30], ys = [T.y0[j] + 0.01 - a * S30, T.y1[j] + 0.01 - a * S30, T.y1[j] + 0.01 - b * S30, T.y0[j] + 0.01 - b * S30];
       ctx.beginPath();
-      ctx.moveTo(T.x0[j] + a * C30, T.y0[j] + 0.01 - a * S30); ctx.lineTo(T.x1[j] + a * C30, T.y1[j] + 0.01 - a * S30);
-      ctx.lineTo(T.x1[j] + b * C30, T.y1[j] + 0.01 - b * S30); ctx.lineTo(T.x0[j] + b * C30, T.y0[j] + 0.01 - b * S30);
+      for (let k = 0; k < 4; k++) { this._snap(m, xs[k], ys[k], P); if (k) ctx.lineTo(P[0], P[1]); else ctx.moveTo(P[0], P[1]); }
       ctx.closePath(); ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -2831,7 +2847,7 @@ export class Renderer {
       let tx0 = Infinity, tx1 = -Infinity, ty0 = Infinity, ty1 = -Infinity;
       for (const o of v.wheels || []) { tx0 = Math.min(tx0, o.x - o.radius); tx1 = Math.max(tx1, o.x + o.radius); ty0 = Math.min(ty0, o.y - o.radius); }
       ty1 = (v.y || 0) + 2.2; const tz = v.z || 0, sx0 = tx0 + (tz - dm.h) * C30, sx1 = tx1 + (tz + dm.h) * C30, sy0 = ty0 - (tz + dm.h) * S30, sy1 = ty1 - (tz - dm.h) * S30;
-      const k = 1 - Math.exp(-(this._fdt || 0) / 0.2 * 3);            // ~0.2 s ease
+      const dt = Math.min(this._fdt || 0, 0.05), step = dt / TUNING.render.propFadeS * (1 - TUNING.render.propFadeA);   // linear ramp: full swing in propFadeS, never a toggle
       const pa = Number.isFinite(xl) ? xl - 4 : -Infinity, pe = Number.isFinite(xr) ? xr + 4 : Infinity;   // (unsized canvas: no cull)
       for (let i = this._propFrom(pa); i < this.props.length && this.props[i].x < pe; i++) {
         const p = this.props[i], z = p.layer === 'far' ? -dm.D + 0.08 + p.zo : p.layer === 'edgeFar' ? -(T.edge + 0.12 + p.zo) : p.layer === 'edgeNear' ? T.edge + 0.12 + p.zo : dm.D - 0.1;
@@ -2839,8 +2855,11 @@ export class Renderer {
         if (!Number.isFinite(y)) continue;
         if (p.layer === 'near' && p.H > (v.wheels && v.wheels[0] ? v.wheels[0].radius : 0.46)) {
           const px0 = p.x - p.w + z * C30, px1 = p.x + p.w + z * C30, py0 = y - z * S30, py1 = y + p.H - z * S30;
-          const over = px1 > sx0 && px0 < sx1 && py1 > sy0 && py0 < sy1;
-          p.a += ((over ? 0.3 : 1) - p.a) * k;
+          let touch = false;                                         // a tyre touching the prop (same depth band, overlapping x): never faded
+          for (const o of v.wheels || []) if (o.x + o.radius > p.x - p.w && o.x - o.radius < p.x + p.w && Math.abs(this._tyrePlane(v, o, dm) - z) < dm.tw + 0.3) { touch = true; break; }
+          const m = p.fd ? 0.15 : 0, over = !touch && px1 > sx0 - m && px0 < sx1 + m && py1 > sy0 - m && py0 < sy1 + m;   // hysteresis: wider box while fading
+          const tg = over ? TUNING.render.propFadeA : 1;
+          p.fd = tg < 1; p.a += Math.max(-step, Math.min(step, tg - p.a));
         } else p.a = 1;
         add(z, z, p.x - p.w, p.x + p.w, y, () => { this._z(z); this._prop(p, p.x, y - 0.02, p.a); this._z(0); });
       }
@@ -2957,7 +2976,6 @@ export class Renderer {
       const far = this._farSide(o), zw = this._tyrePlane(v, o, dm);
       const it = add(zw, zw, o.x - o.radius, o.x + o.radius, o.y, () => {
         this._dz = [tf.Dx, tf.Dy];
-        this._contactBlob(o, v, o.lz * tf.Dx, o.lz * tf.Dy);
         if (far) { this._wheel3(o, dm.tw, true); this._coil(o, -dm.sz); } else { this._coil(o, dm.sz); this._wheel3(o, dm.tw, false); }
         this._dz = D0; this._z(0);
         this._lipOver(o, it, v, dm);
@@ -3528,28 +3546,6 @@ export class Renderer {
     if (far) { const ctx = this.ctx; ctx.fillStyle = `rgba(6,8,12,${Zr.farTyre.veil})`; ctx.beginPath(); ctx.arc(o.x + 0.08, o.y + 0.06, o.radius + 0.03, 0, TAU); ctx.fill(); }
   }
 
-  /** Contact shadow: a tight dark blob under the tyre's contact point, darker with the normal load (share of the static wheel
-   *  load), eased out when the tyre leaves the ground. dx, dy = the tyre's depth offset (2.5D). Render-only. */
-  _contactBlob(o, v, dx, dy) {
-    const K = TUNING.render.contact, cb = this._cBlob || (this._cBlob = {});
-    const share = o.grounded && o.contacts.length ? (o.load || 0) / Math.max(1, (v.weightN || 1) / 4) : 0;
-    const tgt = share < K.minLoad ? 0 : K.maxA * clamp(share / K.loadRef, 0, 1);
-    const e = cb[o.name] || (cb[o.name] = { a: 0, x: o.x, y: o.y - o.radius, t: 0 });
-    if (o.contacts.length) {                                          // force-weighted contact point + ground tangent (kept while fading out)
-      let sx = 0, sy = 0, sf = 0, nx = 0, ny = 0;
-      for (const c of o.contacts) { const f = Math.max(1e-3, c.force || 0); sx += c.x * f; sy += c.y * f; nx += c.nx * f; ny += c.ny * f; sf += f; }
-      e.x = sx / sf; e.y = sy / sf; e.t = Math.atan2(nx, -ny);
-    }
-    e.a += (tgt - e.a) * (1 - Math.exp(-(this._fdt || 0.016) / (tgt > e.a ? 0.05 : 0.08)));
-    if (e.a < 0.01) return;
-    const ctx = this.ctx;
-    if (this._d3) this._tz(0); else this._z(0);
-    ctx.translate(e.x + dx, e.y + dy); ctx.rotate(e.t);
-    ctx.fillStyle = '#000'; ctx.globalAlpha = e.a * 0.5; ctx.beginPath(); ctx.ellipse(0, 0, K.w, K.h, 0, 0, TAU); ctx.fill();
-    ctx.globalAlpha = e.a; ctx.beginPath(); ctx.ellipse(0, 0, K.w * 0.55, K.h * 0.55, 0, 0, TAU); ctx.fill();
-    ctx.globalAlpha = 1; this._z(0);
-  }
-
   /** Bridge plank cache gate: counts consecutive frames its deck segment (joint to joint) has not moved (> 2 mm). */
   _plankStill(pi, JX, p) {
     const C = this._pkc || (this._pkc = []), o = 4 * pi;
@@ -3671,7 +3667,6 @@ export class Renderer {
   _vehicle(v) {
     const ctx = this.ctx, sh = this.shape, W = v.wheels;
     if (!sh) return;
-    for (const o of W) this._contactBlob(o, v, 0, 0);
     for (const o of W) if (o.side === 'R') this._wheel(o, true);           // far side
     for (const o of W) if (o.side === 'L') this._links(o, o.x, o.y, v.angle);
     this._rig(v, 0, false);
@@ -4231,15 +4226,16 @@ export class Renderer {
   }
 
   _tracks(v, cam, viewW) {
-    const ctx = this.ctx, T = this.tracks, xl = cam.x - viewW, xr = cam.x + viewW;
+    const ctx = this.ctx, T = this.tracks, xl = cam.x - viewW, xr = cam.x + viewW, m = ctx.getTransform(), P = this._sp || (this._sp = [0, 0]);
     ctx.save(); ctx.strokeStyle = '#140e0a'; ctx.lineCap = 'butt';
     for (let j = 0; j < TRACK_MAX; j++) {
       const age = this.t - T.born[j];
       if (age > TRACK_LIFE || age < 0) continue;
       if (T.x1[j] < xl || T.x0[j] > xr) continue;
-      ctx.globalAlpha = T.a[j] * (1 - age / TRACK_LIFE);
-      ctx.lineWidth = T.w[j];
-      ctx.beginPath(); ctx.moveTo(T.x0[j], T.y0[j] - 0.015); ctx.lineTo(T.x1[j], T.y1[j] - 0.015); ctx.stroke();
+      ctx.globalAlpha = T.a[j] * (1 - age / TRACK_LIFE) * Math.min(1, age / TRACK_FADE_IN);
+      ctx.lineWidth = Math.max(2, Math.round(T.w[j] * this.ppm)) / this.ppm;   // whole device px, >= 2 (even: the snapped centre line stays crisp)
+      this._snap(m, T.x0[j], T.y0[j] - 0.015, P); const ax = P[0], ay = P[1]; this._snap(m, T.x1[j], T.y1[j] - 0.015, P);
+      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(P[0], P[1]); ctx.stroke();
     }
     ctx.restore();
   }
