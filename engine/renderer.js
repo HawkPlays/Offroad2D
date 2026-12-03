@@ -3455,7 +3455,21 @@ export class Renderer {
       this._tube([[cb.x1, cb.y0 + 0.38], [fr.x1 - 0.05, fr.y1 - 0.02]], B, tw, tc);                                   // near front brace
       if (hd) this._rslab([[hd.x0 + 0.35, hd.y1 - 0.02], [hd.x0 + 0.7, hd.y1 - 0.06], [hd.x0 + 0.68, hd.y1 + 0.02], [hd.x0 + 0.38, hd.y1 + 0.04]], -B * 0.3, B * 0.3, '#1c2f57');   // hood vent
       const top = q.filter(p => p[1] > cb.y1 - 0.01).reduce((m, p) => Math.max(m, p[0]), cb.x0);
-      for (const z of zs) (z > 0 ? this._headLamp : this._lamp).call(this, top, cb.y1 + 0.08, z * B * 0.5, 0.065);   // near roof lamp = the beam's bulb (no hood lamps)
+      for (const z of zs) (z > 0 ? this._headLamp : this._lamp).call(this, top, cb.y1 + 0.08, z * B * 0.5, 0.065);   // near roof lamp = the beam's bulb (hood bulbs below are decorative)
+      if (hd) {                                                                          // decorative hood-nose bulbs (_lamp, never _headLamp: the beam stays on the roof lamp), body-local like the other bulbs
+        const hp = poly('hood'), hx = hd.x1 - 0.1; let hy = hd.y0 + 0.1;
+        if (hp) for (let i = 0; i < hp.length; i++) { const p0 = hp[i], p1 = hp[(i + 1) % hp.length];
+          if ((p0[0] - hx) * (p1[0] - hx) <= 0 && p0[0] !== p1[0]) hy = Math.max(hy, lerp(p0[1], p1[1], (hx - p0[0]) / (p1[0] - p0[0]))); }
+        hy -= 0.09; const lit = (this._lampK || 0) * Math.max(0.5, (this.atmo && this.atmo.lamp) || 0);
+        for (const z of d3 ? [-0.55 * B, B + 0.015] : [B + 0.015]) {
+          this._lamp(hx, hy, z, 0.04);
+          if (lit > 0.05) {                                                               // soft additive glow around the lens
+            const X = this._rx(hx, hy, z), Y = this._ry(hx, hy, z), g = ctx.createRadialGradient(X, Y, 0, X, Y, 0.2), al = lit * (z > 0 ? 0.6 : 0.3);
+            g.addColorStop(0, `rgba(255,240,190,${al})`); g.addColorStop(1, 'rgba(255,240,190,0)');
+            ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = g; ctx.fillRect(X - 0.2, Y - 0.2, 0.4, 0.4); ctx.restore();
+          }
+        }
+      }
     } else if (st === 'truggy') {
       if (pass !== 1) return;
       const tw = 0.07, tc = C.frame, chrome = C.trim;

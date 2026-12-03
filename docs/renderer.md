@@ -53,6 +53,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 ## Truck look
 - `paintHex` saturation ×1.25; `_paintFx` clear-coat streaks fade with `dirt`; mud grows with `dirt` (`_dirtTick`, `DIRT`, water rinses; setLevel/setVehicle = clean).
 - `_rig` per-style decor (jeep|bogger|buggy|truggy|wedge), shaded by TRUCK-frame normals (`_prismRot`) so slanted faces never flip shade with pitch. Tread/rim/beadlock/coil/4-link.
+- Buggy hood-nose bulbs: decorative `_lamp` + additive glow (lit with `_lampK`, body-local), never `_headLamp`: check a keeps the roof lamp as the beam origin.
 - Body roll from physics `bodyRoll` × `BODY_ROLL`.
 - Body fx (`fx.createBodyFx`, applied in `_bodyFx` after the camera): engine torque REV TILT only (near side up ≈ 2.5° × f, nose lift; 3.2 Hz spring). NO idle chassis shake (read as jitter); the idle cue is exhaust puffs wobbling `idleSmoke`.
 - Tyre squash `_sqUpdate` (`fx.squash` 9 % at static load → 16 % at ≥ 1.6×, airborne 0, τ 50 ms), about the contact point.
