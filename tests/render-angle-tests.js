@@ -99,15 +99,18 @@ try {
                 out.cOn=px(true,dyn,bulb); out.cOff=px(false,dyn,bulb);
               }
               // d: rock ~3 m ahead of the bulb, in the beam (full-width rock ridge cobbles / 2D lump), sampled at its centre
-              const w0=inv(bulb,0), rx=w0[0]+3, ry=w0[1]-0.3, rd={logs:[{x:rx,y:ry,r:0.5,a:0}],planks:[]}; R.level.logDefs=[{surface:'rock'}];
-              const sp=[R._ox+rx*R.ppm, R._oy-ry*R.ppm]; out.dOn=px(true,rd,sp); out.dOff=px(false,rd,sp); out.dpt=sp;
+              const w0=inv(bulb,0); let best=null;   // rock spot: the brightest beam point 2-4 m ahead / 0-1.5 m below the bulb (bare scene lit-vs-unlit)
+              for (const dx of [2,3,4]) for (const dy of [0,-0.3,-0.6,-1,-1.5]) { const sp=[R._ox+(w0[0]+dx)*R.ppm, R._oy-(w0[1]+dy)*R.ppm], A=px(true,empty,sp), B=px(false,empty,sp), g=A[0]+A[1]+A[2]-B[0]-B[1]-B[2]; if(!best||g>best.g) best={g,dx,dy,sp}; }
+              const rx=w0[0]+best.dx, ry=w0[1]+best.dy, rd={logs:[{x:rx,y:ry,r:0.5,a:0}],planks:[]}; R.level.logDefs=[{surface:'rock'}]; const sp=best.sp;
+              out.dOn=px(true,rd,sp); out.dOff=px(false,rd,sp); out.dpt=sp; out.bgOn=px(true,empty,sp); out.bgOff=px(false,empty,sp);   // bg: the beam must reach the sample point (else the check is vacuous)
             } finally { R.level.logDefs=old; T.lamps=true; T.masks=true; }
             return out; })()`);
           if (q.err) rep(false, `c/d setup: ${tag}`, q.err);
           else {
             const df = (a, b) => Math.max(...a.map((x, i) => Math.abs(x - b[i])));
             if (cam === '2.5d') rep(df(q.cOn, q.cOff) <= LITTOL, `c near log wins over bulb (lit==unlit +-${LITTOL}): ${tag}`, `lit rgb ${q.cOn.map(x => x.toFixed(0))} unlit ${q.cOff.map(x => x.toFixed(0))}`);
-            rep(df(q.dOn, q.dOff) <= LITTOL, `d night rock in beam matches unlit rock (+-${LITTOL}): ${tag}`, `lit rgb ${q.dOn.map(x => x.toFixed(0))} unlit ${q.dOff.map(x => x.toFixed(0))}`);
+            if (df(q.bgOn, q.bgOff) <= LITTOL) rep(false, `d beam reaches the rock sample point (setup): ${tag}`, `bare scene lit ${q.bgOn.map(x => x.toFixed(0))} unlit ${q.bgOff.map(x => x.toFixed(0))} at ${q.dpt.map(x => x.toFixed(0))}`);
+            else rep(df(q.dOn, q.dOff) <= LITTOL, `d night rock in beam matches unlit rock (+-${LITTOL}): ${tag}`, `lit rgb ${q.dOn.map(x => x.toFixed(0))} unlit ${q.dOff.map(x => x.toFixed(0))}`);
           }
         }
         if (atmo === 'day') continue;                                   // no headlight beam in bright day
