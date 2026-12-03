@@ -1161,7 +1161,7 @@ export class Vehicle {
     const shaft = this.shaftSpeed();
     const a = Math.abs(drive), sgn = drive < 0 ? -1 : 1;
     const rpmShaft = this._capShaft() * G * 30 / Math.PI;               // fastest driven wheel (open diff: the flaring one)
-    const vTread = (a > 0.001 ? sgn : 1) * shaft * cfg.wheels.radius;   // driven tread speed, + = the way the engine drives
+    const vTread = (a > 0.001 ? sgn : this.reverse ? -1 : 1) * shaft * cfg.wheels.radius;   // driven tread speed, + = the way the gear drives (R: backward, gas or not)
     this._climb = (a > 0.001 ? sgn : 1) * this.chassis.getAngle() * 180 / Math.PI;
 
     // ignition key: each change of controls.ignition = one key turn; a crank catches after crankTime (dry tank: no-start)

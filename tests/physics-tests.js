@@ -726,6 +726,24 @@ test('ignition: spawns engine-off, key cranks to idle / shuts off; Low lugging +
     const e = ev(phys, 'stall');
     check('Low, no gas, rolled back at 2 m/s against the gear: stalls (cause lug)', e.length === 1 && e[0].cause === 'lug' && car.getState().stalled, e.map(x => x.cause).join());
   }
+  {  // R: rolling BACKWARD (R's own drive direction) never lugs, gas or not, down a hill or off a ledge; dragged FORWARD in R it stalls
+    const back = [];
+    for (const [tag, lv, sp] of [['20° hill', slope(20), onSlope(20, 30)], ['0.8 m ledge', { ground: [{ surface: 'rock', points: [[-200, 0], [0, 0], [0.05, 0.8], [200, 0.8]] }] }, { x: 4, y: 0.8 }]])
+      for (const gas of [0, 0.5, 1]) {
+        const { phys, car } = make(lv, sp);
+        Object.assign(car.controls, { gate: 'R', brake: 1, fourWD: true }); car._shift(0); run(phys, 1);
+        Object.assign(car.controls, { brake: 0, throttle: gas });
+        let vmin = 0; run(phys, 5, () => { vmin = Math.min(vmin, car.getState().vx * 3.6); });
+        back.push(`${tag} gas ${gas}: ${n2(vmin)} km/h${ev(phys, 'stall').length ? ' STALL' : ''}`);
+      }
+    check('R rolling backward (down a 20° hill / off a 0.8 m ledge, gas 0 / 0.5 / 1, up to ~10-13 km/h): no stall', back.every(r => !r.includes('STALL')) && back.some(r => parseFloat(r.split(': ')[1]) < -9), back.join(', '));
+    const { phys, car } = make(flat('rock'));
+    Object.assign(car.controls, { gate: 'R', fourWD: true }); car._shift(0); run(phys, 0.5);
+    const R = CFG.wheels.radius, push = () => { car.chassis.setLinearVelocity({ x: 2, y: car.chassis.getLinearVelocity().y }); for (const w of car.wheels) w.body.setAngularVelocity(-2 / R); };
+    phys.postStep.push(push); run(phys, 3); phys.postStep.splice(phys.postStep.indexOf(push), 1);
+    const e = ev(phys, 'stall');
+    check('R, no gas, dragged forward at 2 m/s (engine spun backward): stalls (cause lug)', e.length === 1 && e[0].cause === 'lug', e.map(x => x.cause).join() || 'no stall');
+  }
   {  // 4H: bogged until the transmission boils, still floored -> the engine stalls
     const H = hillStart(26, false);
     let hotT = -1, stallT = -1;
