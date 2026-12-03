@@ -137,16 +137,24 @@ export const TUNING = {
   //   bellySpread  belly contact lever (physics _bellyAt): underside samples within this (m) of the highest share the contact
   //             (frame / skid-plate compliance): a near-level belly on a ledge corner = centred, no roll kick; a rolled body or
   //             one resting on the lip / rim = its low side, rolled back up
-  edges: { shoulderDeg: 20, ramp: 1.0, sideMu: 0.6, slopeMax: 3, slideDecel: 2.5, slideMax: 0.8, climbV: 0.1, sidewall: 0.5, bellySpread: 0.02 },
+  //   bellyBrake, bellyBrakeMax  a tyre past the berm toe: a frame point dropping toward the belly lane (lip / rim) within bellyBrake m is braked to
+  //            reach it at rest (decel v²/2·gap, <= bellyBrakeMax m/s²): frame + skid compliance; rigid, a frame falling onto the rim
+  //            when tyres went over (far springs suddenly carrying it) stopped dead from ~0.7 m/s = 50-130 m/s² jolts
+  //   yawTug   x the per-tyre edge-face side force's yaw moment (vehicle _edgeTug): a front tyre on the lip / berm face turns the
+  //            heading away from it while rolling (natural steering resistance; no yaw cap)
+  //   bellyRoundX  yawed body: the belly lane rounds off the rim corner over this much x (rounding = bellyRoundX·|tan yaw| of z)
+  edges: { shoulderDeg: 20, ramp: 1.0, sideMu: 0.6, slopeMax: 3, slideDecel: 2.5, slideMax: 0.8, climbV: 0.1, sidewall: 0.5, bellySpread: 0.02, bellyRoundX: 0.3, bellyBrake: 0.15, bellyBrakeMax: 30, yawTug: 0.2 },
 
   // -- edge tip-over (vehicle.js _lateral / _startTip / _edgeSync): support = tyres on the trail top + the belly resting on the rim
   //   margin    the truck tips once its centre (trail z) is this far past the rim (m): hanging tyres alone only droop
   //   offHyst   a tyre past rim + dropW loses every collider but its lane; it gets them back only this far inside (m)
   //   hangLean  a tyre hanging over that side: the body lean toward it stops here (rad; the frame rests on the rim, no belly slam)
+  //   plungeYaw  past the point of no return with |yaw| above this (rad, nose / tail first): no side-on pivot, it plunges at once
+  //            (planck fall; its roll builds from rest to plungeRollV rad/s toward the drop)
   //   rimPen    a sideways move of a hanging tyre that would raise the ground under it (rounded-tread envelope) more than this (m)
   //             above where it is now (its bottom, or the ground it rests on) is refused: it climbs the rim corner gradually or the
   //             face stops it; never sinks in and pops out (vehicle _zBlocked)
-  tip: { margin: 0.06, offHyst: 0.05, hangLean: 0.12, rimPen: 0.008 },
+  tip: { margin: 0.06, offHyst: 0.05, hangLean: 0.12, rimPen: 0.008, plungeYaw: 0.45, plungeRollV: 0.6 },
 
   // -- corner suspension (vehicle.js _suspension): a rigid chassis on 4 corner springs (near / far per axle) -> heave, pitch
   //   (planck chassis) and roll (vehicle DOF). Every number is DERIVED per truck from its chassis mass, COM and axle x:

@@ -22,9 +22,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 // Steering (2.5D, controls.steer -1 left .. +1 right; a vehicle JSON may tune any key via `steer {}`):
 //   maxYaw    heading limit (rad)        maxSteer  front-wheel angle at full lock (rad)     rack  wheel-angle slew (rad/s)
 //   crawlYaw  heading limit at crawl speed (<= crawlV0 m/s along the heading), easing to maxYaw by crawlV1; speeding up with
-//             more yaw than that: the limit closes at yawCapEase rad/s (the heading is eased in, no snap). Toward an edge the
-//             extra yaw fades out between TRAIL.half and TRAIL.edge of truck z (smoothstep): the berm / lip / tip-over model
-//             is met at <= maxYaw (a 60 deg run at the rim hit the tip -> fall hand-over at 1.7x the sideways speed = jolts)
+//             more yaw than that: the limit closes at <= yawCapEase rad/s, its rate building at yawCapAcc rad/s² (no snap)
 //   released  the wheels ease to straight while rolling (caster / release); the truck KEEPS its heading (no self-centring of the
 //             yaw, user 2026-11-30: a released lane change keeps drifting until steered back); parked = wheels hold their angle
 //   berm      nose easing toward straight while held by the edge lip or sliding along a side wall (rad/s per m/s)
@@ -32,7 +30,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 //   tipH      centre-of-mass height for the edge tip-over (m): the truck pivots about the rim edge once its centre is past it
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 65 * DEG, crawlV0: 1.0, crawlV1: 3.0, yawCapEase: 1.0, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 65 * DEG, crawlV0: 1.0, crawlV1: 3.0, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
 // committed fall (after the tip-over, _lateral / _startFall): released at commit·rollMax of roll (far side rollMaxFar: tipping
 // away from the camera shows the underside -- less); the roll keeps its rate, then eases to a stop at rollMax (decel ≥ rollDecel
 // rad/s², a heavy truck drops nearly straight down tilted onto its side: the 2.5D frame can't draw a body rolled past ~60°).
@@ -351,6 +349,7 @@ export class Vehicle {
     let hl = 0; for (const s of c.shapes) for (const q of s.points) hl = Math.max(hl, Math.abs(q[0]));
     this.belly = phys.addLane(this.z, 0);
     this.belly.belly = Math.max(0.3, 0.8 * (this.halfTrack - this.tyreWidth / 2 - 0.1)); this.belly.win = hl + 0.6; this.belly.r = hl;
+    { const bx = this._box(); this.belly.bx0 = bx.x0; this.belly.bx1 = bx.x1; }   // drawn body length (yawed section, physics _bellyAt)
     this.belly.bodyW = Math.max(this.belly.belly, this.halfTrack - this.tyreWidth / 2 - 0.1);   // drawn body panels' half-width (renderer _dims B): edge contact
     this._bellyTau = 0; this.vSlide = 0;                              // belly contact roll torque (N·m) / edge-profile side slide (m/s)
     const bellyMask = (0xffff & ~LANES) | this.belly.bit;
@@ -508,13 +507,14 @@ export class Vehicle {
       // roll: keeps its rate, eases to a stop at rMax (decelerates only as hard as needed, at least FALL.rollDecel)
       const rMax = sd < 0 ? FALL.rollMaxFar : FALL.rollMax, r = Math.abs(this.roll), left = rMax - r;
       let w = Math.abs(this.rollV);
+      if (f.plunge && w < f.plunge && left > 0.3 * rMax) w = Math.min(f.plunge, w + FALL.rollDecel * dt);   // plunge: the roll builds from rest
       if (left <= 1e-6) w = 0;
       else if (w * w > 2 * FALL.rollDecel * left) w = Math.max(0, w - w * w / (2 * left) * dt);
       this.roll = sd * Math.min(rMax, r + w * dt); this.rollV = sd * w;
       // sideways: the pivot's outward speed carries on, pushed out until the truck is clear of the rim (never drops 'through'
       // the trail; far side: it goes down behind the cliff), then it decays
       const zt = TRAIL.rim + this.halfTrack + 0.3;
-      if (sd * this.z < zt) f.vz = sd * Math.min(FALL.zOut, sd * f.vz + FALL.azOut * dt);
+      if (sd * this.z < zt) { const u = sd * f.vz; f.vz = sd * (u < FALL.zOut ? Math.min(FALL.zOut, u + FALL.azOut * dt) : Math.max(FALL.zOut, u - FALL.azOut * dt)); }   // faster (a yawed plunge): eased down, no step
       else f.vz *= Math.exp(-FALL.vzDrag * dt);
       this.vz = f.vz; this.z += f.vz * dt;
       this.yaw *= Math.exp(-0.5 * dt);
@@ -539,11 +539,19 @@ export class Vehicle {
     // heading inertia: the yaw rate builds toward the bicycle-model rate over yawLag s (a heavy truck doesn't pivot instantly)
     let yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase * this._yawMul, yaw0 = this.yaw;
     this.yawRate = (this.yawRate || 0) + (yr0 - (this.yawRate || 0)) * (1 - Math.exp(-dt / Math.max(1e-3, S.yawLag)));
-    const vh = Math.abs(vx) / Math.max(0.2, Math.cos(this.yaw)), ku = clamp((vh - S.crawlV0) / (S.crawlV1 - S.crawlV0), 0, 1);
-    const capV = S.crawlYaw + (S.maxYaw - S.crawlYaw) * ku * ku * (3 - 2 * ku);   // crawl: wide heading limit, closing with speed
-    const ez = zz => { const u = clamp((zz - TRAIL.half) / (TRAIL.edge - TRAIL.half), 0, 1); return S.crawlYaw + (S.maxYaw - S.crawlYaw) * u * u * (3 - 2 * u); };
-    const cp = Math.min(capV, ez(this.z)), cn = Math.min(capV, ez(-this.z)), YC = this._yawCaps || (this._yawCaps = [cn, cp]);   // per side (- / +)
-    YC[0] = cn >= YC[0] ? cn : Math.max(cn, YC[0] - S.yawCapEase * dt); YC[1] = cp >= YC[1] ? cp : Math.max(cp, YC[1] - S.yawCapEase * dt);
+    const vh = Math.abs(vx), ku = clamp((vh - S.crawlV0) / (S.crawlV1 - S.crawlV0), 0, 1);
+    const capV = this.tip ? Math.max(S.maxYaw, Math.abs(this.yaw)) : S.crawlYaw + (S.maxYaw - S.crawlYaw) * ku * ku * (3 - 2 * ku);   // tipping over the rim: the limit never closes on it   // crawl: wide heading limit, closing with speed
+    const cp = capV, cn = capV, YC = this._yawCaps || (this._yawCaps = [cn, cp]);   // per side (- / +)
+    // closing: its rate builds at yawCapAcc rad/s² up to yawCapEase rad/s (a closing limit that grabbed the heading at full rate
+    // stepped the rear-axle pivot's sideways speed: a z jolt)
+    const YR = this._yawCapR || (this._yawCapR = [0, 0]), cap = [cn, cp];
+    for (let k = 0; k < 2; k++) {
+      if (cap[k] >= YC[k]) { YC[k] = cap[k]; YR[k] = 0; continue; }
+      const cur = Math.max(0, k ? this.yaw : -this.yaw);                // closing on air (above the heading): drop to the heading,
+      if (YC[k] > cur) { YC[k] = Math.max(cap[k], cur); YR[k] = 0; continue; }   // its rate builds from 0 once it meets it
+      YR[k] = Math.min(S.yawCapEase, YR[k] + S.yawCapAcc * dt); YC[k] = Math.max(cap[k], YC[k] - YR[k] * dt);
+    }
+    this.yawRate += this._edgeTug(vx) * dt;                            // the lip / berm face pushing each front tyre: steering resistance
     const yawFree0 = this.yaw + this.yawRate * dt;
     let yaw = clamp(yawFree0, -YC[0], YC[1]);
     const yawFree = yaw;
@@ -563,6 +571,10 @@ export class Vehicle {
     if (gl) { const m = Math.sign(gl) * Math.min(Math.abs(gl), (0.3 + 1.5 * Math.abs(vx)) * dt); z += m; vz += dt > 0 ? m / dt : 0; }
     // the edge profile pushes sideways: a tyre on a steep part of berm / lip / rim corner slides down it (rolls off the lip face)
     if (!this.tip) { const v = this._edgeSlide(dt, vz); z += v * dt; vz += v; }
+    else if (this.vSlide) {                                           // tipping: the edge slide carries on and brakes out (dropping it at the
+      const d = TUNING.edges.slideDecel * dt, v = this.vSlide = Math.abs(this.vSlide) <= d ? 0 : this.vSlide - Math.sign(this.vSlide) * d;   // tip start was a z-speed step)
+      z += v * dt; vz += v;
+    }
     // a plain edge lip holds nothing (the tyre climbs it or rolls off by geometry). Only a 'barrier' edge (level `edges`, a visible
     // rock / log rim) is a hard sideways limit: a tyre crossing its crest outward is held (z, then the heading), nose eases straight
     let held = false;
@@ -578,7 +590,14 @@ export class Vehicle {
     // (the point of no return; decided from geometry, never from contacts that flicker as the truck rocks on 3 tyres). Latched:
     // a started tip never flips back. Then it pivots about the rim edge from rest (rigid body: I = m(ρ² + a² + h²)); the centre's
     // swing and the drawn drop (rollDy) are closed-form in the roll -- no drift integration that could ratchet out.
-    if (!this.tip) { const sd = Math.sign(z) || 1; if (sd * z > T.rim + TUNING.tip.margin) this._startTip(sd); }
+    if (!this.tip) { const sd = Math.sign(z) || 1; if (sd * z > T.rim + TUNING.tip.margin) {
+      this._startTip(sd);
+      // nose / tail first (|yaw| > tip.plungeYaw): its leading axle already hangs over the drop and the frame crosses the rim on a
+      // diagonal: no roll-about-the-rim pivot to draw -- it plunges at once (contacts off, planck carries it; the fall's own roll /
+      // nose easing). Pivoting it like a side-on tip dragged the planck frame over the rim corner and bottomed the trailing axle
+      // (90-190 m/s² hits going over at 45-60°)
+      if (Math.abs(this.yaw) > TUNING.tip.plungeYaw) { this._startFall(sd); this.falling.plunge = TUNING.tip.plungeRollV; }
+    } }
     if (this.tip) {
       // the drive's own sideways motion carries on (base z, no velocity step at the start); the pivot swing is added on top
       const p = this.tip, sd = p.side, h = p.h, r0 = Math.abs(this.roll);
@@ -641,6 +660,24 @@ export class Vehicle {
     let v = this.vSlide + F / this.mass * dt;
     if (!F || F * v < 0) { const d = E.slideDecel * dt; v = Math.abs(v) <= d ? 0 : v - Math.sign(v) * d; }
     return (this.vSlide = clamp(v, -E.slideMax, E.slideMax));
+  }
+
+  /** Yaw acceleration (rad/s²) from the edge profile under each tyre (per wheel, at its own z): the face's downhill side force
+   *  load·s (trail.js edgeEnvSlope) at the tyre's lever about the rear axle (the heading pivots there: only the fronts tug), over
+   *  the truck's yaw inertia about the rear axle (m·L²/3), × TUNING.edges.yawTug. A front tyre climbing the lip's inner face is
+   *  pushed back down = the heading turns away from the edge (natural steering resistance, no cap); past the crest it pulls out.
+   *  Rolling forward only (× min(1, vx / 0.5)): a parked truck is held by its tyres' grip. */
+  _edgeTug(vx) {
+    const k = Math.min(1, Math.max(0, vx) / 0.5) * TUNING.edges.yawTug;   // driving forward only (reversing back off the edge stays straight)
+    if (!(k > 0) || this.tip || this.falling) return 0;
+    const hw = this.tyreWidth / 2, rs = Math.min(TRAIL.treadIn, hw), ED = this.phys.dyZones.edges, bx = this._box(), L = bx.x1 - bx.x0;
+    let tau = 0;
+    for (const w of this.wheels) {
+      if (!(w.load > 0) || w.offEdge || Math.abs(w.z) + hw < TRAIL.edge) continue;
+      const s = clamp(edgeEnvSlope(TRAIL, ED, w.body.getPosition().x, w.z, hw, rs, this._sideH()), -TUNING.edges.slopeMax, TUNING.edges.slopeMax);
+      tau -= w.load * s * (w.lx - this._rearLx) * Math.cos(this.yaw);
+    }
+    return k * tau / (this.mass * L * L / 3);
   }
 
   /** Held against a wall / the lip: the smallest nose-easing step (¼, ½ or all of the way to `ease`) that frees the heading,
@@ -1559,7 +1596,7 @@ export class Vehicle {
     // body roll (TUNING.suspension): corner forces about the centre line, gravity tipping over the contact line (COM height),
     // cornering (a_lat = vx · yaw rate), idle engine shake; held where it was while tipping / falling off the edge (the drawn
     // roll = edge roll + body roll, so the lean carries straight into the tip: no snap back to level)
-    if (this.falling || this.tip) { this.sRollV = 0; return; }
+    if (this.falling || this.tip) { this.sRollV = 0; this._bellyBrake(h); return; }
     const M = A.getMass(), g = Math.abs(this.phys.gravity.y), up = qc;   // chassis up · world up
     let hy = 0; for (let i = 0; i < 4; i++) hy += this.wheels[i].body.getPosition().y;
     const hc0 = clamp(cA.y - hy / 4 + this.cfg.wheels.radius, 0.2, 1.6);
@@ -1579,7 +1616,31 @@ export class Vehicle {
     if (sd && sd * this.sRoll > hl) { const k = this.rollI * 631.7; tau -= sd * k * (sd * this.sRoll - hl) + 2 * 0.7 * Math.sqrt(k * this.rollI) * this.sRollV; }
     this.sRollV += tau / this.rollI * h;
     this.sRoll += this.sRollV * h;
+    this._bellyBrake(h);
     if (Math.abs(this.sRoll) > S.rollMax) { this.sRoll = Math.sign(this.sRoll) * S.rollMax; this.sRollV = 0; }
+  }
+
+  /** Frame landing (TUNING.edges bellyBrake): the chassis corner closest to the belly lane, dropping toward it from within
+   *  bellyBrake m, gets an upward force braking it to reach the lane at rest (v²/2·gap, capped): frame + skid compliance, so a
+   *  frame dropping onto the rim / lip lands instead of stopping dead in one step (the rigid lane contact = the jolt). */
+  _bellyBrake(h) {
+    if (this.falling || Math.cos(this.chassis.getAngle()) < 0.5) return;   // upright frame only (rolled over: its 'bottom' is the roof)
+    if (!this.wheels.some(w => Math.abs(w.z) > TRAIL.edge)) return;   // at the trail edge only (ledge / drop landings keep their bump-stop hits)
+    const E = TUNING.edges, A = this.chassis, P = this.phys, bl = this.belly;
+    // samples along the frame bottom (chassis box underside, 17 points: the lane's lip crest / rim corner can meet the flat
+    // bottom between polygon vertices); only while some part of it is dropping
+    const bx = this._box(), V = this._chV || (this._chV = Array.from({ length: 17 }, (_, i) => Vec2(bx.x0 + (bx.x1 - bx.x0) * i / 16, bx.y0)));
+    if (A.getLinearVelocityFromLocalPoint(V[0]).y > -0.15 && A.getLinearVelocityFromLocalPoint(V[16]).y > -0.15) return;
+    let best = 0, bp = null;
+    for (const v of V) {
+      const p = A.getWorldPoint(v), g = P.groundAt(p.x), gap = p.y - (g + P._bellyAt(bl, p.x, g, bl.z));
+      if (!(gap > 0.003 && gap < E.bellyBrake)) continue;
+      const vy = A.getLinearVelocityFromWorldPoint(p).y;
+      if (vy >= -0.15) continue;
+      const a = vy * vy / (2 * gap);
+      if (a > best) { best = a; bp = p; }
+    }
+    if (bp && best > 0.5) A.applyForce(Vec2(0, A.getMass() * Math.min(best, E.bellyBrakeMax)), bp, true);
   }
 
   /** Fastest driven wheel's tread-relative spin in the drive direction (rad/s, >= 0): the governed quantity (vCap per wheel). */

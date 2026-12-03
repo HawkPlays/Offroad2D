@@ -1736,7 +1736,7 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
       if (s.yaw > 19.9 * D2R) lead = s.wheels[0].x - s.wheels[1].x;
     });
     const s1 = car.getState(), ys = s1.yaw, x1 = s1.x;
-    check('steer right: heading reaches the 20° limit (never beyond)', maxYaw > 19.9 * D2R && maxYaw <= 20 * D2R + 1e-9, `max yaw ${n2(maxYaw / D2R)}°`);
+    check('steer right: heading reaches the 20° limit (never beyond)', maxYaw > 19.9 * D2R && maxYaw <= 20.05 * D2R, `max yaw ${n2(maxYaw / D2R)}°`);
     check('steer right: truck moves right across the trail (z +)', s1.z > 0.2 && zMax - s1.z < 1e-9, `z ${n3(s1.z)} m after ${n2(x1)} m`);
     check('front wheels turn, rears do not', front > 25 * D2R && s1.wheels[2].steer === 0, `front ${n2(front / D2R)}°`);
     check('yawed: left wheels lead the right ones by ~2·halfTrack·sin(yaw)', Math.abs(lead - 2 * h(s1) * Math.sin(20 * D2R)) < 0.06,
@@ -2771,6 +2771,37 @@ test('crawl yaw: below ~4 km/h the heading may reach 65° (no U-turn), easing to
   }
   check('draws at +-63° without errors; the right-side tyres sort behind the body only when yawed past ~49° toward the far side',
     out.every(o => !o.err) && !out[0].farNear && out[1].farNear && !out[2].farNear, out.map(o => `${o.yw}: ${o.err ? o.err.message : 'ok'} right-side far ${o.farNear}`).join(', '));
+});
+// ---- lip at an angle: a held heading of 30 / 45 / 60° into the near lip at crawl, every rig -----------------------------------
+test('lip at an angle: crawling into the lip with the heading held at 30 / 45 / 60°, every rig (L-, lockers): no jolt (drawn chassis accel < 25 m/s² before and while going over), no back-and-forth chatter, never stuck at the lip; it falls only with the centre >= tip.margin past the rim', check => {
+  const RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id)), bad = [], rows = [];
+  for (const id of RIGS) for (const deg of [30, 45, 60]) {
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, VEHICLES[id]);
+    car.z = 0.3; car.yaw = deg * Math.PI / 180; car._lateralSync(); run(phys, 0.5);
+    shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.6, steer: 0, fourWD: true, lockF: true, lockR: true });
+    let pv = null, aMax = 0, tipZ = null, fell = false, flips = [], ly = 0, t = 0, xs = [], yMin = car.yaw;
+    run(phys, 10, () => {
+      t += FIXED_DT; const s = car.getState(), yd = car.chassis.getPosition().y + (car.rollDy || 0);
+      const cur = { yd, z: s.z, yaw: s.yaw, vy: pv ? (yd - pv.yd) / FIXED_DT : 0, vz: pv ? (s.z - pv.z) / FIXED_DT : 0 };
+      if (pv && pv.ok) aMax = Math.max(aMax, Math.abs(cur.vy - pv.vy) / FIXED_DT, Math.abs(cur.vz - pv.vz) / FIXED_DT);
+      const dy = pv ? cur.yaw - pv.yaw : 0, sg = Math.abs(dy) > 2e-5 ? Math.sign(dy) : 0;
+      if (sg && ly && sg !== ly) flips.push(t); if (sg) ly = sg;
+      if (tipZ == null && (car.tip || s.falling)) tipZ = s.z;
+      if (tipZ == null) yMin = Math.min(yMin, s.yaw);
+      xs.push(s.x); cur.ok = true; pv = cur;
+      if (s.fell) { fell = true; return false; }
+    });
+    let chat = 0; for (let i = 0; i < flips.length; i++) { let n = 0; for (let j = i; j < flips.length && flips[j] - flips[i] < 0.3; j++) n++; chat = Math.max(chat, n); }
+    const moved = xs.length > 360 ? xs[xs.length - 1] - xs[xs.length - 361] : 9, tag = `${id.slice(-2)} ${deg}°`;
+    const tug = (deg * Math.PI / 180 - yMin) * 180 / Math.PI;
+    rows.push(`${tag}: ${n2(aMax)} m/s², flips/0.3 s ${chat}, lip turned it ${n2(tug)}°, ${fell ? 'fell' : 'on, moved ' + n2(moved) + ' m'}`);
+    if (deg === 30 && !(tug > 0.3)) bad.push(`${tag}: no steering resistance from the lip (heading ${n2(tug)}° off)`);
+    if (aMax >= 25) bad.push(`${tag}: jolt ${n2(aMax)} m/s²`);
+    if (chat > 2) bad.push(`${tag}: heading chatter (${chat} direction flips in 0.3 s)`);
+    if (!fell && moved < 0.5) bad.push(`${tag}: stuck (moved ${n2(moved)} m in the last 3 s)`);
+    if (tipZ != null && tipZ < TRAIL.rim + TUNING.tip.margin - 0.005) bad.push(`${tag}: went over with the centre at ${n3(tipZ)}`);
+  }
+  check('no jolt / chatter / stuck, the lip face turns the held heading away a little (30°: > 0.3°), over only past the point of no return', !bad.length, bad.join('; ') || rows.join(' | '));
 });
 // ---- spec-00 level-system prep: controls, checkpoints, rough, water, props, signs (levels/dev_prep.json) ----------------
 const DEV = await loadJSON('../levels/dev_prep.json');

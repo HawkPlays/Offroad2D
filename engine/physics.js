@@ -546,10 +546,26 @@ export class PhysicsWorld {
    *  touching lateral offset (vehicle.js: the belly contact's roll torque). */
   _bellyAt(lane, x, y0, zq, arg = ENV0) {
     const T = TRAIL, Z = this.dyZones, tl = lane.tilt || 0, V = _bV, U = _bU;
+    let bw = lane.bodyW || lane.belly, du = 0;
+    if (lane.bx1 != null) {
+      // yawed body (lane.h): its underside at world x is the cross-section of the drawn rectangle (body-local s in [bx0, bx1],
+      // |t| <= bodyW; x = s·cos h − t·sin h): centred off the centre line and 1/cos h wide. The old ±bodyW band about the centre
+      // line missed the rim under a body yawed 45-60° across it: the nose fell free over the drop, then slammed onto the rim.
+      const h = lane.h || 0, cy = Math.cos(h), sy = Math.sin(h), X = x - lane.x;
+      let t0 = -bw, t1 = bw;
+      if (Math.abs(sy) > 1e-6) { const a = (lane.bx0 * cy - X) / sy, b = (lane.bx1 * cy - X) / sy; t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b)); }
+      else if (X < lane.bx0 || X > lane.bx1) t1 = -Infinity;
+      if (!(t1 > t0)) { arg.u = 0; return -T.dropH; }                // no drawn body at x: no support
+      const c = lane.z + X * sy / cy; zq = c + (t0 + t1) / (2 * cy); bw = Math.max(0.05, (t1 - t0) / (2 * cy)); du = zq - c;
+    }
     let m = 0;
-    for (let k = -2; k <= 2; k++) { const u = k * lane.belly / 2, v = laneOffset(T, Z, x, y0, zq + u, zq + u, 0, false) + u * tl; V[k + 2] = v; U[k + 2] = u; if (v > m) m = v; }
-    const bw = lane.bodyW || lane.belly, e = edgeEnv(T, Z.edges, x, zq, zq, bw, Math.min(BELLY_RS, bw), tl, ENV1);
-    V[5] = e; U[5] = ENV1.u; if (e > m) m = e;
+    for (let k = -2; k <= 2; k++) { const u = k * Math.min(lane.belly, bw) / 2, v = laneOffset(T, Z, x, y0, zq + u, zq + u, 0, false) + u * tl; V[k + 2] = v; U[k + 2] = u + du; if (v > m) m = v; }
+    // corner rounding: BELLY_RS square on; a yawed body crosses the rim corner diagonally, so its lane falls off the rim over x
+    // (lane vertices 0.25 m apart): rounded over ~0.3 m of x (= 0.3·|tan h| of z) the support slides back smoothly instead of
+    // vertex by vertex (a 0.25 m staircase the nose fell down and slammed: 60-220 kN belly hits, 'jolt / chatter' at 30-60°)
+    const rc = Math.min(bw, Math.max(BELLY_RS, TUNING.edges.bellyRoundX * Math.abs(Math.tan(lane.h || 0))));
+    const e = edgeEnv(T, Z.edges, x, zq, zq, bw, rc, tl, ENV1);
+    V[5] = e; U[5] = ENV1.u + du; if (e > m) m = e;
     // touching offset: the samples within TUNING.edges.bellySpread of the top share the contact (weight falls linearly to 0 there;
     // the shared ground counts as a centred one): a near-level belly landing on a ledge corner = a line contact, centred lever;
     // rolled well over (or resting on the lip / rim) = its low side. (The single highest sample flipped the lever between
@@ -711,6 +727,14 @@ export class PhysicsWorld {
     const fA = contact.getFixtureA(), fB = contact.getFixtureB();
     const uA = fA.getUserData(), uB = fB.getUserData();
     if (!uA || !uB) return;
+    // the chassis over the shared ground run (planck x-y knows no rim): where its DRAWN cross-section at the contact x lies wholly
+    // past the rim (a yawed nose over the drop) there is no ground under it. (A nose-first truck at 45-60° caught its nose on the
+    // invisible trail surface past the rim: 300 kN hits = the jolts going over)
+    if ((uA.zsAt && uB.terrain && !uB.zs) || (uB.zsAt && uA.terrain && !uA.zs)) {
+      const m = wmOf(contact), c = uA.zsAt ? uA : uB, o = uA.zsAt ? fB : fA;
+      const x = m && m.pointCount ? m.points[0].x : o.getBody().getPosition().x, s = c.zsAt(x).zs, rim = TRAIL.rim;
+      if (s.lo > rim || s.hi < -rim) { contact.setEnabled(false); return; }
+    }
     if (uA.zs || uB.zs) {
       // a yawed chassis spans a different z at every x: take its span at the contact point (zsAt), not at its centre
       // a steered / yawed tyre: its plan-view footprint is a rotated w × 2R box, so at the contact x its z span is offset
