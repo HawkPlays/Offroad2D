@@ -44,7 +44,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 
 ## Atmosphere and lights
 - `ATMOS`: sky, 4 parallax ridges + pines, tint, sun/moon, stars; `lamp` night 1 / dusk .45 / overcast .1 / day off × engine `_lampK`.
-- Headlight lens position goes through the exact body transform (`_tz(0)` matrix, roll / dy included): the beam origin stays on the bulb at any chassis angle.
+- Headlight beam origin is computed in body-local space with the bulb's own transform: `_headLamp` records the ctx matrix + `_rT` it drew the bulb with (`_headF`); `_atmoPost` maps the lens (near ±z for the far lamp) through it back into `_z(0)` coords, so the beam starts on the bulb at any pitch / roll / yaw. Every rig draws one `_headLamp` (buggy: its near roof lamp). No bulb recorded: falls back to the `_tz(0)` chassis frame at the winch mount.
 - Headlights `_atmoPost` (sprites from `lights.js`): two soft side-profile throws (2D: near only) ±0.24 rad from each lens (`_headLamp`), aimed ~4 m past the front tyre on the truck's own ground plane (8–34° below horizon), front-tyre hull clipped out; no centre beam. Lights follow the engine; off when falling.
 - `_nearPool` (`NEAR`): 7 strips mapped onto terrain `_surfY` (max with `_deckY`).
 - `_faceCatch` at night: additive catch on rising faces (`CATCH` buckets, world-fixed cells, low-passed origin `tau` 0.2 s to avoid flicker), not over a gorge.

@@ -1041,10 +1041,14 @@ export class Renderer {
       const hd = this._head, D = d3 ? tf : null;
       // lens in truck frame (pre-_tz) -> _z(0) world-screen coords (no edge-roll term: the lights are off the trail then)
       const hlx = hd ? hd[0] : wm[0], hly = hd ? hd[1] : wm[1] + 0.35, hlz = hd ? hd[2] : (this.dims ? this.dims.B * 0.7 : 0);
-      let LM = null;                                                 // _tz(0) frame -> _z(0) frame: the exact (rolled / dy) body transform, so the lens sits on the bulb at any chassis angle
-      if (d3 && ctx.getTransform) { ctx.save(); this._z(0); const Z = ctx.getTransform(); this._tz(0); LM = Z.inverse().multiply(ctx.getTransform()); ctx.restore(); }
-      const lens = z => {                                            // lens at truck-frame depth z -> [X, Y] in _z(0) coords
-        const lx = v.x + c * hlx - s * hly + (D ? z * D.Dx : 0), ly = v.y + s * hlx + c * hly + (D ? z * D.Dy : 0);
+      // lens origin in BODY-LOCAL space, through the exact transform the bulb was drawn with (_headLamp: ctx matrix + _rT), mapped
+      // back into _z(0) coords -> the beam starts on the bulb at any pitch / roll / yaw. No bulb this frame: chassis frame (_tz).
+      const HF = hd && this._headF && this._headF.m ? this._headF : null;
+      let LM = null;
+      if (ctx.getTransform) { ctx.save(); this._z(0); const Zi = ctx.getTransform().inverse(); if (HF) LM = Zi.multiply(HF.m); else if (d3) { this._tz(0); LM = Zi.multiply(ctx.getTransform()); } ctx.restore(); }
+      const lens = z => {                                            // lens at body-local depth z -> [X, Y] in _z(0) coords
+        const F = HF || { x: v.x, y: v.y, c, s, Dx: D ? D.Dx : 0, Dy: D ? D.Dy : 0 };
+        const lx = F.x + F.c * hlx - F.s * hly + z * F.Dx, ly = F.y + F.s * hlx + F.c * hly + z * F.Dy;
         if (!LM) return [lx, ly];
         const p = LM.transformPoint({ x: lx, y: ly }); return [p.x, p.y];
       };
@@ -3300,6 +3304,8 @@ export class Renderer {
   /** Near-side headlamp: drawn like _lamp + its truck-frame lens position kept for the headlight pass (_atmoPost beam origin). */
   _headLamp(lx, ly, lz, rad, lens) {
     (this._head || (this._head = [0, 0, 0])).splice(0, 3, lx, ly, lz); this._lamp(lx, ly, lz, rad, lens);
+    const r = this._rT, h = this._headF || (this._headF = {});      // body-local frame the bulb was drawn in: ctx matrix + body transform (beam origin reuses it)
+    h.m = this.ctx.getTransform ? this.ctx.getTransform() : null; h.x = r.x; h.y = r.y; h.c = r.c; h.s = r.s; h.Dx = r.Dx; h.Dy = r.Dy;
     if (typeof window !== 'undefined' && window.__O2D_TEST) { const q = this.ctx.getTransform(), x = this._rx(lx, ly, lz), y = this._ry(lx, ly, lz); window.__O2D_TEST.bulb = [q.a * x + q.c * y + q.e, q.b * x + q.d * y + q.f]; }   // test hook: bulb centre (canvas px)
   }
   // lens lit only while the engine runs (_lampK)
@@ -3458,7 +3464,7 @@ export class Renderer {
       this._tube([[cb.x1, cb.y0 + 0.38], [fr.x1 - 0.05, fr.y1 - 0.02]], B, tw, tc);                                   // near front brace
       if (hd) this._rslab([[hd.x0 + 0.35, hd.y1 - 0.02], [hd.x0 + 0.7, hd.y1 - 0.06], [hd.x0 + 0.68, hd.y1 + 0.02], [hd.x0 + 0.38, hd.y1 + 0.04]], -B * 0.3, B * 0.3, '#1c2f57');   // hood vent
       const top = q.filter(p => p[1] > cb.y1 - 0.01).reduce((m, p) => Math.max(m, p[0]), cb.x0);
-      for (const z of zs) this._lamp(top, cb.y1 + 0.08, z * B * 0.5, 0.065);
+      for (const z of zs) (z > 0 ? this._headLamp : this._lamp).call(this, top, cb.y1 + 0.08, z * B * 0.5, 0.065);   // near roof lamp = the beam's bulb (no hood lamps)
     } else if (st === 'truggy') {
       if (pass !== 1) return;
       const tw = 0.07, tc = C.frame, chrome = C.trim;
