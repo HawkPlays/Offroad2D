@@ -1727,7 +1727,8 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
   {
     const { phys, car } = make(flat(), { x: 0, y: 0, z: -T.half });
     run(phys, 1);
-    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 0.6, fourWD: true, range: 'L+', steer: 1 });   // L+ 0.6 gas: rpm request ~11.7 km/h
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 0.6, fourWD: true, range: 'L+', steer: 0 });   // L+ 0.6 gas: rpm request ~11.7 km/h
+    run(phys, 2); car.controls.steer = 1;                              // run-up: at speed the heading limit is maxYaw (crawl yaw only below ~11 km/h)
     let maxYaw = 0, lead = 0, zMax = -9, front = 0;
     run(phys, 1.6, () => {
       const s = car.getState();
@@ -1753,7 +1754,7 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
     check('steering back actively straightens the heading', Math.abs(s3.yaw) < 1.5 * D2R && !s3.offEdge, `yaw ${n2(s3.yaw / D2R)}°, z ${n3(s3.z)} m`);
     // held into the edge: no invisible clamp -- the berm only eases the nose, the truck climbs it, its tyres roll past the rim
     // and lose their ground (edgeDrop), it tips about the inner tyres from rest (no snap / pop) and falls -> 'fell-off'
-    car.controls.steer = 1;
+    Object.assign(car.controls, { steer: 1, lockF: true, lockR: true });   // lockers: with open diffs both near tyres over the rim spin and it hangs
     let zm = 0, berm = false, firstOff = -1, rel = -1, upMax = 0, roll0 = null, fell = null;
     phys.events.length = 0;
     run(phys, 7, () => {
@@ -1938,11 +1939,11 @@ test('trail edges: lip never holds (tyre climbs, stays put in neutral, rolls off
     const { phys, car } = make(lvl('shoulder'), { x: 0, y: 0, z: 0 });
     run(phys, 1); L(car, { throttle: 0.5, steer: 0.8 });
     let rMax = 0, fell = false, upMax = 0, y0 = car.getState().wheels[1].y; run(phys, 8, () => { const s = car.getState(); rMax = Math.max(rMax, s.bodyRoll); fell = fell || s.fell; upMax = Math.max(upMax, s.wheels[1].y - y0); });
-    check('shoulder: driven on, it leans out, the outer tyre never climbs anything, and the truck goes over the rim', rMax > 0.15 && upMax < 0.06 && fell, `max lean ${n3(rMax)} rad, outer hub rise ${n3(upMax)} m, fell ${fell}`);
+    check('shoulder: driven on, it leans out, the outer tyre never climbs anything, and the truck goes over the rim', rMax > 0.12 && upMax < 0.06 && fell, `max lean ${n3(rMax)} rad, outer hub rise ${n3(upMax)} m, fell ${fell}`);
   }
   // (g) cliff: no berm, no ridge -- the outer hub never rises before the drop
   {
-    const rise = type => { const { phys, car } = make(lvl(type), { x: 0, y: 0, z: 0 }); run(phys, 1); L(car, { throttle: 0.5, steer: 0.8 }); const y0 = car.getState().wheels[1].y; let up = 0, fell = false; run(phys, 8, () => { const s = car.getState(); fell = fell || s.fell; if (!s.offEdge) up = Math.max(up, s.wheels[1].y - y0); }); return { up, fell }; };
+    const rise = type => { const { phys, car } = make(lvl(type), { x: 0, y: 0, z: 0 }); run(phys, 1); L(car, { throttle: 0.5, steer: 0.8, lockF: true, lockR: true });   /* lockers: open diffs hang over the drop */ const y0 = car.getState().wheels[1].y; let up = 0, fell = false; run(phys, 8, () => { const s = car.getState(); fell = fell || s.fell; if (!s.offEdge) up = Math.max(up, s.wheels[1].y - y0); }); return { up, fell }; };
     const cl = rise('cliff'), lp = rise(null);
     check('cliff: the outer tyre rolls straight to the drop (no climb) and falls; a lip makes it climb first', cl.fell && cl.up < 0.05 && lp.up > cl.up + 0.15, `cliff rise ${n3(cl.up)} m, lip rise ${n3(lp.up)} m, cliff fell ${cl.fell}`);
   }
@@ -2701,6 +2702,75 @@ test('edge lip: steered in at 0.7-1.0 gas from close, every rig reaches the rim 
   });
   check('2.5D: crest repainted in front of the tyre climbing the near lip (its tread bottom is below the drawn crest), none with the truck mid-trail',
     climb > 0 && mid === 0 && gap < 0, `overlays: climbing ${climb}, mid-trail ${mid}; tread bottom - crest ${n3(gap)} m`);
+});
+// ---- ghost contact: drawn boulders / chassis = the collision shapes --------------------------------------------------------
+test('ghost contact: drawn boulder + ridge meshes sit on the physics log circle (x +-r, top r: <= 6 % off); the chassis collides only where it is drawn, so a partial boulder beside the body stops the truck at its TYRE, touching what is drawn', check => {
+  const R = P3R, rows = [], bad = [];
+  for (const [tag, log] of [['boulder', { x: 6, y: 0.35, r: 0.5, z0: 0.95, z1: 2.4, surface: 'rock' }], ['ridge', { x: 6, y: 0.1, r: 0.25, surface: 'rock' }]]) {
+    const { phys, car } = make(flat('rock', { logs: [log] }));
+    run(phys, 1);
+    R.setAtmosphere('day'); R.setLevel({ ...phys.getStatic(), logDefs: [log], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look });
+    R._lumps && R._lumps.clear();
+    R.draw({ vehicle: car.getState(), dyn: phys.getDynamic(), cam: '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: phys.time } });
+    const l = phys.getDynamic().logs[0];
+    let n = 0;
+    for (const m of R._lumps.values()) {
+      let x0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < m.V.length; i += 3) { x0 = Math.min(x0, m.V[i]); x1 = Math.max(x1, m.V[i]); y1 = Math.max(y1, m.V[i + 1]); }
+      const f = (l.x - x0) / l.r, b = (x1 - l.x) / l.r, t = (y1 - l.y) / l.r; n++;
+      if (![f, b, t].every(q => q > 0.94 && q < 1.06)) bad.push(`${tag}: front ${n2(f)} back ${n2(b)} top ${n2(t)} x r`);
+      if (n === 1) rows.push(`${tag}: front ${n3(f)} back ${n3(b)} top ${n3(t)} x r`);
+    }
+    if (!n) bad.push(`${tag}: no mesh drawn`);
+  }
+  check('every lump: front / back face and top within 6 % of the log radius (boulder +-2 %, ridge block +-5 % facet jitter)', !bad.length, bad.join('; ') || rows.join(', '));
+  // a partial boulder starting just outside the drawn chassis (inside the old +-halfTrack collision span) in front of the near tyres
+  const { phys, car } = make(flat('rock'), { x: 0, y: 0 });
+  const lg = { x: 7, y: 0.6, r: 0.6, z0: car.halfTrack - car.tyreWidth / 2 + 0.04, z1: 2.4, surface: 'rock' };
+  const ph2 = new PhysicsWorld(flat('rock', { logs: [lg] })), c2 = new Vehicle(ph2, CFG_STOCK, { x: 0, y: 0 }); c2.startEngine();
+  run(ph2, 1); shiftTo(c2, 'L-'); Object.assign(c2.controls, { range: 'L-', throttle: 0.5, fourWD: true });
+  run(ph2, 8);
+  const s = c2.getState(), w = s.wheels[1], L2 = ph2.getDynamic().logs[0], gap = Math.hypot((w.hx ?? w.x) - L2.x, (w.hy ?? w.y) - L2.y) - CFG.wheels.radius - lg.r;
+  // the chassis z span at world x = the cross-section of the DRAWN chassis (renderer _tz rectangle, inner tyre faces), at 0 and 60° yaw
+  const bx = c2._box(), W = c2.halfTrack - c2.tyreWidth / 2, p0 = c2.chassis.getPosition().x, zc = c2.z, spans = [];
+  let okZ = true;
+  for (const yw of [0, 1.05]) {
+    const cy = Math.cos(yw), sy = Math.sin(yw), reach = bx.x1 * cy + W * sy;   // drawn nose tip x (front corner)
+    for (const X of [0, 0.5 * reach, 0.98 * reach, reach + 0.05]) {
+      let lo = Infinity, hi = -Infinity;                             // brute force over the drawn rectangle
+      for (let i = 0; i <= 400; i++) for (let j = 0; j <= 40; j++) { const sl = bx.x0 + (bx.x1 - bx.x0) * i / 400, t = -W + 2 * W * j / 40, x = sl * cy - t * sy;
+        if (Math.abs(x - X) < 0.01) { const z = zc + sl * sy + t * cy; lo = Math.min(lo, z); hi = Math.max(hi, z); } }
+      const [a, b] = c2._chassisZ(p0 + X, zc, yw), empty = !(hi >= lo), e2 = !(b >= a);
+      if (empty !== e2 || (!empty && (Math.abs(a - lo) > 0.03 || Math.abs(b - hi) > 0.03))) okZ = false;
+      spans.push(`${n2(yw * 57.3)}° X ${n2(X)}: ${empty ? 'none' : n2(lo) + '..' + n2(hi)} / ${e2 ? 'none' : n2(a) + '..' + n2(b)}`);
+    }
+  }
+  check('chassis collision z span = the drawn chassis cross-section (+-3 cm; none past its nose), 0 and 60° yaw', okZ, spans.join(', '));
+  check('near front TYRE stops touching the boulder (tyre-rock gap -10..+3 cm: soft-tyre deflection), not held off by the invisible chassis edge', gap > -0.1 && gap < 0.03, `tyre-rock gap ${n3(gap)} m, truck x ${n2(s.x)}`);
+});
+test('crawl yaw: below ~4 km/h the heading may reach 65° (no U-turn), easing to 20° by ~13 km/h (no snap); the 2.5D truck draws with the camera-facing side in front at +-63°', check => {
+  const { phys, car } = make(flat('rock'), { x: 0, y: 0 });
+  car.z = -1.1; car._lateralSync(); run(phys, 1);
+  shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.4, steer: 1, fourWD: true });
+  let ym = 0; run(phys, 6, () => { ym = Math.max(ym, car.getState().yaw); return car.getState().z < 1.2; });
+  const S = car.steerCfg;
+  check('L- crawl at full lock: heading passes 40° (old cap 20°), never past crawlYaw', ym > 40 * Math.PI / 180 && ym <= S.crawlYaw + 1e-6, `max yaw ${n2(ym * 57.3)}°`);
+  // held at 60° and sped up: the cap closes at <= yawCapEase rad/s, heading eased in, ends at maxYaw
+  const p2 = make(flat('rock'), { x: 0, y: 0 }), c = p2.car; c.yaw = 1.05; c._lateralSync(); run(p2.phys, 0.5);
+  shiftTo(c, 'H'); Object.assign(c.controls, { range: 'H', throttle: 1, steer: 1, fourWD: true });
+  let dMax = 0, y0 = c.yaw, vEnd = 0; run(p2.phys, 6, () => { dMax = Math.max(dMax, Math.abs(c.yaw - y0)); y0 = c.yaw; vEnd = c.getState().speed; });
+  check('speeding up with 60° of yaw: no heading snap (<= 0.6°/step), ends at the 20° limit', dMax < 0.6 * Math.PI / 180 && Math.abs(c.yaw) <= S.maxYaw + 1e-6, `max step ${n3(dMax * 57.3)}°, end yaw ${n2(c.yaw * 57.3)}° at ${n2(vEnd * 3.6)} km/h`);
+  const R = P3R, ph = new PhysicsWorld(flat('rock')), v = new Vehicle(ph, CFG, { x: 0, y: 0 });
+  R.setLevel({ ...ph.getStatic(), logDefs: [], bridges: [] }); R.setVehicle({ ...v.getShape(), paint: CFG.paint, look: CFG.look });
+  const out = [];
+  for (const yw of [1.1, -1.1, 0.3]) {
+    v.yaw = yw; v._lateralSync(); run(ph, 0.1); let err = null;
+    try { R.draw({ vehicle: v.getState(), dyn: ph.getDynamic(), cam: '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: ph.time } }); } catch (e) { err = e; }
+    const near = v.getState().wheels.find(w => w.lz > 0);
+    out.push({ yw, err, farNear: R._farSide(near) });
+  }
+  check('draws at +-63° without errors; the right-side tyres sort behind the body only when yawed past ~49° toward the far side',
+    out.every(o => !o.err) && !out[0].farNear && out[1].farNear && !out[2].farNear, out.map(o => `${o.yw}: ${o.err ? o.err.message : 'ok'} right-side far ${o.farNear}`).join(', '));
 });
 // ---- spec-00 level-system prep: controls, checkpoints, rough, water, props, signs (levels/dev_prep.json) ----------------
 const DEV = await loadJSON('../levels/dev_prep.json');

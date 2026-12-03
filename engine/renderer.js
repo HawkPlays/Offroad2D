@@ -1745,6 +1745,7 @@ export class Renderer {
   /** Per frame: affine coefficients of the truck frame from heading yaw and trail z (see _tz). */
   _truckFrame(v) {
     const y = v.yaw || 0, c = Math.cos(y), s = Math.sin(y), t = this._T || (this._T = {});
+    t.yaw0 = y;
     t.a = c + s * C30; t.b = -s * S30; t.bx = C30 * c - s; t.by = -c * S30; t.xc = v.x; t.zc = v.z || 0;
     t.Dx = t.bx / t.a; t.Dy = t.by - t.b * t.Dx;                     // local depth vector in pre-transform coords
     t.cy = c; t.sy = s; t.ang = v.angle;
@@ -1785,13 +1786,16 @@ export class Renderer {
     if (m && Math.abs(m.x - cx) < 0.004 && Math.abs(m.y - l.y) < 0.004 && Math.abs(m.a - l.a) < 0.004 && m.cz === cz && m.lv === this.level) return m;
     const NR = 6, NL = 10, V = new Float64Array((NR + 1) * NL * 3), G = new Uint8Array((NR + 1) * NL), ca = Math.cos(l.a), sa = Math.sin(l.a);
     // box: a fractured ledge block instead of a cobble -- superellipse (flat top, steep sides), stronger facet jitter
-    const ex = box ? 0.85 : 1, sp = (t, e) => Math.sign(t) * Math.abs(t) ** e, j0 = box ? 0.78 : 0.84, j1 = box ? 0.3 : 0.24;
+    // boulder (box false) = the physics log circle: radius r in x AND y (no 0.92 / flattened top), +-2 % facet jitter, unstaggered
+    // rings (a meridian at the front / back / top, not 18 deg off it): the drawn face is where the tyre / body stops. The old
+    // 0.84-1.08 jitter + 0.78-0.9 pile scale left up to ~17 cm of 'ghost' gap in front of a rock that already blocked the truck.
+    const ex = box ? 0.85 : 1, sp = (t, e) => Math.sign(t) * Math.abs(t) ** e, j0 = box ? 0.95 : 0.98, j1 = box ? 0.1 : 0.04;   // ridge blocks: +-5 %
     const rn = (j, k) => { const h = Math.sin(key * 7.13 + j * 3.71 + k * 1.93 + (j === 0 || j === NR ? 99 * j : 0) * (k === 0 ? 1 : 0)) * 15731.7; return h - Math.floor(h); };
     for (let j = 0; j <= NR; j++) {
       const th = -Math.PI / 2 + Math.PI * j / NR, ct = Math.cos(th), st = Math.sin(th);
       for (let k = 0; k < NL; k++) {
-        const ph = TAU * (k + (j & 1) * 0.5) / NL, q = j === 0 || j === NR ? 0.92 + 0.1 * rn(j, 0) : Math.min(box && j >= NR - 1 ? 1 : 9, j0 + j1 * rn(j, k));
-        const ce = sp(ct, ex), u = r * ce * sp(Math.cos(ph), ex) * q, v = r * 0.92 * sp(st, ex) * (j === NR ? (box ? 0.9 : 0.8) : 1) * q, w = rz * ce * sp(Math.sin(ph), ex) * q;
+        const ph = TAU * (k + (box ? (j & 1) * 0.5 : 0)) / NL, q = j === 0 || j === NR ? 1 : Math.min(box && j >= NR - 1 ? 1 : 9, j0 + j1 * rn(j, k));
+        const ce = sp(ct, ex), u = r * ce * sp(Math.cos(ph), ex) * q, v = r * sp(st, ex) * q, w = rz * ce * sp(Math.sin(ph), ex) * q;
         const o = 3 * (j * NL + k);
         V[o] = cx + ca * u - sa * v; V[o + 1] = l.y + sa * u + ca * v; V[o + 2] = cz + w;
         const gy = this._surfY(V[o], V[o + 2]);
@@ -1971,7 +1975,13 @@ export class Renderer {
   _tyrePlane0(v, o, dm) {
     const h = (v.yaw || 0) + (o.steer || 0), zn = o.z + dm.tw / 2 * Math.abs(Math.cos(h)) + o.radius * Math.abs(Math.sin(h));
     const zBody = Math.min(this._T.zc + dm.B * this._T.cy, dm.D);
-    return Math.min(o.lz < 0 ? Math.min(zn, zBody) : Math.max(zn, zBody), dm.D);
+    return Math.min(this._farSide(o) ? Math.min(zn, zBody) : Math.max(zn, zBody), dm.D);
+  }
+  /** A tyre on the side facing AWAY from the camera (behind the body). Normally the far (lz < 0) side; yawed more than ~49° toward
+   *  the far side (crawl yaw: tan yaw < -1/cos30) the truck's right side turns away and its left side faces the camera. */
+  _farSide(o) {
+    const y = this._T.yaw0 || 0;
+    return o.lz * (Math.sin(y) * C30 + Math.cos(y) >= 0 ? 1 : -1) < 0;
   }
 
   _draw3d(L, v, dyn) {
@@ -2825,8 +2835,8 @@ export class Renderer {
         // a full-width low ridge = a row of cobbles. Each lump is its own depth item; front faces of a convex lump never
         // overlap, so a pass only needs the faces whose centroid lies in its depth range.
         // full-width ridges (r15: a row of equal round cobbles read as a chain): a fractured ledge of irregular BLOCKS,
-        // widths 0.55..1.45x the mean with thin fracture gaps, boxy + jagged meshes (_lumpMesh box), per-block x offset /
-        // height jitter kept within the physics log (the top never rises above l.y + r: tyres still meet what they see)
+        // widths 0.55..1.45x the mean with thin fracture gaps, boxy meshes (_lumpMesh box) on the physics log circle (x +-r, top
+        // l.y + r, +-5 % facet jitter, no x shift): tyres meet what they see
         const span = zb - za, n = part ? Math.max(1, Math.round(span / (0.95 * l.r))) : Math.max(3, Math.round(span / (1.8 * l.r)));
         const inner = part ? (Math.abs(za) < Math.abs(zb) ? 0 : n - 1) : -1, WZ = this._ridgeW || (this._ridgeW = []);
         let wsum = 0;
@@ -2834,11 +2844,11 @@ export class Renderer {
         let z0 = za;
         for (let c = 0; c < n; c++) {
           const h = Math.sin(i * 12.9898 + c * 78.233) * 43758.5453, rnd = h - Math.floor(h), dz = span * WZ[c] / wsum;
-          const sc = c === inner ? 1 : part ? 0.78 + 0.12 * rnd : 0.84 + 0.16 * rnd;
+          const sc = 1;                                                   // every lump: the full log radius (collision); variety = rz / widths only
           const cz = z0 + dz / 2, rz = part ? Math.min(l.r * sc * 1.1, dz * 0.62) : dz * 0.5 - 0.025;
           z0 += dz;
           const it = add(cz - rz, cz + rz, l.x - l.r, l.x + l.r, l.y, (a, b, it) => this._rockLump(it.lump, a, b, it), undefined, true, l.y - l.r - 0.1, l.y + l.r);
-          if (it) it.lump = this._lumpMesh(i * 31 + c, l, cz, l.r * sc, rz, d.surface, part ? 0 : 0.16 * l.r * (rnd - 0.5), !part);
+          if (it) it.lump = this._lumpMesh(i * 31 + c, l, cz, l.r * sc, rz, d.surface, 0, !part);   // no x shift: blocks sit on the log circle
         }
         return;
       }
@@ -2921,7 +2931,7 @@ export class Renderer {
       for (let i = 0; i < H.length; i += 2) { hb[0] = Math.min(hb[0], H[i]); hb[1] = Math.min(hb[1], H[i + 1]); hb[2] = Math.max(hb[2], H[i]); hb[3] = Math.max(hb[3], H[i + 1]); }
     };
     for (const o of W) {
-      const far = o.lz < 0, zw = this._tyrePlane(v, o, dm);
+      const far = this._farSide(o), zw = this._tyrePlane(v, o, dm);
       const it = add(zw, zw, o.x - o.radius, o.x + o.radius, o.y, () => {
         this._dz = [tf.Dx, tf.Dy];
         if (far) { this._wheel3(o, dm.tw, true); this._coil(o, -dm.sz); } else { this._coil(o, dm.sz); this._wheel3(o, dm.tw, false); }

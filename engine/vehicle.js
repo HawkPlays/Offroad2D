@@ -21,6 +21,10 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 
 // Steering (2.5D, controls.steer -1 left .. +1 right; a vehicle JSON may tune any key via `steer {}`):
 //   maxYaw    heading limit (rad)        maxSteer  front-wheel angle at full lock (rad)     rack  wheel-angle slew (rad/s)
+//   crawlYaw  heading limit at crawl speed (<= crawlV0 m/s along the heading), easing to maxYaw by crawlV1; speeding up with
+//             more yaw than that: the limit closes at yawCapEase rad/s (the heading is eased in, no snap). Toward an edge the
+//             extra yaw fades out between TRAIL.half and TRAIL.edge of truck z (smoothstep): the berm / lip / tip-over model
+//             is met at <= maxYaw (a 60 deg run at the rim hit the tip -> fall hand-over at 1.7x the sideways speed = jolts)
 //   released  the wheels ease to straight while rolling (caster / release); the truck KEEPS its heading (no self-centring of the
 //             yaw, user 2026-11-30: a released lane change keeps drifting until steered back); parked = wheels hold their angle
 //   berm      nose easing toward straight while held by the edge lip or sliding along a side wall (rad/s per m/s)
@@ -28,7 +32,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 //   tipH      centre-of-mass height for the edge tip-over (m): the truck pivots about the rim edge once its centre is past it
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 65 * DEG, crawlV0: 1.0, crawlV1: 3.0, yawCapEase: 1.0, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
 // committed fall (after the tip-over, _lateral / _startFall): released at commit·rollMax of roll (far side rollMaxFar: tipping
 // away from the camera shows the underside -- less); the roll keeps its rate, then eases to a stop at rollMax (decel ≥ rollDecel
 // rad/s², a heavy truck drops nearly straight down tilted onto its side: the 2.5D frame can't draw a body rolled past ~60°).
@@ -315,7 +319,7 @@ export class Vehicle {
     this.wheelbase = xf - xr; this._rearLx = xr;                    // heading pivot (rear axle, chassis-local x)
     this.halfTrack = cfg.track ? cfg.track / 2 : clamp(0.3 * (xf - xr), 0.75, 1.15);   // wheel-centre |lz| (m)
     this.tyreWidth = clamp(wc.radius * 0.8, 0.32, 0.55);
-    this._zs = { lo: this.z - this.halfTrack, hi: this.z + this.halfTrack };   // chassis z span (partial-log contacts)
+    this._zs = { lo: 0, hi: 0 };      // chassis z span (partial-log contacts; set in _lateralSync: z ± the drawn chassis half-width)
     // yawed chassis: its z span at world x (the nose of a truck angled away from a boulder misses it); one reused object
     const zAt = { zs: { lo: 0, hi: 0 } };
     this._zsAt = x => { const s = this._chassisZ(x, this.z, this.yaw); zAt.zs.lo = s[0]; zAt.zs.hi = s[1]; return zAt; };
@@ -459,17 +463,27 @@ export class Vehicle {
     this._creep = false;              // idle governor creep (TUNING.engDrag creepG) active
   }
 
-  /** Chassis z span [lo, hi] at world x for trail pose (z, yaw): centre z + xl·sin yaw ± halfTrack·cos yaw (xl = chassis-local x). */
+  /** Chassis z span [lo, hi] at world x for trail pose (z, yaw) = the cross-section of the DRAWN chassis (renderer _tz: local
+   *  (s, t) -> x = s·cos yaw − t·sin yaw, z = z + s·sin yaw + t·cos yaw), a rectangle s in the chassis box [x0, x1], |t| <= the
+   *  inner tyre faces (halfTrack − tyreWidth/2: body panels + axle housings). Empty (lo > hi) where the drawn chassis does not
+   *  reach x. The old ±halfTrack·cos yaw span reached a tyre half-width + 0.1 m past the drawn body: a partial boulder
+   *  beside the body blocked the truck with a visible gap (ghost contact). */
   _chassisZ(x, z, yaw) {
-    const p = this.chassis.getPosition(), a = this.chassis.getAngle();
-    const xl = (x - p.x) / Math.max(0.3, Math.cos(a)), c = z + xl * Math.sin(yaw), h = this.halfTrack * Math.cos(yaw);
-    const s = this._czs || (this._czs = [0, 0]); s[0] = c - h; s[1] = c + h; return s;
+    const p = this.chassis.getPosition(), a = this.chassis.getAngle(), bx = this._box(), W = this._chW();
+    const X = (x - p.x) / Math.max(0.3, Math.cos(a)), cy = Math.cos(yaw), sy = Math.sin(yaw), s = this._czs || (this._czs = [0, 0]);
+    let t0 = -W, t1 = W;
+    if (Math.abs(sy) > 1e-6) { const u = (bx.x0 * cy - X) / sy, v = (bx.x1 * cy - X) / sy; t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v)); }
+    else if (X < bx.x0 || X > bx.x1) t1 = -Infinity;
+    if (t1 < t0) { s[0] = Infinity; s[1] = -Infinity; return s; }   // not under the chassis at x: misses everything
+    const c = z + X * sy / cy; s[0] = c + t0 / cy; s[1] = c + t1 / cy; return s;
   }
+  /** Drawn chassis half-width (body + axle housings, between the tyres' inner faces): chassis collision z extent. */
+  _chW() { return Math.max(this.belly ? this.belly.belly : 0.3, this.halfTrack - this.tyreWidth / 2); }
 
   /** Wheel anchors (chassis x) + world z of every wheel / lane from the current z, yaw. */
   _lateralSync() {
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-    this._zs.lo = this.z - this.halfTrack; this._zs.hi = this.z + this.halfTrack;
+    const cw = this._chW(); this._zs.lo = this.z - cw; this._zs.hi = this.z + cw;
     for (const w of this.wheels) {
       const s = w.lx * (cy - 1) - w.lz * sy;
       if (s !== w.shift) { w.shift = s; this._anchors(w); }
@@ -525,13 +539,24 @@ export class Vehicle {
     // heading inertia: the yaw rate builds toward the bicycle-model rate over yawLag s (a heavy truck doesn't pivot instantly)
     let yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase * this._yawMul, yaw0 = this.yaw;
     this.yawRate = (this.yawRate || 0) + (yr0 - (this.yawRate || 0)) * (1 - Math.exp(-dt / Math.max(1e-3, S.yawLag)));
-    let yaw = clamp(this.yaw + this.yawRate * dt, -S.maxYaw, S.maxYaw);
+    const vh = Math.abs(vx) / Math.max(0.2, Math.cos(this.yaw)), ku = clamp((vh - S.crawlV0) / (S.crawlV1 - S.crawlV0), 0, 1);
+    const capV = S.crawlYaw + (S.maxYaw - S.crawlYaw) * ku * ku * (3 - 2 * ku);   // crawl: wide heading limit, closing with speed
+    const ez = zz => { const u = clamp((zz - TRAIL.half) / (TRAIL.edge - TRAIL.half), 0, 1); return S.crawlYaw + (S.maxYaw - S.crawlYaw) * u * u * (3 - 2 * u); };
+    const cp = Math.min(capV, ez(this.z)), cn = Math.min(capV, ez(-this.z)), YC = this._yawCaps || (this._yawCaps = [cn, cp]);   // per side (- / +)
+    YC[0] = cn >= YC[0] ? cn : Math.max(cn, YC[0] - S.yawCapEase * dt); YC[1] = cp >= YC[1] ? cp : Math.max(cp, YC[1] - S.yawCapEase * dt);
+    const yawFree0 = this.yaw + this.yawRate * dt;
+    let yaw = clamp(yawFree0, -YC[0], YC[1]);
     const yawFree = yaw;
     let vz = vx * Math.tan(yaw), z = (this.tip ? this.z - this.tip.sw : this.z) + vz * dt;   // tipping: from the base z (swing added below)
     // the heading turns about the REAR axle (bicycle model: the rear tyres roll along the heading and track inside the
     // fronts), not the chassis centre -- turning about the centre swung the rear tyres sideways out into boulders / shelves
     // when steering away from them (rear clipped the wall, the truck got thrown or stuck)
     if (dt > 0 && yaw !== yaw0) { const pv = -this._rearLx * (Math.sin(yaw) - Math.sin(yaw0)); z += pv; vz += pv / dt; }
+    // a closing heading limit (speed / edge) that would swing a tyre into something (e.g. a front tyre past the lip crest back
+    // up onto it faster than the rim guard allows) waits: the heading holds this step instead of deadlocking the truck in place
+    if (dt > 0 && Math.abs(yaw) < Math.abs(yaw0) - 1e-9 && Math.abs(yawFree0) > Math.abs(yaw) + 1e-9 && !this.tip && this._zBlocked(z, yaw)) {
+      yaw = yaw0; vz = vx * Math.tan(yaw); z = this.z + vz * dt;
+    }
     // a tyre brushing a boulder's rounded end (physics LOG.glance) is nudged out sideways instead of stopping dead
     let gl = 0;
     for (const w of this.wheels) { const g = w.tire.glance || 0; if (Math.abs(g) > Math.abs(gl)) gl = g; w.tire.glance = 0; }

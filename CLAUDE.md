@@ -42,7 +42,8 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for any glue or flow change.
 - `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for anything about driving or the engine.
 - `physics-tuning.md`: TUNING keys, stepping, patched planck, tyres, suspension, weight transfer, ruts, logs, bridges, water physics. Read before touching physics numbers.
-- `steering-trail.md`: 2.5D lateral trail, steering, edge lip and falls, lanes, side walls. Read for steering, z, walls or falling off.
+- `steering-trail.md`: 2.5D lateral trail, steering + heading limit, edge lip and falls. Read for steering, z or falling off.
+- `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for collisions across the trail.
 - `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before editing or adding a level.
 - `vehicles.md`: truck list, truck JSON, per-truck tuning, showroom. Read before editing or adding a truck.
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay. Read for visual work.
