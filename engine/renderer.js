@@ -604,7 +604,7 @@ export class Renderer {
       if (TH.lamps) this._lampK = 1;                                  // lamps lit without a running engine (draw with dt 0 so the fade can't pull it down)
       if (TH.pitch != null) v.angle = TH.pitch;                       // rad
       if (TH.roll != null && frame.cam === '2.5D') v.bodyRoll = TH.roll;
-      TH.bulb = TH.beam = null; TH.scale = this.canvas ? this.canvas.getBoundingClientRect().width / this.canvas.width : 1;   // canvas px -> CSS px
+      TH.bulb = TH.beam = null; if (TH.masks) TH.mask = {}; TH.scale = this.canvas ? this.canvas.getBoundingClientRect().width / this.canvas.width : 1;   // canvas px -> CSS px
     }
     try { return this._draw(frame); } finally {
       v.angle = sv[0]; v.y = sv[1]; v.bodyRoll = sv[2];
@@ -3221,9 +3221,10 @@ export class Renderer {
     this._paintFx(v);                                                // gloss + dirt under the window glass
     if (this.window && this.look.style !== 'jeep') {
       const p = this.window;
-      ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
-      for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
-      ctx.closePath(); ctx.fillStyle = 'rgba(190,225,240,0.9)'; ctx.fill();
+      this._testMask('window', () => { const ctx = this.ctx;
+        ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
+        for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
+        ctx.closePath(); ctx.fillStyle = 'rgba(190,225,240,0.9)'; ctx.fill(); });
     }
     const hc = v.hardcore;
     if (hc && hc.body > 0.03) this._dents(sh, hc.body);
@@ -3267,6 +3268,16 @@ export class Renderer {
     r.d3 = d3; r.Dx = d3 ? tf.Dx : 0; r.Dy = d3 ? tf.Dy : 0;
     r.rear = d3 && r.c * tf.bx - r.s * S30 > 0.05;                // local −x faces turned toward the camera
     return r;
+  }
+  /** Draw fn on the live ctx; test hook (window.__O2D_TEST.masks): also draw it alone into an offscreen mask canvas TH.mask[key] (same transform). */
+  _testMask(key, fn) {
+    fn();
+    const TH = typeof window !== 'undefined' ? window.__O2D_TEST : null;
+    if (!TH || !TH.mask || !this.canvas) return;
+    const c = TH.mask[key] || (TH.mask[key] = document.createElement('canvas')), m = c.getContext('2d'), live = this.ctx;
+    if (c.width !== this.canvas.width || c.height !== this.canvas.height) { c.width = this.canvas.width; c.height = this.canvas.height; }
+    m.setTransform(live.getTransform()); m.lineCap = live.lineCap; m.lineJoin = live.lineJoin;
+    this.ctx = m; try { fn(); } finally { this.ctx = live; }
   }
   _rx(lx, ly, lz) { const r = this._rT; return r.x + r.c * lx - r.s * ly + lz * r.Dx; }
   _ry(lx, ly, lz) { const r = this._rT; return r.y + r.s * lx + r.c * ly + lz * r.Dy; }
@@ -3476,16 +3487,20 @@ export class Renderer {
       if (hd) {                                                                          // muscle hood: scoop + crease
         const yh = x => { const q = poly('hood'); let y = hd.y0; for (let i = 0; i < q.length; i++) { const a = q[i], c = q[(i + 1) % q.length];
           if ((a[0] - x) * (c[0] - x) <= 0 && a[0] !== c[0]) y = Math.max(y, lerp(a[1], c[1], (x - a[0]) / (c[0] - a[0]))); } return y; };
-        ctx.save();                                                                      // the scoop is behind the near-side glass: clip the window out
-        if (this.window && d3) {
-          const W = this.window; ctx.beginPath(); ctx.rect(-1e5, -1e5, 2e5, 2e5);
-          W.forEach((p, i) => { const X = this._rx(p[0], p[1], B), Y = this._ry(p[0], p[1], B); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
-          ctx.closePath(); ctx.clip('evenodd');
-        }
-        const x0 = hd.x0 + 0.5, x1 = hd.x0 + 1.05;
-        this._rslab([[x0, yh(x0) - 0.01], [x1, yh(x1) - 0.01], [x1 - 0.06, yh(x1) + 0.07], [x0 + 0.08, yh(x0) + 0.08]], -B * 0.32, B * 0.32, C.hood.startsWith('#') ? C.hood : '#c3262a');
-        this._rfill([[x1 - 0.05, yh(x1) + 0.0, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, -B * 0.32], [x1 - 0.05, yh(x1) + 0.0, -B * 0.32]], 0, C.accent);
-        ctx.restore();
+        this._testMask('scoop', () => { const ctx = this.ctx;
+          ctx.save();                                                                    // the scoop is behind the near-side glass: clip the window out
+          if (this.window && d3) {
+            // hole grown ~2 px past the glass outline (screen space): the clip edge and the glass edge both anti-alias, so an exact hole leaves a fringe
+            const W = this.window.map(p => [this._rx(p[0], p[1], B), this._ry(p[0], p[1], B)]), n = W.length, g = 2 / (this.ppm || 30);
+            const cx = W.reduce((a, p) => a + p[0], 0) / n, cy = W.reduce((a, p) => a + p[1], 0) / n;
+            ctx.beginPath(); ctx.rect(-1e5, -1e5, 2e5, 2e5);
+            W.forEach((p, i) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1, X = p[0] + dx / l * g, Y = p[1] + dy / l * g; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+            ctx.closePath(); ctx.clip('evenodd');
+          }
+          const x0 = hd.x0 + 0.5, x1 = hd.x0 + 1.05;
+          this._rslab([[x0, yh(x0) - 0.01], [x1, yh(x1) - 0.01], [x1 - 0.06, yh(x1) + 0.07], [x0 + 0.08, yh(x0) + 0.08]], -B * 0.32, B * 0.32, C.hood.startsWith('#') ? C.hood : '#c3262a');
+          this._rfill([[x1 - 0.05, yh(x1) + 0.0, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, -B * 0.32], [x1 - 0.05, yh(x1) + 0.0, -B * 0.32]], 0, C.accent);
+          ctx.restore(); });
         ctx.lineWidth = 0.025; ctx.strokeStyle = 'rgba(0,0,0,0.3)';
         this._rpath([[hd.x1 - 0.05, hd.y0 + 0.2], [cb ? cb.x0 + 0.1 : hd.x0, hd.y0 + 0.24]], B); ctx.stroke();
         this._headLamp(hd.x1 - 0.1, hd.y0 + 0.2, B + 0.01, 0.065);
@@ -3669,9 +3684,10 @@ export class Renderer {
     }
     if (this.window && this.look.style !== 'jeep') {
       const p = this.window;
-      ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
-      for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
-      ctx.closePath(); ctx.fillStyle = 'rgba(190,225,240,0.9)'; ctx.fill();
+      this._testMask('window', () => { const ctx = this.ctx;
+        ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
+        for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
+        ctx.closePath(); ctx.fillStyle = 'rgba(190,225,240,0.9)'; ctx.fill(); });
     }
     const st = this.stack;
     if (!st.hidden) {

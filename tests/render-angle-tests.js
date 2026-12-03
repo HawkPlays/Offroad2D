@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Render-angle harness: headless Chromium over CDP (no Playwright). Per rig x cam x atmo x pitch (x roll in 2.5D) it drives the
-// renderer test hook (window.__O2D_TEST, engine/renderer.js) and checks that the near headlight beam origin sits on the bulb.
-// Usage: node tests/render-angle-tests.js [--tol px] [--rigs id,id]   Needs `python3 tools/serve.py <port>` NOT running (it starts its own).
+// renderer test hook (window.__O2D_TEST, engine/renderer.js) and checks (a) the near headlight beam origin sits on the bulb, (b) rigs with a hood scoop (Truggy): no scoop pixel inside the window mask
+// (both drawn alone into offscreen canvases by the renderer hook __O2D_TEST.masks / _testMask).
+// Usage: node tests/render-angle-tests.js [--tol px] [--rigs id,id] [--cams 2d,2.5d] [--atmos day,night] [--pitch deg,..] [--roll deg,..] (split runs: low memory)   Needs `python3 tools/serve.py <port>` NOT running (it starts its own).
 // PNGs -> /tmp/o2d-render/. Output: PASS|FAIL lines only. Exit 1 on any FAIL. Hard timeout kills Chromium.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,13 +12,13 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const TOL = +arg('--tol', 3), OUT = '/tmp/o2d-render', TIMEOUT = +arg('--timeout', 600) * 1000;
-const PITCH = [-30, -15, 0, 15, 30], ROLL_25 = [0, 8], ATMOS = ['day', 'night'], CAMS = (arg('--cams') || '2d,2.5d').split(',');
+const PITCH = (arg('--pitch') || '-30,-15,0,15,30').split(',').map(Number), ROLL_25 = (arg('--roll') || '0,8').split(',').map(Number), ATMOS = (arg('--atmos') || 'day,night').split(','), CAMS = (arg('--cams') || '2d,2.5d').split(',');
 const rigs = (arg('--rigs') || JSON.parse(fs.readFileSync(path.join(ROOT, 'content.json'), 'utf8')).vehicles.map(v => v.id || v).join(',')).split(',');
 fs.mkdirSync(OUT, { recursive: true });
 if (!process.env.O2D_CHILD) {   // memory (Termux signal 9): one fresh Chromium per rig x cam, sequential
   const { spawnSync } = await import('node:child_process');
   let bad = 0;
-  for (const r of rigs) for (const cm of CAMS) { const c = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--rigs', r, '--cams', cm, '--tol', String(TOL), '--timeout', String(TIMEOUT / 1000)], { stdio: 'inherit', env: { ...process.env, O2D_CHILD: '1' } }); if (c.status) bad++; }
+  for (const r of rigs) for (const cm of CAMS) { const c = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--rigs', r, '--cams', cm, '--tol', String(TOL), '--timeout', String(TIMEOUT / 1000), ...['--pitch', '--roll', '--atmos'].flatMap(k => arg(k) ? [k, arg(k)] : [])], { stdio: 'inherit', env: { ...process.env, O2D_CHILD: '1' } }); if (c.status) bad++; }
   console.log(`${bad ? 'FAIL' : 'PASS'}  render-angle all: ${bad} of ${rigs.length * CAMS.length} rig runs failed`);
   process.exit(bad ? 1 : 0);
 }
@@ -61,7 +62,7 @@ try {
 
   for (const rig of rigs) for (const cam of CAMS) {
     // fresh load per rig x cam; the hook is installed before any module runs
-    if (!globalThis.__hooked) await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__O2D_TEST = { pitch: 0, roll: 0, atmo: "night", lamps: true };' });
+    if (!globalThis.__hooked) await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__O2D_TEST = { pitch: 0, roll: 0, atmo: "night", lamps: true, masks: true };' });
     globalThis.__hooked = true;
     await send('Page.navigate', { url: `${base}/index.html?vehicle=${rig}&cam=${cam}&atmo=night` });
     dbg('navigated', rig, cam); await sleep(2500);
@@ -75,8 +76,12 @@ try {
         const o = await evalJs(`(async()=>{ const T=window.__O2D_TEST, O=window.offroad; Object.assign(T,{atmo:${JSON.stringify(atmo)},pitch:${pitch}*Math.PI/180,roll:${roll}*Math.PI/180});
           // synchronous draws (same task as the canvas read-back): the live loop is far too slow headless (physics ~700 ms/frame)
           for (let i = 0; i < 2; i++) O.renderer.draw({ vehicle: O.car.getState(), dyn: O.phys.getDynamic(), cam: ${JSON.stringify(cam === '2d' ? '2D' : '2.5D')}, dt: 0.05, info: { fps: 60, steps: 1, time: O.phys.time } });
-          const s=T.scale||1, c=O.renderer.canvas; return { bulb: T.bulb && T.bulb.map(x=>x*s), beam: T.beam && T.beam.map(x=>x*s), png: c.toDataURL('image/png').slice(22) }; })()`);
+          let ov = null; const M = T.mask || {};
+          if (M.scoop && M.window) { const a = M.scoop.getContext('2d').getImageData(0, 0, M.scoop.width, M.scoop.height).data, b = M.window.getContext('2d').getImageData(0, 0, M.window.width, M.window.height).data;
+            ov = 0; let ns = 0; for (let i = 3; i < a.length; i += 4) { if (a[i] > 0) ns++; if (a[i] > 0 && b[i] > 0) ov++; } ov = [ov, ns]; }
+          const s=T.scale||1, c=O.renderer.canvas; return { ov, bulb: T.bulb && T.bulb.map(x=>x*s), beam: T.beam && T.beam.map(x=>x*s), png: c.toDataURL('image/png').slice(22) }; })()`);
         fs.writeFileSync(`${OUT}/${rig}_${cam}_${atmo}_p${pitch}_r${roll}.png`, Buffer.from(o.png, 'base64')); delete o.png;
+        if (o.ov && atmo === 'night') rep(o.ov[0] === 0 && o.ov[1] > 0, `b hood scoop clear of window: ${tag}`, `${o.ov[0]} scoop px inside the window mask (scoop ${o.ov[1]} px)`);
         if (atmo === 'day') continue;                                   // no headlight beam in bright day
         if (!o.beam) { rep(false, `a beam origin: ${tag}`, 'no beam origin recorded'); continue; }
         if (!o.bulb) { rep(false, `a beam origin within ${TOL}px of bulb: ${tag}`, 'rig draws no headlamp bulb (_headLamp never called) but the beam is drawn (origin falls back to the winch mount)'); continue; }
