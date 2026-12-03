@@ -598,6 +598,14 @@ export class Renderer {
     try { return this._draw(frame); } finally {
       v.angle = sv[0]; v.y = sv[1]; v.bodyRoll = sv[2];
       for (let i = 0; i < 2 && i < W.length; i++) { W[i].mountY = sv[3 + 4 * i]; W[i].linkY = sv[4 + 4 * i]; if (W[i + 2]) { W[i + 2].mountY = sv[5 + 4 * i]; W[i + 2].linkY = sv[6 + 4 * i]; } }
+    const TH = typeof window !== 'undefined' ? window.__O2D_TEST : null;   // test hook (tests/render-angle-tests.js): inert unless set
+    if (TH) {
+      if (TH.atmo && TH.atmo !== this.atmoName) this.setAtmosphere(TH.atmo);
+      if (TH.lamps) this._lampK = 1;                                  // lamps lit without a running engine (draw with dt 0 so the fade can't pull it down)
+      if (TH.pitch != null) v.angle = TH.pitch;                       // rad
+      if (TH.roll != null && frame.cam === '2.5D') v.bodyRoll = TH.roll;
+      TH.bulb = TH.beam = null; TH.scale = this.canvas ? this.canvas.getBoundingClientRect().width / this.canvas.width : 1;   // canvas px -> CSS px
+    }
     }
   }
 
@@ -1071,6 +1079,7 @@ export class Renderer {
         ctx.save(); ctx.translate(LX, LY); ctx.rotate(aim); ctx.globalAlpha = a * I; ctx.drawImage(T.img, 0, -hw, Lf, 2 * hw); ctx.restore();
         ctx.globalAlpha = 0.35 * bl * I; ctx.drawImage(G, LX - 0.32, LY - 0.32, 0.64, 0.64);   // lens bloom (far lamp: faint, peeks over the bonnet)
         ctx.globalAlpha = 0.8 * bl * I; ctx.drawImage(G, LX - 0.09, LY - 0.09, 0.18, 0.18);
+        if (typeof window !== 'undefined' && window.__O2D_TEST && lz === hlz) { ctx.save(); ctx.translate(LX, LY); const q = ctx.getTransform(); window.__O2D_TEST.beam = [q.e, q.f]; ctx.restore(); }   // test hook: near lamp beam origin (canvas px)
       }
       if (S.near) this._nearPool(v, d3, fw, fx, fy, I, S.near);
       ctx.restore();
@@ -3289,7 +3298,10 @@ export class Renderer {
   }
   _disc(lx, ly, lz, rad, col) { const ctx = this.ctx; ctx.beginPath(); ctx.arc(this._rx(lx, ly, lz), this._ry(lx, ly, lz), rad, 0, TAU); ctx.fillStyle = col; ctx.fill(); }
   /** Near-side headlamp: drawn like _lamp + its truck-frame lens position kept for the headlight pass (_atmoPost beam origin). */
-  _headLamp(lx, ly, lz, rad, lens) { (this._head || (this._head = [0, 0, 0])).splice(0, 3, lx, ly, lz); this._lamp(lx, ly, lz, rad, lens); }
+  _headLamp(lx, ly, lz, rad, lens) {
+    (this._head || (this._head = [0, 0, 0])).splice(0, 3, lx, ly, lz); this._lamp(lx, ly, lz, rad, lens);
+    if (typeof window !== 'undefined' && window.__O2D_TEST) { const q = this.ctx.getTransform(), x = this._rx(lx, ly, lz), y = this._ry(lx, ly, lz); window.__O2D_TEST.bulb = [q.a * x + q.c * y + q.e, q.b * x + q.d * y + q.f]; }   // test hook: bulb centre (canvas px)
+  }
   // lens lit only while the engine runs (_lampK)
   _lamp(lx, ly, lz, rad, lens = (this._lampK || 0) > 0.5 ? '#fff2c4' : '#8f8e88') { this._disc(lx, ly, lz, rad, '#1a1b1e'); this._disc(lx, ly, lz, rad * 0.72, this.colors.trim); this._disc(lx, ly, lz, rad * 0.5, lens); }
   /** Polygon clipped to y0 <= ly <= y1 (Sutherland–Hodgman, two horizontal planes). */
