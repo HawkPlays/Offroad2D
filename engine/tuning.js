@@ -34,29 +34,34 @@ export const TUNING = {
   //            Low gears: the SAME cap for every rig (L- 6.2 / L 10 / L+ 15 km/h) and the rpm map puts redline AT the cap:
   //            full gas on the flat reaches the rev limiter at the gear's top speed (Low pedal spans idle .. redline = vCap)
   //   ramp     s for the applied throttle to rise 0 -> 1 (release is instant)
-  //   brakeG   in-gear engine braking (g of the whole truck's weight, at the wheels) when off the gas / over the cap; a dead
-  //            engine in gear drags 3x. Gears with dragG use it only when braked / winching / held uphill / engine off.
-  //   dragG, dragP  real engine braking (L-): friction + pumping drag rising with rpm, at the wheels through the gear ratio:
-  //            dragG x weight x r x x^dragP, x = (rpm - idle) / (redline - idle) (unclamped: over-rev drags harder; 0 at or
-  //            below idle), on the gas or idle-governing. Normalised per rig (g of its own weight) so every rig follows the same speed-vs-grade curve: a
-  //            descent settles where drag = slope pull (steeper = faster; ~20 deg reaches redline, steeper needs the brake).
-  //   creepG   idle governor (L-): off the gas (engine on, no brake, not winching) the engine fuels only below idle rpm and
-  //            drives the shaft up to the idle speed with this budget (g): a flat-ground idle creep (~1 km/h). Uphill more than
-  //            creepUpDeg and stopped (or rolling back) it hands over to the staticG hold. Gas on: plain throttle (no floor).
+  //   brakeG   flat engine braking (g of the whole truck's weight, at the wheels) used only when braked / winching / held
+  //            uphill (static hold hand-over) / engine dead (x3). Running in gear, on the gas or idle-governing, every gear
+  //            uses the rpm drag (TUNING.engDrag) instead.
   //   ratioOf  rpm mapping borrowed from another gear (R = L's ratio); low gears map redline to vCap (engine pitch per gear)
   //   revFuel  x the fuel rev term (burn ~ rpm^2) in that gear: Low ranges redline at their cap, so a crawl runs high revs;
   //            this keeps a careful crawl at ~15-45 % of a tank per level (tests 'content' fuel)
   //   staticG  in gear, off the gas, near standstill (driven tread < stiction.vStatic): the engine's static hold (g of the truck's
   //            weight at the wheels) on the driven wheels (their joint motors, shared). L- strongest; H (torque converter) weakest
   gears: {
-    'L-': { torque: 5.0, vCapKmh: 6.2, ramp: 0.6,  brakeG: 0.25, staticG: 1.0, revFuel: 0.5,
-            dragG: 0.28, dragP: 1.23, creepG: 0.2, creepUpDeg: 3 },
+    'L-': { torque: 5.0, vCapKmh: 6.2, ramp: 0.6,  brakeG: 0.25, staticG: 1.0, revFuel: 0.5 },
     L:    { torque: 3.0, vCapKmh: 10,  ramp: 0.4,  brakeG: 0.18, staticG: 0.8, revFuel: 0.5 },
     'L+': { torque: 1.8, vCapKmh: 15,  ramp: 0.25, brakeG: 0.10, staticG: 0.6, revFuel: 0.5 },
     H:    { torque: 1.0, vCapKmh: 55, ramp: 0.12, brakeG: 0.04, staticG: 0.55 },
     R:    { torque: 3.0, vCapKmh: 10, ramp: 0.4,  brakeG: 0.18, staticG: 0.8, ratioOf: 'L', revFuel: 0.5 },
     N:    { torque: 0,   vCapKmh: 0,  ramp: 0.12, brakeG: 0 },
   },
+  // engDrag: real engine braking, ONE model for every gear (H, L+, L, L-, R): friction + pumping drag rising with rpm, at the
+  // wheels through the gear's ratio. Numbers are at the `ref` gear (L-); any other gear x k = ratio(gear) / ratio(ref) (L 0.62,
+  // L+ 0.41, H ~0.11-0.14 per rig): a taller gear spins the engine slower AND multiplies its drag less, so off the gas on the
+  // same grade L- < L < L+ < H (H nearly free-wheels).
+  //   dragG, dragP  drag = k x dragG x weight x r x x^dragP, x = (rpm - idle) / (redline - idle) (0 at or below idle, unclamped
+  //            above redline: over-rev drags harder). g of the rig's own weight: every rig follows the same speed-vs-grade curve.
+  //            L- settles ~2.5 / 4.5 / 6.2 km/h on 5 / 12 / 20 deg; steeper needs the brake.
+  //   creepG   idle governor: off the gas (engine on, no brake, not winching) the engine fuels only below idle rpm and drives
+  //            the shaft up to the idle speed with k x creepG (g): flat-ground idle creep (L- ~1, L ~1.5, L+ ~2.3 km/h; H none: the
+  //            converter at idle passes no push, drag only). Stopped pointing uphill
+  //            (drive direction) more than creepUpDeg it hands over to the gear's staticG hold. Gas on: plain throttle (no floor).
+  engDrag: { ref: 'L-', dragG: 0.28, dragP: 1.23, creepG: 0.2, creepUpDeg: 3 },
   // stiction (near-zero-speed static holds): below vStatic (m/s of tread speed relative to the chassis) a braked wheel holds
   // with brake x brakeK x (tyre mu x load x r) on top of its dynamic brake torque (blended out by vStatic: braking distances
   // unchanged), so the tyre's grip -- not the brake -- is the limit; the gear's staticG holds the driven wheels the same way

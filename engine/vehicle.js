@@ -91,8 +91,8 @@ export const DEFAULT_HARDCORE = {
 /** Deterministic hash noise in [-1, 1] (replaces Math.random so replays stay bit-identical). */
 const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
 // Gears (TUNING.gears): wheel torque x (L+ 1.8, L 3, L- 5, R 3) of the truck's own H wheel torque, surface-speed cap vCap
-// (H 55, L+ 15, L 10, L- 6.2, R 10 km/h: no driven wheel spins past vCap / r), throttle ramp, engine braking (brakeG; L-:
-// rpm-rising drag dragG + idle governor creepG). Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H
+// (H 55, L+ 15, L 10, L- 6.2, R 10 km/h: no driven wheel spins past vCap / r), throttle ramp, engine braking (every gear:
+// rpm-rising drag + idle governor, TUNING.engDrag, x the gear ratio; brakeG when braked / winching / held). Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H
 // keeps the truck's highRatio unless that would pass the 55 km/h cap. Shifts (TUNING.shift): L- / L / L+ any time; H <-> L at
 // <= 8 km/h and off the gas; into / out of R at <= 3.5 km/h; too fast / gas on = pendingRange (commits once allowed).
 /** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {torque, brake}} applied (multipliers on torque / brakeG).
@@ -456,7 +456,7 @@ export class Vehicle {
     this._lockOut = false; this.lockAuto = false;    // e-locker auto-out above TUNING.locks.offKmh (HUD flashes while requested)
     this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
     this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Ts: 0, alpha: 0 };   // per-step drive request, applied per sub-step
-    this._creep = false;              // L- idle governor creep (gear creepG) active
+    this._creep = false;              // idle governor creep (TUNING.engDrag creepG) active
   }
 
   /** Chassis z span [lo, hi] at world x for trail pose (z, yaw): centre z + xl·sin yaw ± halfTrack·cos yaw (xl = chassis-local x). */
@@ -1219,20 +1219,23 @@ export class Vehicle {
       Tw = hc.transHot ? 0 : Math.min(Tw, cap + (Tw - cap) * k * k);
     }
     this.engineTorque = Te;
-    // engine braking: gear brakeG x the truck's weight at the wheels (a dead engine in gear drags 3x harder; N = none); a gear
-    // with dragG (L-) and a running engine: friction + pumping drag rising with rpm above idle (0 at idle), so a descent settles
-    // where it matches the slope pull (TUNING gears dragG / dragP)
+    // engine braking: gear brakeG x the truck's weight at the wheels when braked / winching / held uphill (a dead engine in gear
+    // drags 3x harder; N = none); a running engine in ANY gear (on the gas or idle-governing): friction + pumping drag rising with
+    // rpm above idle (0 at idle), x the gear's ratio vs L- (TUNING.engDrag), so a descent settles where it matches the slope
+    // pull: steeper = faster, taller gear = faster (H nearly free-wheels)
+    const ED = T.engDrag, kG = G / this._ratio(ED.ref);
     const sIdle = e.idleRpm * Math.PI / 30 / G, sTop = e.redlineRpm * Math.PI / 30 / G;   // shaft speed at idle / redline
     const Tb = this.neutral ? 0 : gear.brakeG * this.weight * cfg.wheels.radius * (on ? 1 : 3);
     const D = this._drv;
     D.Tb = Tb;
-    // idle governor (gear creepG, L-): off the gas the engine fuels only below idle rpm: it drives the shaft up to the idle speed
-    // (creep) and engine drag holds it above. Stopped pointing uphill (climb > creepUpDeg) it hands over to the static hold
-    // (staticG), and takes over again once level / downhill
-    const winchIn = !!(this.winch && this.winch.attached && this.winch.reel > 0);
-    if (!(gear.creepG && on && connected && !this.reverse && brk <= 0.05 && !winchIn)) this._creep = false;
-    else if (a > 0.001 || this._climb <= gear.creepUpDeg) this._creep = true;
-    else if (this._creep && shaft * cfg.wheels.radius < kmh(0.3)) this._creep = false;   // stalled on a climb: static hold
+    // idle governor (engDrag creepG, every gear): off the gas the engine fuels only below idle rpm: it drives the shaft up to the
+    // idle speed (creep) and engine drag holds it above. Stopped pointing uphill in its drive direction (climb > creepUpDeg) it
+    // hands over to the static hold (staticG), and takes over again once level / downhill
+    const winchIn = !!(this.winch && this.winch.attached && this.winch.reel > 0), dirS = this.reverse ? -1 : 1;
+    const climbD = a > 0.001 ? this._climb : dirS * this.chassis.getAngle() * 180 / Math.PI;
+    if (!(on && connected && brk <= 0.05 && !winchIn)) this._creep = false;
+    else if (a > 0.001 || climbD <= ED.creepUpDeg) this._creep = true;
+    else if (this._creep && dirS * shaft * cfg.wheels.radius < kmh(0.3)) this._creep = false;   // stalled on a climb: static hold
     // static hold in gear off the gas (TUNING gears staticG): the driven wheels' joint motors near standstill (wheel loop below)
     D.Ts = connected && gear.staticG ? Math.max(Tb, gear.staticG * this.weight * cfg.wheels.radius) : Tb;
     if (on && a > 0.001 && connected) {
@@ -1240,14 +1243,15 @@ export class Vehicle {
       let sRed = Math.min(sTop, kmh(gear.vCapKmh) / cfg.wheels.radius);
       if (low) sRed = Math.min(sRed, sIdle + Math.max(0, sRed - sIdle) * Math.pow(a, LOW_PEDAL));   // pedal span: idle .. the cap (= redline)
       D.mode = 1; D.sgn = sgn; D.sRed = sRed; D.Tw = Tw; D.alpha = Te / (e.inertia * G);   // free-rev shaft acceleration
-    } else if (this._creep) {         // L- idle governor: drive up to creepG toward the idle speed; engine drag above it
-      D.mode = 1; D.sgn = 1; D.sRed = sIdle; D.Tw = gear.creepG * this.weight * cfg.wheels.radius;
+    } else if (this._creep) {         // idle governor: drive up to k x creepG toward the idle speed; engine drag above it (H: the
+      // converter at idle passes no creep push: drag only, so a stopped truck in H stays put on the flat, rolls freely downhill)
+      D.mode = 1; D.sgn = dirS; D.sRed = sIdle; D.Tw = hiGear ? 0 : kG * ED.creepG * this.weight * cfg.wheels.radius;
       D.alpha = power * torqueAt(e.torqueCurve, e.idleRpm) / (e.inertia * G);
     } else D.mode = 0;
-    // L- (dragG): driving or idle-governing, the engine braking is the rpm-rising drag (brakeG stays for the braked / winching /
+    // driving or idle-governing (any gear), the engine braking is the rpm-rising drag (brakeG stays for the braked / winching /
     // held-uphill / dead-engine cases)
-    if (D.mode === 1 && gear.dragG)
-      D.Tb = gear.dragG * this.weight * cfg.wheels.radius * Math.pow(Math.max(0, (Math.abs(shaft) - sIdle) / (sTop - sIdle)), gear.dragP);
+    if (D.mode === 1)
+      D.Tb = kG * ED.dragG * this.weight * cfg.wheels.radius * Math.pow(Math.max(0, (Math.abs(shaft) - sIdle) / (sTop - sIdle)), ED.dragP);
     if (hc.crank > 0) this._rpmTarget = e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
     else if (!this.engineRunning()) this._rpmTarget = 0;
     else if (!connected) this._rpmTarget = e.idleRpm + a * (e.redlineRpm - e.idleRpm) * 0.92;   // free-revs (no load)
@@ -1683,9 +1687,10 @@ export class Vehicle {
     };
     const W = this.wheels;
     const gF = Math.min(grip(W[FL]), grip(W[FR])), gR = Math.min(grip(W[RL]), grip(W[RR]));
-    // gas held while the engine drag (gear dragG: L-) holds back on a descent (delivered wheel torque against the drive direction, at
-    // least half the engine-brake torque; the small trims at the cap on the flat do not count) is not mashing
-    const holding = this._drv.mode === 1 && !!(this.gears[this.gearKey()] || {}).dragG && this.wheelTorque * this._drv.sgn < -0.5 * this._drv.Tb;
+    // gas held while the engine drag (TUNING.engDrag) holds back on a descent (delivered wheel torque against the drive direction, at
+    // least half the engine-brake torque, and that drag a real one >= 0.05 g: the small trims at the cap on the flat, and H's
+    // near-free-wheeling drag, do not count) is not mashing
+    const holding = this._drv.mode === 1 && this._drv.Tb > 0.05 * this.weight * this.cfg.wheels.radius && this.wheelTorque * this._drv.sgn < -0.5 * this._drv.Tb;
     const thr = on && dl.driven().length && !holding ? this._thr : 0;
     const load = thr * this.power * Math.min(1 + Math.abs(this.forwardSpeed()) / H.bindSpeed, H.bindCap);
     const wear = (v, bind, free, gain, cool) =>

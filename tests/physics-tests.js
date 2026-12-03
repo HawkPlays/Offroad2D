@@ -1314,8 +1314,33 @@ test('L- descent: every rig, 2WD + 4WD, gas off on 0 / 5 / 12 / 20° rock: idle 
   gasRows.push(`flat full ${n2(g0.mean)} / 0.4 ${n2(gp.mean)}, 12° off ${n2(o12.mean)} / 0.4 ${n2(p12.mean)} / full ${n2(g12.mean)}`);
   check('gas: full = redline (5.6-6.6) on the flat and 12°; 0.4 on the flat between creep and full; partial gas on 12° never held below the gas-off speed (no governor)',
     g0.mean > 5.6 && g0.mean < 6.6 && g12.mean > 5.6 && g12.mean < 6.6 && gp.mean > 1.5 && gp.mean < g0.mean - 1 && p12.mean > o12.mean - 0.3, gasRows.join(''));
-  check('no descent-governor keys left (holdG / descentKmh): engine drag dragG + idle governor creepG instead',
-    !Object.values(TUNING.gears).some(g => 'holdG' in g || 'descentKmh' in g) && TUNING.gears['L-'].dragG > 0 && TUNING.gears['L-'].creepG > 0);
+  check('no descent-governor keys left (holdG / descentKmh): engine drag dragG + idle governor creepG (TUNING.engDrag) instead',
+    !Object.values(TUNING.gears).some(g => 'holdG' in g || 'descentKmh' in g || 'dragG' in g) && TUNING.engDrag.dragG > 0 && TUNING.engDrag.creepG > 0);
+});
+// ---- 12b'. engine braking in EVERY gear: one rpm-drag model x the gear ratio (TUNING.engDrag); no hold / speed target downhill
+test('engine braking every gear: gas off from standstill on a descent, every gear rolls (no in-gear hold / speed target); speed rises with grade and with gear (L- < L < L+ < H), H nearly free-wheels', check => {
+  const RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id)), GEARS = ['L-', 'L', 'L+', 'H'], DEGS = [5, 12, 20];
+  const bad = [], rows = [];
+  const ride = (cfg, deg, g) => {   // braked to a stop facing downhill, then brake off, gas off: mean speed over 4-8 s (or until the slope ends)
+    const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 5;
+    const lv = { ground: [{ surface: 'rock', points: [[-200, 200 * t], [SLOPE_X0, 0], [SLOPE_X0 + 400, -400 * t]] }] };
+    const { phys, car } = make(lv, { x, y: -(x - SLOPE_X0) * t, angle: -deg * Math.PI / 180 }, cfg);
+    shiftTo(car, g); Object.assign(car.controls, { brake: 1, throttle: 0, fourWD: true, range: g });
+    run(phys, 1.5); car.controls.brake = 0;
+    let sum = 0, n = 0, v1 = 0;
+    run(phys, 8, i => { const s = car.getState(), v = Math.sign(s.vx) * Math.hypot(s.vx, s.vy) * 3.6; if (i * FIXED_DT < 1) v1 = v; if (i * FIXED_DT > 4) { sum += v; n++; } });
+    return { mean: sum / n, v1 };
+  };
+  for (const id of RIGS) {
+    const cfg = VEHICLES[id], m = {};
+    for (const g of GEARS) { m[g] = {}; for (const d of DEGS) { const r = ride(cfg, d, g); m[g][d] = r.mean; if (d === 5 && r.v1 < 0.5) bad.push(`${id} ${g} 5°: held (${n2(r.v1)} km/h after 1 s)`); } }
+    for (const g of GEARS) for (let i = 1; i < DEGS.length; i++) if (!(m[g][DEGS[i]] > m[g][DEGS[i - 1]] + 1)) bad.push(`${id} ${g}: not rising with grade ${DEGS.map(d => n2(m[g][d])).join('/')}`);
+    for (const d of DEGS) for (let i = 1; i < GEARS.length; i++) if (!(m[GEARS[i]][d] > 1.4 * m[GEARS[i - 1]][d])) bad.push(`${id} ${d}°: ${GEARS[i]} ${n2(m[GEARS[i]][d])} not faster than ${GEARS[i - 1]} ${n2(m[GEARS[i - 1]][d])}`);
+    if (!(m.H[12] > 20)) bad.push(`${id} H 12°: ${n2(m.H[12])} km/h (should nearly free-wheel)`);
+    rows.push(`${id.slice(-2)} ` + GEARS.map(g => `${g} ${DEGS.map(d => m[g][d].toFixed(1)).join('/')}`).join(', '));
+  }
+  check('5 / 12 / 20°: every gear rolls from rest, faster with grade (+1 km/h) and with gear (x1.4 per gear), H > 20 km/h at 12°, every rig', !bad.length, bad.join('; ') || rows.join(' | '));
+  check('one model: no per-gear dragG / creepG keys (TUNING.engDrag x ratio)', !GEARS.some(g => 'dragG' in TUNING.gears[g] || 'creepG' in TUNING.gears[g]) && TUNING.engDrag.ref === 'L-');
 });
 
 // ---- 6a. winch wall: a 55° x 1.8 m rock wall, anchor 7 m past its top; the Jeep (30 kN) winches up slowly; no snap from gas or
@@ -1468,9 +1493,9 @@ test('slope hold: stopped on 10 / 20 / 30° rock, every rig, braked or in gear (
   check('braked (all four brakes, near-standstill stiction up to the tyre grip): <= 2 cm', !bad.brake.length, bad.brake.join('; ') || `worst ${n3(worst.brake)} m`);
   check('in gear, no gas, no brake: the engine static hold (L- strongest ... H weakest) keeps it within 2 cm', !bad.gear.length, bad.gear.join('; ') || `worst ${n3(worst.gear)} m`);
 });
-test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked or in L- (20° up; L on the flat) / H: z drift <= 2 cm in 10 s', check => {
+test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked, or in L- / H (20° up; Low gears creep on the flat): z drift <= 2 cm in 10 s', check => {
   const bad = []; let worst = 0;
-  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of ['brake', deg ? 'L-' : 'L', 'H']) {   // L- on the flat creeps (idle governor)
+  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of deg ? ['brake', 'L-', 'H'] : ['brake']) {   // Low gears creep on the flat (idle governor)
     const d = parkDrift(VEHICLES[id], deg, mode, { laneOffset: [[-200, 0.6], [400, 0.6]] }, yaw);
     worst = Math.max(worst, Math.abs(d.dz));
     if (Math.abs(d.dz) > 0.02 || Math.abs(d.dx) > 0.02) bad.push(`${id} ${deg}° yaw ${yaw} ${mode}: dz ${n3(d.dz)} dx ${n3(d.dx)} m`);
@@ -1629,7 +1654,8 @@ test('part 1: open-diff wheel flares only to vCap, per-gear ramps + engine braki
     return (v0 - car.getState().speed) / 0.2 / g;
   };
   const dLm = lift('L-'), dL = lift('L');
-  check('engine braking on lift (+ rolling drag): L- at redline ~ dragG 0.28 g, L ~ brakeG 0.18 g', Math.abs(dLm - G['L-'].dragG) < 0.06 && Math.abs(dL - G.L.brakeG) < 0.06, `L- ${n3(dLm)} g, L ${n3(dL)} g`);
+  const ED = TUNING.engDrag, kL = G['L-'].vCapKmh / G.L.vCapKmh;   // L's drag = L-'s x ratio(L) / ratio(L-) (redline at the cap)
+  check('engine braking on lift (+ rolling drag): L- at redline ~ dragG 0.28 g, L ~ 0.62 x that', Math.abs(dLm - ED.dragG) < 0.06 && Math.abs(dL - kL * ED.dragG) < 0.06 && dL < dLm, `L- ${n3(dLm)} g, L ${n3(dL)} g`);
   // (c) F locker needs 4WD; yaw + scrub penalties on hard ground, none on mud
   const pen = surface => {
     const { phys, car } = make(flat(surface)); shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: true, lockF: true, lockR: true });
@@ -1866,8 +1892,8 @@ test('trail edges: lip never holds (tyre climbs, stays put in neutral, rolls off
     run(phys, 1); L(car, { throttle: 0.06, steer: 1 });
     run(phys, 10, () => car.getState().wheels[1].z < 2.0);
     const q = () => { const s = car.getState(); return { x: s.x, z: s.z, fy: s.wheels[1].y, ly: s.wheels[0].y, fz: s.wheels[1].z }; };
-    Object.assign(car.controls, { throttle: 0, steer: 0 }); run(phys, 0.5);
-    const up = q(); if (free) { car.controls.fourWD = false; car.controls.gate = 'N'; }
+    Object.assign(car.controls, { throttle: 0, steer: 0, brake: 1 }); run(phys, 0.5);   // stop it (off the gas every gear idle-creeps)
+    const up = q(); car.controls.brake = 0; if (free) { car.controls.fourWD = false; car.controls.gate = 'N'; }
     run(phys, 3);
     const end = q();
     if (!free) check('lip: throttle released in L, the engine brake holds the tyre on the face', up.x - end.x < 0.3, `x ${n2(up.x)} -> ${n2(end.x)}`);
@@ -2602,6 +2628,62 @@ test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dus
   }
 });
 
+// ---- edge lip as a real raised ridge: steered in it climbs + tilts and goes over; render = collision height -----------------
+test('edge lip: steered in at 0.7-1.0 gas from close, every rig reaches the rim in <= 3 s and puts a tyre over (the tyre climbs, the body tilts); it falls only with the centre >= tip.margin past the rim; 2.5D draws the ridge at the collision height and the crest in front of a climbing tyre', check => {
+  const T = TRAIL, bad = [], rows = [], RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id));
+  const drive = (cfg, gear, gas, sd, each) => {
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg);
+    car.z = sd * T.half; car._lateralSync(); run(phys, 1);                  // closest spawn: the near tyres at the berm toe
+    shiftTo(car, gear); Object.assign(car.controls, { range: gear, throttle: gas, steer: sd, fourWD: true });
+    const y0 = Math.max(...car.getState().wheels.map(w => w.y)), hw = car.tyreWidth / 2;
+    let tRim = -1, tOver = -1, rise = 0, roll = 0, tipZ = null, t = 0;
+    run(phys, 4, () => {
+      t += FIXED_DT; const s = car.getState(), zm = Math.max(...s.wheels.map(w => sd * w.z));
+      if (tRim < 0 && zm + hw >= T.rim) tRim = t;                          // a tyre's outer edge reaches the rim
+      if (tOver < 0 && zm - hw + T.treadIn > T.rim) tOver = t;             // a tyre's whole tread past it
+      if (tOver < 0 && !s.offEdge) { rise = Math.max(rise, Math.max(...s.wheels.map(w => w.y)) - y0); roll = Math.max(roll, -sd * s.bodyRoll); }
+      if (tipZ == null && (car.tip || s.falling || s.fell)) tipZ = sd * s.z;
+      if (each) each(s, phys, car);
+    });
+    return { tRim, tOver, rise, roll, tipZ };
+  };
+  const runs = [];
+  for (const id of RIGS) {
+    for (const g of ['L-', 'L', 'H']) for (const gas of [0.7, 1]) runs.push([id, g, gas, 1]);
+    runs.push([id, 'L', 0.85, -1]);                                       // far side
+  }
+  for (const [id, g, gas, sd] of runs) {
+    const r = drive(VEHICLES[id], g, gas, sd), tag = `${id.slice(-2)} ${g} ${gas} ${sd > 0 ? 'near' : 'far'}`;
+    rows.push(`${tag}: rim ${n2(r.tRim)} over ${n2(r.tOver)} rise ${n2(r.rise)} lean ${n2(r.roll)}`);
+    if (!(r.tRim > 0 && r.tRim <= 3 && r.tOver > 0 && r.tOver <= 3.5)) bad.push(`${tag}: rim ${n2(r.tRim)} s, tyre over ${n2(r.tOver)} s`);
+    if (!(r.rise >= 0.15 && r.roll >= 0.1)) bad.push(`${tag}: climb ${n2(r.rise)} m, lean in ${n3(r.roll)} rad`);
+    if (r.tipZ != null && r.tipZ < T.rim + TUNING.tip.margin - 0.005) bad.push(`${tag}: tipped with the centre at ${n3(r.tipZ)} (rim ${T.rim} + ${TUNING.tip.margin})`);
+  }
+  check('rim reached <= 3 s, a tyre over <= 3.5 s; the tyre climbs >= 0.15 m and the body leans in >= 0.1 rad on the way; no tip before the centre is tip.margin past the rim (L- / L / H x 0.7 / 1.0 near, L far, every rig)',
+    !bad.length, bad.join('; ') || rows.join(' | '));
+  // render: the drawn surface across both ridges = the collision profile (trail laneOffset); a tyre climbing the near lip's inner
+  // face gets the crest repainted in front of its tread (_lipOver), a truck in the middle of the trail none
+  const R = P3R, { phys, car } = make(flat('rock'), { x: 0, y: 0 });
+  R.setAtmosphere('day'); R.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look });
+  let dMax = 0;
+  for (let z = T.lipZ - T.lipW; z <= T.rim + 1e-9; z += 0.02) for (const sd of [1, -1]) dMax = Math.max(dMax, Math.abs(R._surfY(5, sd * z) - TRAILMOD.laneOffset(T, [], 5, 0, sd * z)));
+  check('2.5D surface across the lip ridge = the collision profile (berm + lip, < 1 mm)', dMax < 1e-3, `max diff ${n3(dMax)} m`);
+  const frame = () => { const n0 = R._lipN | 0; R.draw({ vehicle: car.getState(), dyn: phys.getDynamic(), cam: '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: phys.time } }); return (R._lipN | 0) - n0; };
+  run(phys, 1); const mid = frame();
+  car.z = T.half; car._lateralSync(); run(phys, 1);
+  shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', throttle: 0.8, steer: 1, fourWD: true });
+  let climb = -1, gap = 9;
+  run(phys, 3, () => {
+    const s = car.getState(), w = s.wheels[1];                            // near front
+    if (w.z > T.lipZ - T.lipW && w.z < T.lipZ - 0.05) {
+      climb = Math.max(climb, frame());
+      gap = Math.min(gap, (w.hy ?? w.y) - CFG.wheels.radius - R._surfY(w.x, T.lipZ));   // tread bottom vs the drawn crest (< 0: behind it)
+    }
+    return climb <= 0;
+  });
+  check('2.5D: crest repainted in front of the tyre climbing the near lip (its tread bottom is below the drawn crest), none with the truck mid-trail',
+    climb > 0 && mid === 0 && gap < 0, `overlays: climbing ${climb}, mid-trail ${mid}; tread bottom - crest ${n3(gap)} m`);
+});
 // ---- spec-00 level-system prep: controls, checkpoints, rough, water, props, signs (levels/dev_prep.json) ----------------
 const DEV = await loadJSON('../levels/dev_prep.json');
 const ROUGH = await import('../engine/rough.js');
@@ -2678,6 +2760,7 @@ test('spec-00 checkpoints: passing one snapshots the truck; hold-RESET respawn r
   r.locks.restore(cp.locked); car.respawn(cp.car);
   const runAt0 = car.engineRunning() && !(car.hc.crank > 0);
   const now = car.checkpointState(), same = JSON.stringify({ ...now, x: 0 }) === JSON.stringify({ ...cp.car, x: 0 });
+  Object.assign(car.controls, { throttle: 0, brake: 1 });            // settle on the brake (off the gas a Low gear idle-creeps)
   let dmg = 0; run(phys, 2, () => { dmg = Math.max(dmg, car.hc.body - cp.car.hc.body); });
   check('respawn always starts with the engine running (stalled before, running at once, no crank, still running 2 s later)',
     offBefore && runAt0 && car.engineRunning(), `off before ${offBefore}, running at respawn ${runAt0}, after 2 s ${car.engineRunning()}`);

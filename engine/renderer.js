@@ -374,9 +374,10 @@ export class Renderer {
       i0: 0, i1: 0, vis: false }));
     for (const g of this.ground) { const c = this._surfColor(g.surface); g.top = mix(c, '#ffffff', 0.12); g.lane = mix(c, '#000000', 0.1); g.cap = mix(c, '#000000', 0.45);
       g.riser = mix(c, '#000000', 0.22); g.riserL = mix(c, '#000000', 0.3); g.lit = mix(c, '#ffffff', 0.06);   // camera-facing cross wall: barely lighter (a bright strip read as a glitch)
+      g.lipF = mix(c, '#000000', 0.2);                                // edge-lip face toward the camera (raised kerb: reads by its face)
       g.rise = g.base.map((q, i) => { const n = g.base[i + 1]; return !!n && Math.abs(n[1] - q[1]) >= 0.9 * (n[0] - q[0]) - 1e-6; }); }
     for (const g of this.ground) if (isWater(g.surface)) {           // ford: water tones on the tops, teal near wall
-      g.top = '#4f929c'; g.lane = '#43838e'; g.riser = '#3f7b86'; g.riserL = '#38717e'; g.lit = '#73b2b8'; g.col = '#2f6a77';
+      g.top = '#4f929c'; g.lane = '#43838e'; g.riser = '#3f7b86'; g.riserL = '#38717e'; g.lit = '#73b2b8'; g.col = '#2f6a77'; g.lipF = g.riser;
     }
     for (const g of this.ground) {                                   // static per-segment slab-detail class + zone candidates
       const b = g.base, n = Math.max(0, b.length - 1);
@@ -2166,7 +2167,8 @@ export class Renderer {
             if (!pen) ctx.moveTo(a[0], a[1]);
             ctx.lineTo(b[0], b[1]); pen = true;
           }
-          ctx.lineWidth = bar ? 0.12 : 0.05; ctx.strokeStyle = bar ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.28)'; ctx.stroke();
+          // plain lip: a lit crest edge over its shaded kerb face (_terrainSlab lipF) = a raised ridge, not a line on flat ground
+          ctx.lineWidth = bar ? 0.12 : 0.035; ctx.strokeStyle = bar ? 'rgba(0,0,0,0.55)' : 'rgba(255,246,228,0.42)'; ctx.stroke();
         }
       }
       for (const [col, k0] of LIP_DOTS) {
@@ -2398,8 +2400,12 @@ export class Renderer {
     };
     // visible top faces far (+x) -> near, batched per shade run: 0 flat, 1 riser, 2 cross wall facing the camera (drops
     // toward +z: far rut wall, far berm), 3 cross wall facing away (rises toward +z: near rut wall, near berm)
-    const cols = [g.top, g.riser, g.lit, g.riserL], F = this._faces || (this._faces = []), nf0 = this._nFaces | 0;
+    const cols = [g.top, g.riser, g.lit, g.riserL, g.lipF], F = this._faces || (this._faces = []), nf0 = this._nFaces | 0;
     let cls = -1, nf = nf0;
+    // edge lip (lip / barrier types): the ridge's camera-facing side (near lip: outer face; far lip: inner face) is shaded as a
+    // kerb face by FIXED z band (lipZ +- lipW, split at the crest), never by the sub-slab's own slope (truck planes split slabs)
+    const T = this.trail, zm = (za + zb) / 2, lu = T.lipZ ? (Math.abs(zm) - T.lipZ) / T.lipW : 9, E = this.dyZones && this.dyZones.edges;
+    const lipFace = lu > -1 && lu < 1 && (zm > 0) === (lu > 0);
     ctx.beginPath();
     for (let i = i1 - 1; i >= i0; i--) {
       const x0 = p[i][0], x1 = p[i + 1][0], dx = x1 - x0;
@@ -2415,7 +2421,7 @@ export class Renderer {
       // Rising faces (the ones facing the camera / the truck) also get a crest highlight + foot shadow line below and are
       // recorded for the headlight catch (_faceCatch). r13: rock steps read as flat ground, worst at night.
       const rise = ((ya[i + 1] - ya[i]) + (yb[i + 1] - yb[i])) * 0.5, steep = rise > 0.1 && rise >= FACE.steep * dx;
-      const c = g.rise[i] || steep ? 1 : sz < -0.6 ? 2 : sz > 0.6 ? 3 : 0;
+      const c = g.rise[i] || steep ? 1 : lipFace && (!E || edgeHasLip(edgeTypeAt(E, (x0 + x1) / 2, zm))) ? 4 : sz < -0.6 ? 2 : sz > 0.6 ? 3 : 0;
       if (c !== cls) { if (cls >= 0) { ctx.fillStyle = cols[cls]; ctx.fill(); ctx.beginPath(); } cls = c; }
       quad(i, fx, fy);
       if (c === 1 && rise >= FACE.min && nf < FACE.max) {
@@ -2920,6 +2926,7 @@ export class Renderer {
         this._dz = [tf.Dx, tf.Dy];
         if (far) { this._wheel3(o, dm.tw, true); this._coil(o, -dm.sz); } else { this._coil(o, dm.sz); this._wheel3(o, dm.tw, false); }
         this._dz = D0; this._z(0);
+        this._lipOver(o, it, v, dm);
       }, o.lz);
       sil(it, this._tyreOutline(o, dm.tw));
     }
@@ -2969,6 +2976,49 @@ export class Renderer {
       });
     }
     return items;
+  }
+
+  /** Edge-lip occlusion: a tyre is painted at its near-face plane, so a lip ridge in front of its tread (climbing the near lip's
+   *  inner face, or hanging past the far crest) was painted UNDER it = the tyre read as passing through the lip. After the
+   *  tyre, the ridge from the tread's near bottom edge to the ridge end is repainted (same terrain slabs + detail) clipped to the
+   *  tyre's silhouette: the crest hides the tread pressed against it, exactly at the collision height (trail laneOffset). */
+  _lipOver(o, it, v, dm) {
+    const T = this.trail, ctx = this.ctx;
+    if (!T.lipZ || !it || !it.hull || v.falling || Math.abs(v.roll || 0) > 0.02 || this.showroom) return;
+    const sd = o.z >= 0 ? 1 : -1, h = (v.yaw || 0) + (o.steer || 0), w = T.lipW;
+    const zN = o.z + dm.tw / 2 * Math.abs(Math.cos(h)), r0 = sd * T.lipZ - w, r1 = sd * T.lipZ + w;   // tread's near bottom edge; ridge span
+    const za0 = Math.max(zN, r0);
+    if (za0 >= r1 - 0.01) return;                                   // ridge behind the tread: nothing in front of it
+    const crest = this._surfY(o.x, sd * T.lipZ) - sd * T.lipZ * S30;   // screen height of the crest vs the tread's near bottom
+    if (!(crest > (o.hy ?? o.y) - o.radius - zN * S30)) return;      // edge: crest below it on screen = hides nothing
+    const bz = this._lipZs || (this._lipZs = []); bz.length = 0; bz.push(za0);
+    for (let k = 1; k <= 4; k++) { const z = r0 + k * w / 2; if (z > za0 + 0.005) bz.push(z); }
+    const hb = it.hb, H = it.hull, nf = this._nFaces;                // hull: _z(0) frame (x + z·C30): back to world x over the band
+    const x0 = hb[0] - bz[bz.length - 1] * C30 - 0.3, x1 = hb[2] - za0 * C30 + 0.3;
+    if (bz.length < 2) bz.push(r1);
+    let cx = 0, cy = 0; for (let i = 0; i < H.length; i += 2) { cx += H[i]; cy += H[i + 1]; } cx /= H.length / 2; cy /= H.length / 2;
+    ctx.save(); this._z(0); ctx.beginPath();                        // silhouette grown ~8 cm: lug tips poke past the tread-rim hull
+    for (let i = 0; i < H.length; i += 2) { const dx = H[i] - cx, dy = H[i + 1] - cy, k = 1 + 0.08 / Math.max(0.05, Math.hypot(dx, dy)); if (i) ctx.lineTo(cx + dx * k, cy + dy * k); else ctx.moveTo(cx + dx * k, cy + dy * k); }
+    ctx.closePath(); ctx.clip();
+    for (const g of this.runOrder) {
+      if (!g.vis) continue;
+      const p = g.base, gi0 = g.i0, gi1 = g.i1;
+      let i0 = gi0, i1 = gi1;
+      while (i0 < i1 && p[i0 + 1][0] < x0) i0++;
+      while (i1 > i0 && p[i1 - 1][0] > x1) i1--;
+      if (p[i1][0] < x0 || p[i0][0] > x1 || i1 <= i0) continue;
+      g.i0 = i0; g.i1 = i1;
+      const pr = g.lipPr || (g.lipPr = []);
+      for (let k = 0; k < bz.length; k++) this._prof(g, bz[k], pr[k] || (pr[k] = new Float64Array(p.length)));
+      for (let k = 0; k + 1 < bz.length; k++) {
+        this._terrainSlab(g, pr[k], pr[k + 1], bz[k], bz[k + 1], false, 0, false);
+        if (this.q.detail) this._slabDetail(g, pr[k], pr[k + 1], bz[k], bz[k + 1]);
+      }
+      g.i0 = gi0; g.i1 = gi1;
+    }
+    this._nFaces = nf;
+    ctx.restore();
+    this._lipN = (this._lipN | 0) + 1;                              // (tests: overlays drawn)
   }
 
   /** Coil-over + link of one corner in the truck frame plane lz (frame mount -> hub). */
