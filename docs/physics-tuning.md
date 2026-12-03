@@ -14,7 +14,7 @@
 
 ## Patched planck (`engine/vendor/planck.mjs`)
 - A PATCHED COPY of planck@1.5.1. NEVER swap in or upgrade to stock planck: tyres go rigid and the wheel-hop / sag / acceptance tests fail. Re-apply the patch if upgrading.
-- Changes (header comment lists them): soft tyre contacts `o2dK/o2dC/o2dD` on Contact (set in preSolve), soft-impulse branch in the velocity solver, position solver corrects only past `o2dD`, TOI skips soft contacts, reused EdgeShape in chain-vs-circle, fixtures flagged `o2dNoToi` (tyre lanes) skip TOI, TimeOfImpact `Date.now()` stats removed.
+- Changes (header comment lists them): soft tyre contacts `o2dK/o2dC/o2dD` on Contact (set in preSolve), soft-impulse branch in the velocity solver, past `o2dD` (bottomed) the hard stop still lets the tyre approach to `o2dD` + 0.5 mm (`softAllow`: it follows a ground dropping under it; a zero-approach stop hung it then dropped ~1 mm in one sub-step), position solver corrects only past `o2dD`, TOI skips soft contacts, reused EdgeShape in chain-vs-circle, edge-vs-circle end-vertex region always defers to the next chain edge (stock let both edges of a convex kink add a vertex contact = two soft springs = a 1 mm hub pop), fixtures flagged `o2dNoToi` (tyre lanes) skip TOI, TimeOfImpact `Date.now()` stats removed.
 - Stock backup (not in git): `/root/o2d_tools/p2/planck.orig.mjs`.
 
 ## Tyres

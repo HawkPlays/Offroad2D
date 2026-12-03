@@ -26,6 +26,10 @@
   - Full-gas mashing burns ≥ 2× fuel per metre; 2WD-H masher never finishes; 4WD-H-locked masher fails or pays snap/overheat/shock ≥ 0.8.
   - Bots (`crawlCtl`/`botGear`) use each control from the frame it unlocks; mashers never use a locked control.
 
+## Known failures (keep this list empty)
+- One line per failing test: test | cause commit | why it is not fixed yet. Remove the line when it passes.
+- `content` level01 steep-face rule | 71c9c4a (tutorial rule: exactly one winch-required face) | the shipped L01 still has 2 winch walls (x 218, x 244); it goes once the new 900 m tutorial L01 replaces it.
+
 ## Low-memory device
 - Termux kills big jobs (signal 9); see the work rules in CLAUDE.md.
 - Headless browser checks: chromium + CDP, timeout + kill chromium afterwards.

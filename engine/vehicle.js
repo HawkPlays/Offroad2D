@@ -478,7 +478,8 @@ export class Vehicle {
       if (!this.tip) w.lane.z = w.z;   // tipping: the truck pivots about the rim (drawn), its tyres lift off -- the lanes keep the profile
                                        // they had (the far tyres sliding out with the swing rammed the berm into their bump stops)
       w.tire.h = this.yaw + (w.axle === 0 ? this.steerAngle : 0);   // tyre heading: its footprint's z shifts along x (physics _preSolve)
-      w.lane.x = w.body.getPosition().x; if (!this.tip) w.lane.h = w.tire.h;   // every step (a quantised heading moved the footprint's zq in steps); frozen with lane z while tipping w.lane.r = this.cfg.wheels.radius; w.lane.rv = this._sideH();
+      w.lane.x = w.body.getPosition().x; w.lane.r = this.cfg.wheels.radius; w.lane.rv = this._sideH();
+      if (!this.tip) w.lane.h = w.tire.h;   // every step (a quantised heading moved the footprint's zq in steps); frozen with lane z while tipping
     }
     const bl = this.belly; bl.x = this.chassis.getPosition().x;
     if (!this.tip) { bl.z = this.z; bl.h = this.yaw; bl.tilt = Math.sin(this.sRoll || 0); }   // tipping: the belly on the rim is the pivot (lane held)

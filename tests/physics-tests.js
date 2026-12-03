@@ -192,10 +192,13 @@ test('traction: rock grips, mud spins', check => {
   check('bite: gripping rock = full, spinning ice -> dirt tail, spinning mud -> mud tail', rock.bite > 0.995 && Math.abs(ice.bite - TL.dirt) < 0.03 && Math.abs(mud.bite - TL.mud) < 0.03,
     `rock ${n3(rock.bite)} ice ${n3(ice.bite)} mud ${n3(mud.bite)}`);
   check('rock: launches hard', rock.dist > 2.5, `${n2(rock.dist)} m in 1 s, v=${n2(rock.speed)} m/s`);
-  // relative, not absolute (the absolute 0.4 m/s broke when L+ torque went 1.4 -> 1.8): each softer surface spins more; the
-  // 15 km/h L+ cap (was 30) clips how far a tyre can spin, so rock -> dirt >= 1.2x, dirt -> mud >= 1.5x
-  check('wheelspin: rock < dirt < mud (dirt >= 1.2x rock, mud >= 1.5x dirt)', rock.slip * 1.2 <= dirt.slip && dirt.slip * 1.5 <= mud.slip, `rock ${n2(rock.slip)} dirt ${n2(dirt.slip)} mud ${n2(mud.slip)} m/s`);
-  check('mud: wheels spin', mud.slip > 1.2, `mean slip ${n2(mud.slip)} m/s, rpm ${mud.rpm.toFixed(0)}`);
+  // Low ranges redline AT their cap (drivetrain.md): full gas runs the engine to the limiter at 15 km/h, past its torque peak,
+  // and the L+ ratio reflects twice the engine inertia it did with redline at 30 km/h -- an L+ launch on dirt grips like rock
+  // (creep slip only); a loose surface still spins: mud >= 1.5x dirt, its tyres at the cap (limiter) while the truck lags
+  check('wheelspin: dirt grips like rock in L+ (no more than rock creep), mud >= 1.5x dirt', dirt.slip <= rock.slip * 1.2 && dirt.slip * 1.5 <= mud.slip, `rock ${n2(rock.slip)} dirt ${n2(dirt.slip)} mud ${n2(mud.slip)} m/s`);
+  const capL = TUNING.gears['L+'].vCapKmh / 3.6;
+  check('mud: wheels spin up to the L+ cap (rev limiter) while the truck lags below half of it', mud.rpm >= 0.97 * CFG.engine.redlineRpm && mud.speed < 0.5 * capL,
+    `mean slip ${n2(mud.slip)} m/s, rpm ${mud.rpm.toFixed(0)}, truck ${n2(mud.speed)} m/s (cap ${n2(capL)})`);
   check('mud: much slower progress', mud.dist < 0.6 * rock.dist && mud.dist > 0.2, `${n2(mud.dist)} m vs rock ${n2(rock.dist)} m`);
 });
 
@@ -1562,11 +1565,13 @@ test('deep mud: stopped mid-mud, 2WD or open diffs stay stuck; 4WD + both locker
 
 // ---- 13. soft terrain: wheelspin digs ruts -------------------------------------------------------
 test('soft terrain: wheelspin digs ruts into mud (collider sinks), gentle crawl stays on top', check => {
-  const tethered = (level = flat('mud')) => {        // rope to a post behind the truck: full throttle spins in place
+  // rope to a post behind the truck: full throttle spins in place. Both lockers: all four tyres spin and dig (open diffs flare one
+  // tyre per axle and the flaring one can swap sides mid-run, so the deepest cell stalled for seconds while the other side dug on)
+  const tethered = (level = flat('mud')) => {
     const { phys, car } = make(level);
     run(phys, 1);
     car.winch.attach({ x: -6, y: 0.9 });
-    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'L+' });
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 1, fourWD: true, range: 'L+', lockF: true, lockR: true });
     const depth = [], slip = [];
     let minBot = 9;
     run(phys, 12, i => {                               // 12 s: the L+ cap (15 km/h, was 30) halves the spin speed and the dig rate
@@ -1678,7 +1683,7 @@ test('lateral steering: z / yaw across the trail, wheels sampled at their rotate
   {
     const { phys, car } = make(flat(), { x: 0, y: 0, z: -T.half });
     run(phys, 1);
-    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 0.5, fourWD: true, range: 'L+', steer: 1 });   // L+ half gas ~11.5 km/h
+    shiftTo(car, 'L+'); Object.assign(car.controls, { throttle: 0.6, fourWD: true, range: 'L+', steer: 1 });   // L+ 0.6 gas: rpm request ~11.7 km/h
     let maxYaw = 0, lead = 0, zMax = -9, front = 0;
     run(phys, 1.6, () => {
       const s = car.getState();

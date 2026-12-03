@@ -20,6 +20,7 @@ export const POS_ITERS = 4;
 // TERRAIN = rock polygons, GROUND = shared ground chains (chassis, logs), LANE << k = per-wheel lane colliders (8 bits)
 export const CAT = { TERRAIN: 1, VEHICLE: 2, PLANK: 4, LOG: 8, GROUND: 16, LANE: 32 };
 const BELLY_RS = 0.02, BELLY_EPS = 2e-4, ENV0 = { u: 0 }, ENV1 = { u: 0 };   // body underside corner radius / vertex move threshold (m); edgeEnv arg scratch
+const _bV = new Float64Array(6), _bU = new Float64Array(6);   // _bellyAt sample scratch (height, lateral offset)
 export const LANES = 0x7ff * CAT.LANE;   // 11 lane bits (32 .. 32768): 4 tyres + 1 belly per truck
 
 // mu = tyre friction coefficient, rr = rolling-resistance coefficient (fraction of wheel load).
@@ -544,11 +545,19 @@ export class PhysicsWorld {
    *  the body roll (lane.tilt = sin roll, + = near side lower). Never below the run itself (the shared ground). `arg.u` = the
    *  touching lateral offset (vehicle.js: the belly contact's roll torque). */
   _bellyAt(lane, x, y0, zq, arg = ENV0) {
-    const T = TRAIL, Z = this.dyZones, tl = lane.tilt || 0;
-    let m = 0; arg.u = 0;
-    for (let k = -2; k <= 2; k++) { const u = k * lane.belly / 2, v = laneOffset(T, Z, x, y0, zq + u, zq + u, 0, false) + u * tl; if (v > m) { m = v; arg.u = u; } }
+    const T = TRAIL, Z = this.dyZones, tl = lane.tilt || 0, V = _bV, U = _bU;
+    let m = 0;
+    for (let k = -2; k <= 2; k++) { const u = k * lane.belly / 2, v = laneOffset(T, Z, x, y0, zq + u, zq + u, 0, false) + u * tl; V[k + 2] = v; U[k + 2] = u; if (v > m) m = v; }
     const bw = lane.bodyW || lane.belly, e = edgeEnv(T, Z.edges, x, zq, zq, bw, Math.min(BELLY_RS, bw), tl, ENV1);
-    if (e > m) { m = e; arg.u = ENV1.u; }
+    V[5] = e; U[5] = ENV1.u; if (e > m) m = e;
+    // touching offset: the samples within TUNING.edges.bellySpread of the top share the contact (weight falls linearly to 0 there;
+    // the shared ground counts as a centred one): a near-level belly landing on a ledge corner = a line contact, centred lever;
+    // rolled well over (or resting on the lip / rim) = its low side. (The single highest sample flipped the lever between
+    // ±half-width at ±0.0° roll: the Jeep's 0.9 m ledge landing got a 100 kN·m roll kick, a wheel lifted, the other bottomed)
+    const sp = TUNING.edges.bellySpread;
+    let sw = m === 0 ? 1 : 0, su = 0;
+    for (let i = 0; i < 6; i++) { const wk = 1 - (m - V[i]) / sp; if (wk > 0) { sw += wk; su += wk * U[i]; } }
+    arg.u = sw > 0 ? su / sw : 0;
     return m;
   }
 

@@ -129,7 +129,10 @@ export const TUNING = {
   //   climbV    a steered drive moving the truck up the slope at this lateral speed (m/s) fully overrides the push (pushed = climbs)
   //   sidewall  tyre cross-section (trail.js edgeEnv): flat tread, then a quarter-ellipse shoulder TRAIL.treadIn wide and
   //             sidewall × radius tall (the sidewall bulge): a tyre pushed sideways against the rim corner rides up it
-  edges: { shoulderDeg: 20, ramp: 1.0, sideMu: 0.6, slopeMax: 3, slideDecel: 2.5, slideMax: 0.8, climbV: 0.1, sidewall: 0.5 },
+  //   bellySpread  belly contact lever (physics _bellyAt): underside samples within this (m) of the highest share the contact
+  //             (frame / skid-plate compliance): a near-level belly on a ledge corner = centred, no roll kick; a rolled body or
+  //             one resting on the lip / rim = its low side, rolled back up
+  edges: { shoulderDeg: 20, ramp: 1.0, sideMu: 0.6, slopeMax: 3, slideDecel: 2.5, slideMax: 0.8, climbV: 0.1, sidewall: 0.5, bellySpread: 0.02 },
 
   // -- edge tip-over (vehicle.js _lateral / _startTip / _edgeSync): support = tyres on the trail top + the belly resting on the rim
   //   margin    the truck tips once its centre (trail z) is this far past the rim (m): hanging tyres alone only droop
