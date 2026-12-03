@@ -30,7 +30,7 @@
 - `node tests/render-angle-tests.js [--rigs id,id] [--tol 3] [--timeout s]`: own static server + ONE headless Chromium over CDP (no Playwright), hard timeout then SIGKILL. Memory (Termux signal 9): the parent spawns one fresh Chromium per rig x cam (`--cams 2d|2.5d`); 480x270 viewport. Prints PASS/FAIL lines only; PNGs (canvas read-back) to `/tmp/o2d-render/`. Exit 1 on any FAIL. `O2D_DEBUG=1` = stage log on stderr.
 - Hook: `window.__O2D_TEST = { pitch (rad), roll (rad, 2.5D only), atmo, lamps (force lamps lit) }` read in `Renderer.draw`; writes back `bulb` / `beam` (canvas px) + `scale` (canvas -> CSS px). Inert when unset; `_headLamp` records the bulb, `_atmoPost` the near-lamp beam origin.
 - Loop: every rig x cam (2d, 2.5d) x atmo (day, night) x pitch -30/-15/0/15/30 (x roll 0/8 deg in 2.5D). The page is STARTed, then its rAF is stubbed and frames are drawn by hand (headless physics ~700 ms/frame starves a live loop).
-- Check a: near beam origin within 3 px of the bulb centre (night only: no beam by day). Currently FAILS by design (nothing fixed yet): 2.5D roll 8 deg at pitch >= 15 deg (3-6 px) on 4 rigs; crawler03 draws no bulb at all (beam falls back to the winch mount). Add each to Known failures when fixing starts.
+- Check a: near beam origin within 3 px of the bulb centre (night only: no beam by day). Passes on every rig. crawler03: the beam origin is the roof lamp; the hood-nose bulbs are decorative (`_lamp`) and never move it.
 
 ## Known failures (keep this list empty)
 - One line per failing test: test | cause commit | why it is not fixed yet. Remove the line when it passes.
