@@ -22,6 +22,8 @@ export const TUNING = {
     pitchGain: 1.2,     // render only: body pitch relative to the axle line is drawn x this (physics angle unchanged)
     lockKickPx: 2,      // lock engage: camera kick (CSS px) ...
     lockKickS: 0.08,    // ... over this many seconds
+    farTyre: { veil: 0.22 },   // far-lane tyres: dark translucent veil over the tyre (darker + softer than the near ones)
+    contact: { maxA: 0.5, loadRef: 1.4, w: 0.34, h: 0.07, minLoad: 0.05 },   // tyre contact blob: peak alpha at loadRef x the static share, blob half-width / half-height (m), load share under which it's gone
     treadBlurW: 15,     // rad/s: tread-blur band drawn over the lugs above this wheel speed (full at treadBlurW + treadBlurSpan)
     treadBlurSpan: 10,
     mudMax: 150,        // live mud particles (clumps / rooster tail) cap — inside the renderer's per-tier FX cap
@@ -95,6 +97,9 @@ export const TUNING = {
   // -- winch (physics Winch, vehicle.js _winchAngle): the motor's pull is x cos(rope angle off the heading, plan view: anchor
   //   at trail z 0 vs the bumper's z), so a side pull is slow, never a snap. Only shock loading (tension > breakTension, e.g.
   //   driving ahead of the line -> slack -> a jerk) snaps the rope. Anchors beyond the rig's maxLength never hook up.
+  //   slackBoost  no-load line speed x reelSpeed (slack take-up); eases back to 1 over the last slackRef m of slack and as the
+  //               tension reaches tensionRef x the motor's stall pull (no shock when the line goes taut)
+  winchSlack: { slackBoost: 3, slackRef: 0.5, tensionRef: 0.1 },
 
   // -- surfaces: soft = no 4WD / locker hard-ground penalties (mud, bog, clay, snow, sand, water) -------------------------
   softSurface: /mud|bog|clay|snow|sand|swamp|silt|water|river|ford/,
@@ -143,7 +148,7 @@ export const TUNING = {
   //   yawTug   x the per-tyre edge-face side force's yaw moment (vehicle _edgeTug): a front tyre on the lip / berm face turns the
   //            heading away from it while rolling (natural steering resistance; no yaw cap)
   //   bellyRoundX  yawed body: the belly lane rounds off the rim corner over this much x (rounding = bellyRoundX·|tan yaw| of z)
-  edges: { shoulderDeg: 20, ramp: 1.0, sideMu: 0.6, slopeMax: 3, slideDecel: 2.5, slideMax: 0.8, climbV: 0.1, sidewall: 0.5, bellySpread: 0.02, bellyRoundX: 0.3, bellyBrake: 0.15, bellyBrakeMax: 30, yawTug: 0.2 },
+  edges: { shoulderDeg: 26, ramp: 1.0, sideMu: 0.6, slopeMax: 3, slideDecel: 2.5, slideMax: 0.8, climbV: 0.1, sidewall: 0.5, bellySpread: 0.02, bellyRoundX: 0.3, bellyBrake: 0.15, bellyBrakeMax: 30, yawTug: 0.2 },
 
   // -- edge tip-over (vehicle.js _lateral / _startTip / _edgeSync): support = tyres on the trail top + the belly resting on the rim
   //   margin    the truck tips once its centre (trail z) is this far past the rim (m): hanging tyres alone only droop
@@ -197,7 +202,7 @@ export const TUNING = {
   //   sec      second-order springs (render): antenna whip, cargo crate bounce; chassis acceleration low-passed over accTau s, exaggerated
   //            by antGain / cargoGain (a crawl's 1-3 m/s² must show); smokeLag = exhaust smoke carried-velocity lag (s)
   fx: {
-    camera: { lag: 0.15, zeta: 1, lookBase: 1.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6,
+    camera: { lag: 0.15, zeta: 1, lookBase: 2.0, revTau: 0.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6,
       // winch framing: winch in use or an anchor within rope reach -> look-ahead biased so the anchor is on screen (margin m from
       // the screen edge; the truck keeps truckMargin m from the other edge); eased in / out at anchorRate /s
       anchorMargin: 1.5, truckMargin: 2.5, anchorRate: 2.5 },
@@ -258,7 +263,7 @@ export const TUNING = {
 
   // -- audio --------------------------------------------------------------------------------------------------------------
   //   gear whine: a straight-cut gear tone ∝ shaft speed, louder in the low gears (gain per gear), off in H / N
-  whine: { 'L-': 0.09, L: 0.065, 'L+': 0.04, R: 0.07, H: 0, N: 0, order: 31, maxHz: 2400 },
+  whine: { 'L-': 0.16, L: 0.115, 'L+': 0.07, R: 0.125, H: 0, N: 0, order: 31, maxHz: 2400 },
 };
 
 /** Gear config for a committed range + direction (reverse -> 'R', neutral -> 'N'). */

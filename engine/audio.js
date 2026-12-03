@@ -485,7 +485,7 @@ export function createAudio(opts = {}) {
     const bus = gain(1, stage);
     // MENU -> SOUND volume groups (setVolumes): engine (engine voices, starter, pops / coughs), world (terrain, water, impacts,
     // chassis, winch: the default route), ui (shifter, button ticks). One-shots go to g.bus = whichever group via() selected.
-    const busEng = gain(vol.engine, bus), busWorld = gain(vol.world, bus), busUi = gain(vol.ui, bus);
+    const busEng = gain(vol.engine * 0.5, bus), busWorld = gain(vol.world, bus), busUi = gain(vol.ui, bus);
     // impact bus: its own fast limiter (TUNING.fx.sound.limiter) ahead of the world bus, so a rock garden's piled-up hits never spike over the mix
     const impBus = ctx.createDynamicsCompressor(), IL = TUNING.fx.sound.limiter;
     impBus.threshold.value = IL.thr; impBus.knee.value = IL.knee; impBus.ratio.value = IL.ratio; impBus.attack.value = IL.atk; impBus.release.value = IL.rel;
@@ -1556,11 +1556,11 @@ export function createAudio(opts = {}) {
     get horning() { return !!hornV; },
     /** MENU -> SOUND: { master, engine, world, ui } each 0..1 (missing keys unchanged). */
     setVolumes(v = {}) {
-      for (const k in vol) if (Number.isFinite(+v[k])) vol[k] = Math.max(0, Math.min(1, +v[k]));
+      for (const k in vol) if (Number.isFinite(+v[k])) vol[k] = Math.max(0, Math.min(k === 'engine' ? 1.5 : 1, +v[k]));
       if (!g) return;
       const t = ctx.currentTime;
       g.master.gain.setTargetAtTime(muted ? 0 : volume * vol.master, t, 0.03);
-      g.busEng.gain.setTargetAtTime(vol.engine, t, 0.03); g.busWorld.gain.setTargetAtTime(vol.world, t, 0.03); g.busUi.gain.setTargetAtTime(vol.ui, t, 0.03);
+      g.busEng.gain.setTargetAtTime(vol.engine * 0.5, t, 0.03); g.busWorld.gain.setTargetAtTime(vol.world, t, 0.03); g.busUi.gain.setTargetAtTime(vol.ui, t, 0.03);
     },
     get volumes() { return { ...vol }; },
     /** Showroom parade (r13): whole-mix gain 0..1 by the truck's distance from the stage centre, so a truck swap is heard as

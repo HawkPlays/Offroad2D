@@ -37,12 +37,12 @@ const OPTIONS = [                                    // pause-panel switches; pe
 /** Saved HUD prefs (o2d.ui): steer mode + tilt range (MENU -> STEERING), control size scales (MENU -> RESIZE HUD), graphics quality
  *  (MENU -> GRAPHICS: auto | low | med | high). Tilt has no calibration: gravity roll, level screen = straight. */
 export const UI_DEFAULTS = { steer: 'wheel', wheel: 1, gas: 1, brake: 1, tiltMax: 25, gfx: 'auto', spot: 'auto', wheelSens: 1,
-  volMaster: 1, volEngine: 1, volWorld: 1, volUi: 1, haptics: 'light' };   // MENU -> SOUND: volumes 0..1 + vibration off | light | strong
+  volMaster: 1, volEngine: 1, volEngV: 2, volWorld: 1, volUi: 1, haptics: 'light' };   // MENU -> SOUND: volumes 0..1 + vibration off | light | strong
 export const SPOT_UI = ['auto', 'on', 'off'];   // SPOTTER inset: AUTO near steering-critical hazards | always | never
 export const GFX_MODES = ['auto', 'low', 'med', 'high'];
 export const STEER_MODES = ['buttons', 'wheel', 'tilt'];
 const UI_RANGE = { wheel: [0.7, 1.4], gas: [0.7, 1.4], brake: [0.7, 1.4], tiltMax: [12, 40], wheelSens: [0.5, 2],
-  volMaster: [0, 1], volEngine: [0, 1], volWorld: [0, 1], volUi: [0, 1] };
+  volMaster: [0, 1], volEngine: [0, 1.5], volWorld: [0, 1], volUi: [0, 1] };
 const WHEEL_MAX = 2.36;                              // wheel lock-to-centre angle (135°) = full steer at sensitivity 100 %
 const wheelLock = ui => WHEEL_MAX / (ui.wheelSens || 1);   // WHEEL SENSITIVITY: 200 % = full lock at 68°, 50 % = at 270°
 const TILT_HINT = 1500, TILT_WAIT = 6000;            // ms of visible time without tilt data: "waiting" toast, then fall back to WHEEL
@@ -102,6 +102,8 @@ export function createHud(root, handlers = {}) {
   };
   const ui = { ...UI_DEFAULTS };
   for (const k in UI_DEFAULTS) if (handlers.ui && handlers.ui[k] != null) ui[k] = handlers.ui[k];
+  if (handlers.ui && handlers.ui.volEngine != null && handlers.ui.volEngV !== 2) ui.volEngine *= 2;   // v1 scale: old 50 % = new 100 %
+  ui.volEngV = 2;
   if (!STEER_MODES.includes(ui.steer)) ui.steer = 'wheel';
   if (!HAPTIC_LEVELS.includes(ui.haptics)) ui.haptics = 'light';
   const haptics = createHaptics(ui.haptics, { tactile: (kind, k, lvl) => { try { handlers.onTactile?.(kind, k, lvl); } catch (_) { /* audio optional */ } } });
@@ -114,9 +116,11 @@ export function createHud(root, handlers = {}) {
   for (const z of ['tl', 'tr', 'bl', 'br', 'bc']) zones[z] = mk('hud-zone ' + z, '', root);
   // left thumb: steering at the bottom-left corner, WINCH beside it; right thumb: H-gate shifter · BRAKE · GAS
   // (brake next to gas like real pedals: one thumb rocks between them while the other steers)
-  const steerBox = mk('steer-box', '', zones.bl), thumbRow = mk('thumb-row', '', zones.bl);
+  // (r16: BRAKE on the left under the steering wheel; right thumb: H-gate shifter beside GAS, the KEY / 4WD / locks tray beside the shifter)
+  const leftCol = mk('left-col', '', zones.bl), thumbRow = mk('thumb-row', '', zones.bl);
+  const steerBox = mk('steer-box', '', leftCol);
   const steerRow = mk('steer-row', '', steerBox);
-  const place = { brake: zones.br, winch: thumbRow, gas: zones.br, fourWD: zones.bc, left: steerRow, right: steerRow };
+  const place = { brake: leftCol, winch: thumbRow, gas: zones.br, fourWD: zones.bc, left: steerRow, right: steerRow };
   const iconBtn = (el, name, label) => { el.insertAdjacentHTML('beforeend', svg(name)); el.setAttribute('aria-label', label); el.title = label; return el; };
   const menuBtn = iconBtn(mk('btn small menu', '', zones.tl), 'menu', 'menu (Esc)');
 
@@ -820,10 +824,10 @@ export function createHud(root, handlers = {}) {
     const gr = g.getBoundingClientRect(), tl = zones.tl.getBoundingClientRect(), top = tl.bottom + 8, room = (l.top || innerHeight) - 8 - top;
     const sw = gr.width, shh = Math.min(sw * 0.52, room);              // 8.5 m long x 4.4 m (follows the truck's z)
     spotBox = gr.width && shh >= 50 ? { x: tl.left, y: top, w: sw, h: shh } : null;
-    const a2 = Math.max(row.right, l.right) + 8, b2 = r.left - 8, tw = zones.bc.offsetWidth;
+    const a2 = Math.max(row.right, l.right) + 8, b2 = r.left - 8, tw = zones.bc.offsetWidth;   // tray sits right-aligned just left of the shifter
     if (!tw || !r.width || b2 <= a2) return;
-    const k = Math.min(1, (b2 - a2) / tw), half = tw * k / 2, cx = Math.min(Math.max(innerWidth / 2, a2 + half), b2 - half);
-    zones.bc.style.left = `${cx.toFixed(1)}px`; zones.bc.style.transform = `translateX(-50%) scale(${k.toFixed(3)})`;
+    const k = Math.min(1, (b2 - a2) / tw);
+    zones.bc.style.right = `${(innerWidth - b2).toFixed(1)}px`; zones.bc.style.transform = `scale(${k.toFixed(3)})`;
   };
   const dots = (el, n) => { el.textContent = ''; for (let i = 0; i < 3; i++) mk('pd' + (i < n ? ' on' : ''), '', el, 'i'); };
   const applyUi = save => {

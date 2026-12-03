@@ -97,8 +97,8 @@ const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5
 // rpm-rising drag + idle governor, TUNING.engDrag, x the gear ratio; brakeG when braked / winching / held). Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H
 // keeps the truck's highRatio unless that would pass the 55 km/h cap. Shifts (TUNING.shift): L- / L / L+ any time; H <-> L at
 // <= 8 km/h and off the gas; into / out of R at <= 3.5 km/h; too fast / gas on = pendingRange (commits once allowed).
-/** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {torque, brake}} applied (multipliers on torque / brakeG).
- *  The cap vCapKmh (= redline: the rpm map) is the same for every rig. H, R, N stay stock. */
+/** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {speed, torque, brake}} applied (multipliers on the cap vCapKmh
+ *  (= redline: the rpm map moves with it) / torque / brakeG): the base caps are the same, each rig scales them. H, R, N stay stock. */
 export function gearsFor(dt) {
   const G = TUNING.gears, r = dt && dt.ranges;
   if (!r) return G;
@@ -106,7 +106,7 @@ export function gearsFor(dt) {
   for (const k of ['L+', 'L', 'L-']) {
     const m = r[k]; if (!m) continue;
     const g = G[k];
-    out[k] = { ...g, torque: g.torque * (m.torque ?? 1), brakeG: g.brakeG * (m.brake ?? 1) };
+    out[k] = { ...g, vCapKmh: g.vCapKmh * (m.speed ?? 1), torque: g.torque * (m.torque ?? 1), brakeG: g.brakeG * (m.brake ?? 1) };
   }
   return out;
 }
@@ -1285,7 +1285,7 @@ export class Vehicle {
     // drags 3x harder; N = none); a running engine in ANY gear (on the gas or idle-governing): friction + pumping drag rising with
     // rpm above idle (0 at idle), x the gear's ratio vs L- (TUNING.engDrag), so a descent settles where it matches the slope
     // pull: steeper = faster, taller gear = faster (H nearly free-wheels)
-    const ED = T.engDrag, kG = G / this._ratio(ED.ref);
+    const ED = T.engDrag, kG = G / (e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(T.gears[ED.ref].vCapKmh));   // vs the STOCK L- ratio (a rig's range speed scales its own ratios, not the drag reference)
     const sIdle = e.idleRpm * Math.PI / 30 / G, sTop = e.redlineRpm * Math.PI / 30 / G;   // shaft speed at idle / redline
     const Tb = this.neutral ? 0 : gear.brakeG * this.weight * cfg.wheels.radius * (on ? 1 : 3);
     const D = this._drv;

@@ -368,12 +368,14 @@
         showroom: { x: frameBox.x, y: frameBox.y, ppm }, info: {} });
       if (parade) audio.update(vs, dt, cfg.engine);
     }
+    const FINISH_BRAKE = 0.22;                                      // gentle brake after the finish line (share of full brake)
     function tick(dt) {
       const s = hud.state, c = car.controls;
       throttle = s.gas;                                            // raw pedal: the vehicle ramps it per gear (TUNING.gears ramp)
       c.throttle = throttle; c.brake = s.brake; c.winch = s.winch; c.steer = s.steer;
       c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.gate = s.gate;   // H-gate slot (H L+ L L- N R): the vehicle commits it at a stop
       c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
+      if (finished) { c.throttle = 0; c.steer = 0; c.brake = Math.max(c.brake, FINISH_BRAKE); }   // line crossed: no gas / steering, the truck rolls to a gentle stop
       locks.enforce(c);                                            // level control locks: a locked control never reaches the truck
 
       const pt0 = performance.now();

@@ -14,7 +14,7 @@
 //                 _lipCross); its outer foot (lipZ + lipW) is the rim: the lip sits right at the real edge
 // Per-level edge types (level `edges`, TUNING.edges): lip (default) | shoulder | barrier | cliff, see buildEdges / edgeOffset
 import { TUNING } from './tuning.js';
-export const TRAIL = { half: 1.15, soft: 1.0, edge: 1.9, bermW: 0.6, bermH: 0.22, lipZ: 2.65, lipW: 0.2, lipH: 0.14, rim: 2.85, dropW: 0.3, dropH: 8,
+export const TRAIL = { half: 1.15, soft: 1.0, edge: 1.9, bermW: 0.6, bermH: 0.22, lipZ: 2.68, lipW: 0.17, lipH: 0.14, rim: 2.85, dropW: 0.3, dropH: 8,
   bermSurface: 'berm', res: 0.25, win: 1.6, lane: 0.2, nz: 26, ramp: 0.5, zRamp: 0.15, treadIn: 0.1, wallDy: 0.6, wallCh: 0.06 };
 /** Tall partial-width shelf (dy >= wallDy, side / z bounds, not a `climb` formation): a rock WALL. Its x faces = a 45° chamfer
  *  wallCh tall at the foot (cushions a head-on hit over ~0.3 m) then vertical (physics inserts lane vertices at the corners;

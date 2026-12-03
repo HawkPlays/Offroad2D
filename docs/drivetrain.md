@@ -18,8 +18,8 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
   - Gas off (no brake, not winching): idle governor only (overrun fuel cut above idle): drives the shaft up to idle speed with k × `creepG` in the drive direction (R backward), engine drag above it. Flat creep: L- ~0.9, L ~1.5, L+ ~2.3 km/h; H no push (converter at idle): drag only, so stopped in H on the flat it stays put. A descent settles where drag = slope pull: steeper = faster, taller gear = faster. Stopped pointing uphill (drive direction) > `creepUpDeg` it hands over to the `staticG` hold, so the hold never stops a descent.
   - Gas on: plain throttle (pedal ceiling idle..redline, no floor); past the ceiling on a descent the same drag holds back.
   - Gas-off speeds from rest (km/h, 5 / 12 / 20°, all rigs): L- 2.3 / 4.4 / 6.3 (≈ redline; 30° over-revs: brake), L 5 / 9.7 / 14, L+ 8.5 / 17.7 / 27, H 15 / 35 / 58 (nearly free-wheels). Tests 'L- descent', 'engine braking every gear'.
-- rpm mapping (`_ratio`): Low gears/R redline AT the cap (L+ 15, L 10, L- 6.2 km/h, every rig; R = L's): full gas on the flat reaches the rev limiter at the range's top speed (test 'drivetrain defaults'). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
-- Per-truck `drivetrain.ranges {L+|L|L-: {torque, brake}}` = MULTIPLIERS on the stock gear entry (no `speed`: caps + rpm map are the same for every rig) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
+- rpm mapping (`_ratio`): Low gears/R redline AT the cap (stock L+ 15, L 10, L- 6.2 km/h × the rig's `ranges.speed`; R = L's): full gas on the flat reaches the rev limiter at the range's top speed (test 'drivetrain defaults'). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
+- Per-truck `drivetrain.ranges {L+|L|L-: {speed, torque, brake}}` = MULTIPLIERS on the stock gear entry (`speed` scales the cap `vCapKmh` and so the rpm map: Jeep L- ~4.7, Charger L- ~9.4 km/h) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
 - Old per-truck `lowMult/lowSpeed/lowBrake/engineBrake` + `RANGE_CFG` are no longer used.
 - Low pedal = rpm request: ceiling = idle + (redline − idle)·gas^`LOW_PEDAL` 0.6 (full pedal = redline = the cap). R the same at 10 km/h.
 - H lug (`TUNING.lug`): < 15 km/h torque ×0.4 (back to 1 by 17), + sputter slots on climbs > 15° (`sputter` state → misfire sound/pops).
@@ -56,6 +56,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 
 ## Winch (`physics.js` `Winch`, truck `winch {}`)
 - Pull `maxPull` (stall), reel `reelSpeed` × (1 − tension/maxPull), `maxLength` (no hook-up beyond), `breakTension`. Jeep 30 kN / 0.4 m/s; every rig ×1.25 of its old pull, reel ×0.45 (Bogger 45, Buggy 25, Truggy 27.5, Fango 33.75 kN).
+- Slack take-up (`TUNING.winchSlack`): no load → reel ×3, easing to the loaded speed over the last 0.5 m of slack and as tension builds (no shock). Re-attaching to the same anchor keeps the paid-out line.
 - Rope angle (`_winchAngle`): `pullK` = cos(rope angle off the heading, plan view: anchor at z 0 vs the bumper's z) → the motor stalls at maxPull × pullK. A bad angle is slow, never a snap.
 - Only shock loading snaps the rope (tension > `breakTension`, event `winch-break`): e.g. driving ahead of the line makes slack, then a jerk. Gas and angle never snap it.
 - Test 'winch wall': 55° × 1.8 m wall, Jeep rope-only ~25 s, + gas faster, 29° side pull slower; no snaps.

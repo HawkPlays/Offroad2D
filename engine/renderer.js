@@ -346,6 +346,7 @@ export class Renderer {
   }
 
   setLevel(level) {
+    this._pkc = null;                                                  // bridge plank sprites belong to the old level
     this.level = level;
     this.cps = [];
     this.rough = level.rough || null;                                // spec-00 rough zones (rough.js), built by physics
@@ -629,7 +630,11 @@ export class Renderer {
     // framing: truck ~46 % down the screen (more trail under / ahead of it, less sky); slope look-ahead: climbing looks up the
     // hill, descending looks down the drop (chassis pitch, eased by the camera lag below)
     const pitch = Math.max(-0.6, Math.min(0.6, v.angle || 0));
-    let tx = v.x + lookAhead(v.speed) + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
+    {                                                                 // moving backwards: the forward bias eases off (rear / centre framing), smooth both ways
+      const Cc = TUNING.fx.camera, bk = (v.speed || 0) < -0.4 ? 1 : 0;
+      this._revK = (this._revK || 0) + (bk - (this._revK || 0)) * (1 - Math.exp(-clamp(frame.dt || 0, 0, 0.05) / Cc.revTau));
+    }
+    let tx = v.x + lookAhead(v.speed) - TUNING.fx.camera.lookBase * this._revK + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
     {                                                                 // winch framing: bias the look toward the anchor (fx.anchorLook)
       const A = winchAnchor(v, this.level && this.level.anchors), C = TUNING.fx.camera, an0 = frame.anchor;
       this._ancK = (this._ancK || 0) + ((A ? 1 : 0) - (this._ancK || 0)) * Math.min(1, clamp(frame.dt || 0, 0, 0.05) * C.anchorRate);
@@ -1028,9 +1033,12 @@ export class Renderer {
       const hd = this._head, D = d3 ? tf : null;
       // lens in truck frame (pre-_tz) -> _z(0) world-screen coords (no edge-roll term: the lights are off the trail then)
       const hlx = hd ? hd[0] : wm[0], hly = hd ? hd[1] : wm[1] + 0.35, hlz = hd ? hd[2] : (this.dims ? this.dims.B * 0.7 : 0);
+      let LM = null;                                                 // _tz(0) frame -> _z(0) frame: the exact (rolled / dy) body transform, so the lens sits on the bulb at any chassis angle
+      if (d3 && ctx.getTransform) { ctx.save(); this._z(0); const Z = ctx.getTransform(); this._tz(0); LM = Z.inverse().multiply(ctx.getTransform()); ctx.restore(); }
       const lens = z => {                                            // lens at truck-frame depth z -> [X, Y] in _z(0) coords
         const lx = v.x + c * hlx - s * hly + (D ? z * D.Dx : 0), ly = v.y + s * hlx + c * hly + (D ? z * D.Dy : 0);
-        return d3 ? [tf.a * lx + tf.xc * (1 - tf.a) + tf.zc * C30, tf.b * lx + ly - tf.b * tf.xc - tf.zc * S30] : [lx, ly];
+        if (!LM) return [lx, ly];
+        const p = LM.transformPoint({ x: lx, y: ly }); return [p.x, p.y];
       };
       ctx.save();
       { // clip: everything except the front tyres (both, one hull: the body between them takes no light either)
@@ -2658,8 +2666,9 @@ export class Renderer {
       const lr = Math.min(0.11, p.hw / 3);
       const n = Math.max(1, Math.round(p.hw / lr)), c = Math.cos(p.a), sn = Math.sin(p.a), ac = Math.abs(c), as = Math.abs(sn);
       const ey0 = as * p.hw + ac * p.hh + 0.05, ey1 = as * p.hw + ac * (0.2 * p.hh + 1.8 * lr) + 0.05;   // rotated plank + logs (x0 / x1 stay ±hw: draw order)
-      const pl = add(-dm.W, dm.W, p.x - p.hw, p.x + p.hw, p.y, (a, b, it) => {
-        const o = 4 * pi, ax0 = JX[o], ay0 = JX[o + 1], ax1 = JX[o + 2], ay1 = JX[o + 3], len = Math.hypot(ax1 - ax0, ay1 - ay0) || 1e-6;
+      const pc = this._plankStill(pi, JX, p);                     // stillness of this plank's deck segment (cache gate)
+      const drawPlank = (a, b, it) => {
+        const ctx = this.ctx, o = 4 * pi, ax0 = JX[o], ay0 = JX[o + 1], ax1 = JX[o + 2], ay1 = JX[o + 3], len = Math.hypot(ax1 - ax0, ay1 - ay0) || 1e-6;
         const tx = (ax1 - ax0) / len, ty = (ay1 - ay0) / len, nx = -ty, ny = tx, th = p.hh * 1.2;
         // stringer under the logs along the joint-to-joint segment (its top face is covered by the logs)
         const shP = this._plankSh || (this._plankSh = { ...this._shades('#3a2a1a'), rear: '#55391f' }), P = this._P;
@@ -2701,7 +2710,8 @@ export class Renderer {
           }
         }
         ctx.lineCap = 'round';
-      }, undefined, true, p.y - ey0, p.y + ey1);
+      };
+      const pl = add(-dm.W, dm.W, p.x - p.hw, p.x + p.hw, p.y, (a, b, it) => this._plankDraw(pc, dm.W, a, b, it, drawPlank), undefined, true, p.y - ey0, p.y + ey1);
       // span plank: the gorge floor is well below both ends, so no terrain slab can slice it -> drawn once (see _draw3d)
       // and the truck rides on top of the deck (its tyres are never behind / under the span: a truck down in the gorge keeps
       // the full prop treatment, so the deck still covers it)
@@ -2934,6 +2944,7 @@ export class Renderer {
       const far = this._farSide(o), zw = this._tyrePlane(v, o, dm);
       const it = add(zw, zw, o.x - o.radius, o.x + o.radius, o.y, () => {
         this._dz = [tf.Dx, tf.Dy];
+        this._contactBlob(o, v, o.lz * tf.Dx, o.lz * tf.Dy);
         if (far) { this._wheel3(o, dm.tw, true); this._coil(o, -dm.sz); } else { this._coil(o, dm.sz); this._wheel3(o, dm.tw, false); }
         this._dz = D0; this._z(0);
         this._lipOver(o, it, v, dm);
@@ -3156,6 +3167,10 @@ export class Renderer {
     ctx.save(); ctx.translate(hx + out * tw / 2 * Ax, hy + out * tw / 2 * Ay); ctx.transform(fa, fb, 0, 1, 0, 0);
     this._wheelFace(0, 0, o.angle, r, far, bl);
     ctx.restore();
+    if (far) {                                                       // far lane: darker + softer than the near tyres (depth); a soft translucent veil over the whole tyre
+      const K = TUNING.render.farTyre;
+      ctx.fillStyle = `rgba(6,8,12,${K.veil})`; hull(r + dT * 0.5);
+    }
   }
 
   /** Chassis panels extruded across the body width (truck frame); caps (and the side window, dents) on the near (right) side. */
@@ -3438,9 +3453,16 @@ export class Renderer {
       if (hd) {                                                                          // muscle hood: scoop + crease
         const yh = x => { const q = poly('hood'); let y = hd.y0; for (let i = 0; i < q.length; i++) { const a = q[i], c = q[(i + 1) % q.length];
           if ((a[0] - x) * (c[0] - x) <= 0 && a[0] !== c[0]) y = Math.max(y, lerp(a[1], c[1], (x - a[0]) / (c[0] - a[0]))); } return y; };
+        ctx.save();                                                                      // the scoop is behind the near-side glass: clip the window out
+        if (this.window && d3) {
+          const W = this.window; ctx.beginPath(); ctx.rect(-1e5, -1e5, 2e5, 2e5);
+          W.forEach((p, i) => { const X = this._rx(p[0], p[1], B), Y = this._ry(p[0], p[1], B); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+          ctx.closePath(); ctx.clip('evenodd');
+        }
         const x0 = hd.x0 + 0.5, x1 = hd.x0 + 1.05;
         this._rslab([[x0, yh(x0) - 0.01], [x1, yh(x1) - 0.01], [x1 - 0.06, yh(x1) + 0.07], [x0 + 0.08, yh(x0) + 0.08]], -B * 0.32, B * 0.32, C.hood.startsWith('#') ? C.hood : '#c3262a');
         this._rfill([[x1 - 0.05, yh(x1) + 0.0, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, -B * 0.32], [x1 - 0.05, yh(x1) + 0.0, -B * 0.32]], 0, C.accent);
+        ctx.restore();
         ctx.lineWidth = 0.025; ctx.strokeStyle = 'rgba(0,0,0,0.3)';
         this._rpath([[hd.x1 - 0.05, hd.y0 + 0.2], [cb ? cb.x0 + 0.1 : hd.x0, hd.y0 + 0.24]], B); ctx.stroke();
         this._headLamp(hd.x1 - 0.1, hd.y0 + 0.2, B + 0.01, 0.065);
@@ -3485,6 +3507,59 @@ export class Renderer {
   _wheelI(o, far) {
     const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1);
     this._wheelFace(o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0), o.angle, o.radius, far, bl);
+    if (far) { const ctx = this.ctx; ctx.fillStyle = `rgba(6,8,12,${Zr.farTyre.veil})`; ctx.beginPath(); ctx.arc(o.x + 0.08, o.y + 0.06, o.radius + 0.03, 0, TAU); ctx.fill(); }
+  }
+
+  /** Contact shadow: a tight dark blob under the tyre's contact point, darker with the normal load (share of the static wheel
+   *  load), eased out when the tyre leaves the ground. dx, dy = the tyre's depth offset (2.5D). Render-only. */
+  _contactBlob(o, v, dx, dy) {
+    const K = TUNING.render.contact, cb = this._cBlob || (this._cBlob = {});
+    const share = o.grounded && o.contacts.length ? (o.load || 0) / Math.max(1, (v.weightN || 1) / 4) : 0;
+    const tgt = share < K.minLoad ? 0 : K.maxA * clamp(share / K.loadRef, 0, 1);
+    const e = cb[o.name] || (cb[o.name] = { a: 0, x: o.x, y: o.y - o.radius, t: 0 });
+    if (o.contacts.length) {                                          // force-weighted contact point + ground tangent (kept while fading out)
+      let sx = 0, sy = 0, sf = 0, nx = 0, ny = 0;
+      for (const c of o.contacts) { const f = Math.max(1e-3, c.force || 0); sx += c.x * f; sy += c.y * f; nx += c.nx * f; ny += c.ny * f; sf += f; }
+      e.x = sx / sf; e.y = sy / sf; e.t = Math.atan2(nx, -ny);
+    }
+    e.a += (tgt - e.a) * (1 - Math.exp(-(this._fdt || 0.016) / (tgt > e.a ? 0.05 : 0.08)));
+    if (e.a < 0.01) return;
+    const ctx = this.ctx;
+    if (this._d3) this._tz(0); else this._z(0);
+    ctx.translate(e.x + dx, e.y + dy); ctx.rotate(e.t);
+    ctx.fillStyle = '#000'; ctx.globalAlpha = e.a * 0.5; ctx.beginPath(); ctx.ellipse(0, 0, K.w, K.h, 0, 0, TAU); ctx.fill();
+    ctx.globalAlpha = e.a; ctx.beginPath(); ctx.ellipse(0, 0, K.w * 0.55, K.h * 0.55, 0, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1; this._z(0);
+  }
+
+  /** Bridge plank cache gate: counts consecutive frames its deck segment (joint to joint) has not moved (> 2 mm). */
+  _plankStill(pi, JX, p) {
+    const C = this._pkc || (this._pkc = []), o = 4 * pi;
+    const c = C[pi] || (C[pi] = { g: [0, 0, 0, 0], bg: [0, 0, 0, 0], still: 0, cv: null, S: 0, key: '' });
+    let d = 0, e = 0; for (let i = 0; i < 4; i++) { d = Math.max(d, Math.abs(c.g[i] - JX[o + i])); c.g[i] = JX[o + i]; if (c.S) e = Math.max(e, Math.abs(c.bg[i] - JX[o + i])); }
+    const key = `${p.hw}|${p.hh}`;
+    if (d > 0.004 || e > 0.004 || key !== c.key) { c.still = 0; c.S = 0; c.key = key; } else if (c.still < 1e6) c.still++;   // e: drift from the sprite's own geometry (a slow creep never freezes it)
+    return c;
+  }
+  /** A bridge plank full-depth pass: a plank that has been still for a few frames is drawn ONCE into an offscreen sprite (world
+   *  size, ppm px/m) and then stamped with one drawImage; moving planks (under the truck), partial depth passes and a missing
+   *  canvas draw directly. Render-only: the sprite holds exactly what drawPlank paints (nothing in it depends on the frame). */
+  _plankDraw(c, W, a, b, it, drawPlank) {
+    const full = a <= it.za + 1e-9 && b >= it.zb - 1e-9 && !it.mid;
+    if (!full || c.still < 3 || typeof document === 'undefined' || this.ctx.canvas === c.cv) { drawPlank(a, b, it); return; }
+    const real = this.ctx, g = c.g, ppm = this.ppm, M = 0.6;
+    const x0 = Math.min(g[0], g[2]) - M - W * C30, x1 = Math.max(g[0], g[2]) + M + W * C30, y0 = Math.min(g[1], g[3]) - M - W * S30, y1 = Math.max(g[1], g[3]) + M + W * S30;
+    if (!c.S || ppm > c.S * 1.1) {                                   // (re)build at the current scale; a smaller zoom just downsamples
+      const S = Math.min(ppm, 1400 / Math.max(x1 - x0, y1 - y0)), cv = c.cv || (c.cv = document.createElement('canvas'));
+      cv.width = Math.ceil((x1 - x0) * S); cv.height = Math.ceil((y1 - y0) * S);
+      const oc = cv.getContext('2d'); if (!oc) { drawPlank(a, b, it); return; }
+      oc.setTransform(S, 0, 0, -S, -x0 * S, y1 * S);
+      const cull = this._cull; this._cull = null; this.ctx = oc;
+      try { drawPlank(it.za, it.zb, it); } finally { this.ctx = real; this._cull = cull; }
+      c.S = S; c.x0 = x0; c.y1 = y1; for (let i = 0; i < 4; i++) c.bg[i] = g[i];
+    }
+    real.save(); real.transform(1 / c.S, 0, 0, -1 / c.S, c.x0, c.y1); real.drawImage(c.cv, 0, 0); real.restore();
+    real.lineCap = 'round';
   }
 
   /** Tyre side face; blur 0..1 = tread blur (lug ring fades into a smeared band above TUNING.render treadBlurW rad/s). */
@@ -3578,6 +3653,7 @@ export class Renderer {
   _vehicle(v) {
     const ctx = this.ctx, sh = this.shape, W = v.wheels;
     if (!sh) return;
+    for (const o of W) this._contactBlob(o, v, 0, 0);
     for (const o of W) if (o.side === 'R') this._wheel(o, true);           // far side
     for (const o of W) if (o.side === 'L') this._links(o, o.x, o.y, v.angle);
     this._rig(v, 0, false);

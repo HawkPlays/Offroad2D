@@ -993,7 +993,7 @@ test('content: manifest entries load and settle; 5-stage continuous trails are c
       // first bit of progress left a slack rope at the lip); not hooked (no anchor in reach): give up once it moves again
       if (wOn && (car.winch.attached ? car.winch.length <= car.winch.minLength + 0.05 || s.x > s.winch.ax - 1.2 : i - bestI < 30 * F60)) wOn = false;
       c.winch = wOn && !fuelStop && !locks.isLocked('winch') ? 1 : 0;
-      if (!wOn && s.winch.attached && s.x > s.winch.ax - 1.2) { tap++; c.winch = tap < 4 ? 1 : 0; if (tap > 8) tap = 0; } else if (!wOn) tap = 0;
+      if (!wOn && s.winch.attached && (s.x > s.winch.ax - 1.2 || car.winch.length <= car.winch.minLength + 0.05)) { tap++; c.winch = tap < 4 ? 1 : 0; if (tap > 8) tap = 0; } else if (!wOn) tap = 0;
       if (c.winch) c.throttle = Math.min(c.throttle, 0.3);         // winching: gas <= 0.3 (a careful driver: no slack / shock load)
       winched = winched || car.winch.attached;
       if (car.winch.attached && winchX == null) winchX = s.x;
@@ -1231,11 +1231,11 @@ test('drivetrain defaults 2WD/H; L+ / L / L- capped 15 / 10 / 6.2 km/h (= redlin
         const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg);
         shiftTo(car, r); Object.assign(car.controls, { throttle: 1, fourWD: true, range: r }); run(phys, 6);
         const s = car.getState();
-        rows.push({ id, r, v: s.speed * 3.6, rpm: s.rpm / cfg.engine.redlineRpm, cap: car.gears[r].vCapKmh });
+        rows.push({ id, r, v: s.speed * 3.6, rpm: s.rpm / cfg.engine.redlineRpm, cap: car.gears[r].vCapKmh, want: TUNING.gears[r].vCapKmh * (cfg.drivetrain.ranges?.[r]?.speed ?? 1) });
       }
     }
-    check('full gas on the flat: every rig, every Low range at redline (>= 97 %) at its cap (L- 6.2 / L 10 / L+ 15, -6 %)',
-      rows.every(o => o.rpm >= 0.97 && o.v > 0.94 * o.cap && o.v < o.cap + 0.3 && o.cap === TUNING.gears[o.r].vCapKmh),
+    check('full gas on the flat: every rig, every Low range at redline (>= 97 %) at its own cap (stock L- 6.2 / L 10 / L+ 15 x the rig\'s ranges.speed, -6 %)',
+      rows.every(o => o.rpm >= 0.97 && o.v > 0.94 * o.cap && o.v < o.cap + 0.3 && Math.abs(o.cap - o.want) < 1e-9),
       rows.map(o => `${o.id} ${o.r} ${n2(o.v)} ${Math.round(o.rpm * 100)}%`).join(', '));
   }
   check('torque multipliers = the truck\'s gears (stock L+ 1.8, L 3.0, L- 5.0 x ranges) x torqueScale x H', ['L+', 'L', 'L-'].every(r => Math.abs(mult[r] - G[r].torque * (CFG.drivetrain.torqueScale ?? 1)) < 1e-9), f(mult));
@@ -1363,6 +1363,27 @@ test('engine braking every gear: gas off from standstill on a descent, every gea
 
 // ---- 6a. winch wall: a 55° x 1.8 m rock wall, anchor 7 m past its top; the Jeep (30 kN) winches up slowly; no snap from gas or
 //      angle (a side pull is slow: pull x cos); only a shock load snaps the rope
+test('winch slack take-up: slack reels ~3x the loaded speed, eases down with no shock load; re-attaching is not a faster tighten', check => {
+  const { phys, car } = make(flat('rock', { anchors: [{ x: 12, y: 0.8 }] }), { x: 0, y: 0 });
+  const W = car.winch, rs = W.reelSpeed;
+  car.controls.brake = 1; run(phys, 0.5);
+  W.attach({ x: 12, y: 0.8 });
+  const d0 = Math.hypot(12 - W.mountWorld().x, 0.8 - W.mountWorld().y);
+  W.length = d0 + 3;                                         // 3 m of slack
+  car.controls.winch = 1;
+  const l0 = W.length; run(phys, 0.5); const fast = (l0 - W.length) / 0.5;
+  check('slack: line speed ~3x the loaded speed', fast > 2.4 * rs && fast < 3.1 * rs, `${n2(fast)} m/s vs reel ${rs}`);
+  let maxT = 0, maxDl = 0, prev = W.length;
+  run(phys, 4, () => { maxT = Math.max(maxT, W.tension); maxDl = Math.max(maxDl, prev - W.length); prev = W.length; });
+  check('taut: no shock load (peak tension < 60 % of break, rope intact)', maxT < 0.6 * W.breakTension && !W.broken && W.attached, `peak ${(maxT / 1000).toFixed(1)} kN`);
+  // re-attach: release with 2 m of slack, press again: the paid-out line is kept (not snapped taut)
+  car.controls.winch = 0; run(phys, 0.1);
+  W.detach(); W.attach({ x: 12, y: 0.8 });
+  const dNow = Math.hypot(12 - W.mountWorld().x, 0.8 - W.mountWorld().y);
+  W.length = dNow + 2; W.detach(); W.attach({ x: 12, y: 0.8 });
+  check('re-attach keeps the paid-out line (slack stays slack)', W.length >= dNow + 1.95, `${n2(W.length)} m vs span ${n2(dNow)} m`);
+});
+
 test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the rope alone in 20-40 s; gas helps (no snap from gas); a rope off the heading pulls x cos (slower, no snap); only a shock load snaps it; > maxLength never hooks', check => {
   const W = 20, H = 1.8, run1 = H / Math.tan(55 * Math.PI / 180), top = W + run1;
   const lvl = { ground: [{ surface: 'rock', points: [[-200, 0], [W, 0], [top, H], [W + 200, H]] }], anchors: [{ x: top + 7, y: H + 0.6 }] };
@@ -1390,7 +1411,7 @@ test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the ro
   check('winch only (no gas): attaches, climbs past the wall top in 20-40 s, rope intact', a.att && a.t >= 20 && a.t <= 40 && !a.snap, f(a));
   check('winch + gas 0.3 / full gas: faster, no snap (gas never snaps the rope by itself)', b.t != null && b.t < a.t && !b.snap && !c.snap, `0.3 ${f(b)}, full ${f(c)}`);
   check('rope ~29° off the heading (yaw 0.5 rad): pull x cos (<= 0.9), slower than straight, no snap', !d.snap && d.k < 0.9 && (d.t == null || d.t > a.t), `${f(d)}, pullK ${n2(d.k)}`);
-  check('no gas / angle snap keys left (TUNING.winch gone)', !TUNING.winch);
+  check('no gas / angle snap keys left (TUNING.winch gone)', !TUNING.winch);   // slack take-up lives in TUNING.winchSlack
   const { car } = make(flat('rock'), { x: 0, y: 0 }, CFG), m = car.winch.mountWorld();
   check('an anchor beyond the rope (Jeep maxLength <= 18 m) never hooks up', car.winch.maxLength <= 18 && car.winch.attach({ x: m.x + 18.2, y: m.y }) === false && !car.winch.attached, `maxLength ${car.winch.maxLength} m`);
 });
@@ -1876,7 +1897,7 @@ test('trail edges: lip never holds (tyre climbs, stays put in neutral, rolls off
   const h = (type, z, x = 0) => TR.laneOffset(T, Object.assign([], { edges: TR.buildEdges([{ x0: -50, x1: 50, side: 'both', type }]) }), x, 0, z);
   const slope = Math.tan(TUNING.edges.shoulderDeg * D2R);
   check('edge profiles: lip = berm + ridge (barrier identical), shoulder slopes down outward, cliff is flat to the rim',
-    Math.abs(h('lip', 2.65) - (T.bermH + T.lipH)) < 1e-9 && Math.abs(h('barrier', 2.65) - h('lip', 2.65)) < 1e-12 && Math.abs(h('cliff', 2.65)) < 1e-12
+    Math.abs(h('lip', T.lipZ) - (T.bermH + T.lipH)) < 1e-9 && Math.abs(h('barrier', T.lipZ) - h('lip', T.lipZ)) < 1e-12 && Math.abs(h('cliff', T.lipZ)) < 1e-12
       && Math.abs(h('shoulder', T.rim) + slope * (T.rim - T.edge)) < 1e-9 && h('shoulder', 2.3) < -0.1 && Math.abs(h('shoulder', 1.5)) < 1e-12,
     `lip crest ${n3(h('lip', 2.65))}, shoulder at rim ${n3(h('shoulder', T.rim))} (${TUNING.edges.shoulderDeg}°, ${n2(T.rim - T.edge)} m wide), cliff ${n3(h('cliff', 2.65))}`);
   // (b) entries: x range, side, first match wins, blended in over `ramp` (no step); no entry = lip

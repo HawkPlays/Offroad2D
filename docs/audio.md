@@ -15,7 +15,7 @@
 - Flare = stab blip (`BLIP_COOL` 0.6 s, `FLARE_FLOOR` 0.55). Pops (new_rev_bf.mp3) on 02–05: lift-off from > 60 % gas at > 40 % rpm band fires 1–3 pops (cooldown 2.4–4 s).
 - `CRANKS` {start, loop, catch, release} (V8 = `_v2`), `CATCH_XF` 150 ms crank→idle.
 - Run-down on every running→off edge (`dieView`: rpm sags to 0.3·idle; stall 1.5 s with sputter + pops, key-off 0.75 s). Cooldown clicking + heat-soak clinks after warm shutdown.
-- Gear whine `whine()` (`TUNING.whine` per gear, pitch ∝ rpm; H/N silent). H lug `sputter` = misfire path.
+- Engine slider 0–150 %: 100 % = engine bus gain 0.5 (old 50 %); saved v1 prefs ×2 (`volEngV`). Gear whine `whine()` (`TUNING.whine` per gear, louder since r16, pitch ∝ rpm; H/N silent). H lug `sputter` = misfire path.
 
 ## World sounds
 - New mp3s go in `./sfx` (`SFX`, loaded on unlock, `seamlessLoop`); synth fallback if missing.

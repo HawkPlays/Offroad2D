@@ -38,17 +38,19 @@ html, body {
   --brake-w: calc(var(--brake-h) * 0.8);
   --rbtn: clamp(46px, 13vmin, 64px);
   --steer-h: clamp(40px, 12vmin, 64px);
+  --sh-w: calc(clamp(84px, 24vmin, 134px) * 1.12);   /* shifter width (same clamp as .shifter --sh-h) */
 }
 .hud-zone { position: absolute; display: flex; gap: 8px; pointer-events: none; }
 .hud-zone.tl { top: max(8px, env(safe-area-inset-top)); left: var(--padL); }                       /* MENU RESET only */
 .hud-zone.tr { top: max(8px, env(safe-area-inset-top)); right: var(--pad); }
 .hud-zone.bl { bottom: var(--bot); left: var(--padL); flex-direction: row; align-items: flex-end; gap: clamp(6px, 1.8vmin, 12px); }
 .hud-zone.br { bottom: var(--bot); right: var(--pad); flex-direction: row; align-items: flex-end; gap: clamp(8px, 2vmin, 14px); }
-.hud-zone.bc { bottom: var(--bot); left: 50%; transform: translateX(-50%); transform-origin: 50% 100%; align-items: center; gap: clamp(4px, 1.2vmin, 8px);
+.hud-zone.bc { bottom: var(--bot); left: auto; right: calc(var(--pad) + var(--gas-w) + var(--sh-w) + 24px); transform-origin: 100% 100%; align-items: center; gap: clamp(4px, 1.2vmin, 8px);
   padding: 5px clamp(6px, 1.6vmin, 10px); border-radius: 18px; background: var(--glass); border: 1px solid rgba(255, 255, 255, 0.14);
   backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur); }
 .thumb-row { display: flex; flex-direction: column; align-items: center; gap: clamp(5px, 1.4vmin, 9px); pointer-events: none; padding-bottom: calc(var(--brake-h) * 0.08); }
 .steer-box { pointer-events: none; }
+.left-col { display: flex; flex-direction: column; align-items: center; gap: clamp(4px, 1.2vmin, 8px); pointer-events: none; }
 
 .btn, .pedal {
   pointer-events: auto; touch-action: none; cursor: pointer;

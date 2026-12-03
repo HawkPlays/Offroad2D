@@ -189,6 +189,8 @@ export class Winch {
     const p = Vec2(target.x, target.y);
     this.target = target.body ? { body: target.body, local: target.body.getLocalPoint(p) } : { point: p };
     this.length = Math.max(d, this.minLength);
+    const mem = this._mem;                                         // re-attaching to the same anchor keeps the paid-out line: slack stays slack
+    if (mem && Math.hypot(mem.x - target.x, mem.y - target.y) < 0.5) this.length = Math.max(this.length, Math.min(mem.len, this.maxLength));
     this.attached = true;
     this.broken = false;
     this.tension = 0;
@@ -210,6 +212,8 @@ export class Winch {
   }
 
   detach() {
+    const a = this.attached ? this.anchorWorld() : null;
+    if (a) this._mem = { x: a.x, y: a.y, len: this.length };
     this.attached = false;
     this.target = null;
     this.tension = 0;
@@ -219,7 +223,13 @@ export class Winch {
   step(dt) {
     if (!this.attached) { this.tension = 0; return; }
     if (this.reel > 0) {
-      const sp = this.reelSpeed * Math.max(0, 1 - this.tension / (this.maxPull * this.pullK + 1e-6)); // stalls at maxPull x pullK
+      // slack take-up: no load -> the line reels in ~slackBoost x faster, easing to the loaded speed as the slack runs out AND as
+      // tension builds (no sudden speed change at the taut point = no shock load); loaded = reelSpeed x (1 - T / maxPull x pullK)
+      const W = TUNING.winchSlack, m0 = this.mountWorld(), a0 = this.anchorWorld();
+      const slack = this.length - Math.hypot(a0.x - m0.x, a0.y - m0.y), cap = this.maxPull * this.pullK + 1e-6;
+      const ease = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+      const boost = 1 + (W.slackBoost - 1) * ease(slack / W.slackRef) * (1 - ease(this.tension / (W.tensionRef * cap)));
+      const sp = this.reelSpeed * boost * Math.max(0, 1 - this.tension / cap);
       this.length = Math.max(this.minLength, this.length - sp * dt);
     } else if (this.reel < 0) {
       this.length = Math.min(this.maxLength, this.length + this.reelSpeed * dt);

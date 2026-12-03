@@ -17,7 +17,9 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 
 ## Camera
 - `viewHeight` 8.3 m, speed zoom 1 → 0.75 at 55 km/h (`zoom`, `zoomTau`), anchor 0.46/0.5, ty = y + 0.3 + 1.6·sin(pitch).
-- Critically damped spring (`fx.camera.lag` 0.15 s, zeta 1) on x/y, look-ahead `lookBase + lookSpeed·speed` (±`lookMax`).
+- Critically damped spring (`fx.camera.lag` 0.15 s, zeta 1) on x/y, look-ahead `lookBase` 2.0 + `lookSpeed·speed` (±`lookMax`); reversing (speed < −0.4) eases `lookBase` out over `revTau` 0.6 s so the truck stays framed.
+- Contact shadows `_contactBlob` (tight dark blob at each tyre's force-weighted contact point; alpha ∝ normal load share, eased out airborne; `TUNING.render.contact`). Far-lane tyres get a dark veil (`render.farTyre`).
+- Bridge planks that stood still ≥ 3 frames are drawn into an offscreen sprite (`_plankDraw`, `_pkc`) and stamped with one drawImage; moving planks draw direct.
 - Winch framing (`fx.winchAnchor` + `fx.anchorLook`): winch hooked, or an anchor ahead within rope reach of the drum → the target shifts so the anchor sits `anchorMargin` 1.5 m inside the screen edge, the truck keeping `truckMargin` 2.5 m from the other edge (truck wins); eased by `anchorRate` 2.5/s (`_ancK`).
 - Level art: anchors `kind` tree = trunk + canopy + strap ring at `a.y` (`_anchorArt`, 2D + 2.5D far edge); refuel zones = fuel pump (`_pump`); rock paint `marks` (`_markY`, `_mark`: 2.5D sheared into the ground plane, prop item after the rocks).
 - `_heave` landing dip (1.6 Hz), body roll sway `_brS` (1.4 Hz; `_rollDz` re-rolls the depth vector so caps/decor/window stay on one face).
@@ -42,6 +44,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 
 ## Atmosphere and lights
 - `ATMOS`: sky, 4 parallax ridges + pines, tint, sun/moon, stars; `lamp` night 1 / dusk .45 / overcast .1 / day off × engine `_lampK`.
+- Headlight lens position goes through the exact body transform (`_tz(0)` matrix, roll / dy included): the beam origin stays on the bulb at any chassis angle.
 - Headlights `_atmoPost` (sprites from `lights.js`): two soft side-profile throws (2D: near only) ±0.24 rad from each lens (`_headLamp`), aimed ~4 m past the front tyre on the truck's own ground plane (8–34° below horizon), front-tyre hull clipped out; no centre beam. Lights follow the engine; off when falling.
 - `_nearPool` (`NEAR`): 7 strips mapped onto terrain `_surfY` (max with `_deckY`).
 - `_faceCatch` at night: additive catch on rising faces (`CATCH` buckets, world-fixed cells, low-passed origin `tau` 0.2 s to avoid flicker), not over a gorge.
