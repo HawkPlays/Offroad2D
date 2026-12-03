@@ -727,6 +727,7 @@ export class Renderer {
     this.t += dt;
     if (dt > 0) { this._emit(v, dt); this._stepFx(dt); }
     if (frame.dyn) this._dynamic(frame.dyn, L);
+    this._dyn = frame.dyn || null;                     // _lightOcc (2D): logs / boulders block the ground light
     this._drawFx(0);                                   // far-side spray behind the truck
     this._vehicle(v);
     if (L && this.water && this.water.length) this._water2d();       // level water: translucent band in front of the wheels
@@ -1017,7 +1018,7 @@ export class Renderer {
 
   /** Lighting pass over the finished world (screen space tint) + night headlights from the truck nose. */
   _atmoPost(v, d3) {
-    const ctx = this.ctx, A = this.atmo;
+    let ctx = this.ctx; const A = this.atmo;
     if (!A.tint) return;                                             // bright day: no tint, no headlights
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = A.tint; ctx.fillRect(0, 0, this.w, this.h);
@@ -1030,12 +1031,24 @@ export class Renderer {
       rev: glowSprite(255, 236, 214, 1.8) });   // built once
     const pods = this._pods, dark = (A.lamp ?? 0) >= 0.4 ? I : 0;   // roof pods: dusk / night only
     if (!A.lights && I < 0.01) return;
+    // every light pass draws into an offscreen LIGHT LAYER, then occluders are erased from it (_lightOcc) and it is added onto the
+    // tinted scene: ground light (beam fans, near pool, pod pool) loses every log / boulder / near prop (no rock lit through),
+    // bulbs (blooms, spill, pod lenses, tail lights) only what is drawn in front of the truck (a near log or prop wins over a bulb)
+    const main = ctx, lc = this._lightLayer();
+    if (lc) this.ctx = ctx = lc;
+    try {
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
-    if (A.lights && S.spill) {                                       // ambient spill so the rig stays readable at night (cached sprite)
+    const T = I >= 0.01 && S.fan, G = S.glow, blooms = [];
+    const tyreClip = () => {                                         // clip: everything except the front tyres (both, one hull: the body between them takes no light either)
       if (d3) this._tz(0); else this._z(0);
-      ctx.globalAlpha = 0.14; ctx.drawImage(S.spill, v.x - 3.2, v.y - 3.2, 6.4, 6.4);
-    }
-    const T = I >= 0.01 && S.fan, G = S.glow;
+      ctx.beginPath(); ctx.rect(v.x - 60, v.y - 60, 120, 120);
+      const fr = (v.wheels || []).filter(o => o.axle === 0);
+      if (d3 && this.dims && fr.length) {
+        const F = []; for (const o of fr) F.push(...this._tyreOutline(o, this.dims.tw).slice(0, 64));
+        hullPath(ctx, F);
+      } else for (const o of fr) { const r = (o.radius || 0.5) + 0.06; ctx.moveTo((o.hx ?? o.x) + r, o.hy ?? o.y); ctx.arc(o.hx ?? o.x, o.hy ?? o.y, r, 0, TAU); }
+      ctx.clip('evenodd');
+    };
     if (T && G) {
       // ONE continuous side-profile throw: a fan from the near headlamp lens, its top edge just under the horizon (lights rock
       // faces ahead), its bottom edge onto the trail past the front tyre; soft dark start off the lens, every edge feathered to
@@ -1055,17 +1068,7 @@ export class Renderer {
         if (!LM) return [lx, ly];
         const p = LM.transformPoint({ x: lx, y: ly }); return [p.x, p.y];
       };
-      ctx.save();
-      { // clip: everything except the front tyres (both, one hull: the body between them takes no light either)
-        if (d3) this._tz(0); else this._z(0);
-        ctx.beginPath(); ctx.rect(v.x - 60, v.y - 60, 120, 120);
-        const fr = (v.wheels || []).filter(o => o.axle === 0);
-        if (d3 && this.dims && fr.length) {
-          const F = []; for (const o of fr) F.push(...this._tyreOutline(o, this.dims.tw).slice(0, 64));
-          hullPath(ctx, F);
-        } else for (const o of fr) { const r = (o.radius || 0.5) + 0.06; ctx.moveTo((o.hx ?? o.x) + r, o.hy ?? o.y); ctx.arc(o.hx ?? o.x, o.hy ?? o.y, r, 0, TAU); }
-        ctx.clip('evenodd');
-      }
+      ctx.save(); tyreClip();
       this._z(0);
       let fw = -Infinity; for (const o of v.wheels || []) fw = Math.max(fw, (o.hx ?? o.x) + (o.radius || 0.5));   // front tyres' leading face
       const zc = d3 ? v.z || 0 : 0, cy = Math.cos(yaw), sy = Math.sin(yaw), Lf = 10, hw = Lf * Math.tan(0.24);
@@ -1085,21 +1088,15 @@ export class Renderer {
         const aim = Math.min(v.angle - 0.14, Math.max(v.angle - 0.6, Math.atan2(GY - LY, GX - LX)));
         if (typeof window !== 'undefined' && window.__O2D_TEST && lz === hlz) { ctx.save(); ctx.translate(LX, LY); const q = ctx.getTransform(); window.__O2D_TEST.beam = [q.e, q.f]; ctx.restore(); }   // test hook: near lamp beam origin (canvas px)
         ctx.save(); ctx.translate(LX, LY); ctx.rotate(aim); ctx.globalAlpha = a * I; ctx.drawImage(T.img, 0, -hw, Lf, 2 * hw); ctx.restore();
-        ctx.globalAlpha = 0.35 * bl * I; ctx.drawImage(G, LX - 0.32, LY - 0.32, 0.64, 0.64);   // lens bloom (far lamp: faint, peeks over the bonnet)
-        ctx.globalAlpha = 0.8 * bl * I; ctx.drawImage(G, LX - 0.09, LY - 0.09, 0.18, 0.18);
+        blooms.push(LX, LY, bl);                                     // lens bloom: bulb pass below
       }
       if (S.near) this._nearPool(v, d3, fw, fx, fy, I, S.near);
       ctx.restore();
     }
-    if (pods && dark >= 0.01 && G && S.pool) {
-      // roof light pods (only rigs that have them): lit lenses + a subtle wide downward spill on the ground around the nose
-      if (d3) this._tz(0); else this._z(0);
-      const c = Math.cos(v.angle), s = Math.sin(v.angle), D = d3 ? this._T : null;
-      for (const lz of pods.z) {
-        if (!d3 && lz !== pods.z[pods.z.length - 1]) continue;
-        const X = v.x + c * pods.x - s * pods.y + (D ? lz * D.Dx : 0), Y = v.y + s * pods.x + c * pods.y + (D ? lz * D.Dy : 0);
-        ctx.globalAlpha = 0.45 * dark; ctx.drawImage(G, X - 0.18, Y - 0.18, 0.36, 0.36);
-      }
+    const podsOn = pods && dark >= 0.01 && G && S.pool;
+    if (podsOn) {
+      // roof light pods (only rigs that have them): a subtle wide downward spill on the ground around the nose (+ lit lenses below)
+      const c = Math.cos(v.angle);
       const yaw = d3 ? v.yaw || 0 : 0, gx = v.x + c * pods.x + 1.6 * Math.cos(yaw), gz = d3 ? (v.z || 0) + 1.6 * Math.sin(yaw) : 0;
       this._z(0);
       const g = d3 ? this._surfY(gx, gz) : this.groundY(gx);
@@ -1109,8 +1106,63 @@ export class Renderer {
         ctx.drawImage(S.pool, -1, -1, 2, 2); ctx.restore();
       }
     }
+    if (lc) this._lightOcc(v, d3, false);                            // ground light: every occluder
+    if (A.lights && S.spill) {                                       // ambient spill so the rig stays readable at night (cached sprite)
+      if (d3) this._tz(0); else this._z(0);
+      ctx.globalAlpha = 0.14; ctx.drawImage(S.spill, v.x - 3.2, v.y - 3.2, 6.4, 6.4);
+    }
+    if (blooms.length) {                                             // lens blooms (far lamp: faint, peeks over the bonnet), front tyres clipped out
+      ctx.save(); tyreClip(); this._z(0);
+      for (let i = 0; i < blooms.length; i += 3) {
+        const LX = blooms[i], LY = blooms[i + 1], bl = blooms[i + 2];
+        ctx.globalAlpha = 0.35 * bl * I; ctx.drawImage(G, LX - 0.32, LY - 0.32, 0.64, 0.64);
+        ctx.globalAlpha = 0.8 * bl * I; ctx.drawImage(G, LX - 0.09, LY - 0.09, 0.18, 0.18);
+      }
+      ctx.restore();
+    }
+    if (podsOn) {                                                    // pod lenses
+      if (d3) this._tz(0); else this._z(0);
+      const c = Math.cos(v.angle), s = Math.sin(v.angle), D = d3 ? this._T : null;
+      for (const lz of pods.z) {
+        if (!d3 && lz !== pods.z[pods.z.length - 1]) continue;
+        const X = v.x + c * pods.x - s * pods.y + (D ? lz * D.Dx : 0), Y = v.y + s * pods.x + c * pods.y + (D ? lz * D.Dy : 0);
+        ctx.globalAlpha = 0.45 * dark; ctx.drawImage(G, X - 0.18, Y - 0.18, 0.36, 0.36);
+      }
+    }
     if (dark >= 0.01 && S.red && S.rev) this._tailLights(v, d3, dark, S);
-    ctx.restore(); this._z(0);
+    ctx.restore();
+    if (lc) this._lightOcc(v, d3, true);                             // bulbs: only what is drawn in front of the truck
+    } finally { this.ctx = ctx = main; }
+    if (lc) { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(lc.canvas, 0, 0); ctx.restore(); }
+    this._z(0);
+  }
+
+  /** Offscreen light layer (same pixel size as the scene canvas), cleared; null without a DOM canvas (lights go straight on). */
+  _lightLayer() {
+    const C = this.canvas;
+    if (!C || typeof document === 'undefined' || !C.width || !C.height) return null;
+    const c = this._lc || (this._lc = document.createElement('canvas'));
+    if (c.width !== C.width || c.height !== C.height) { c.width = C.width; c.height = C.height; }
+    const x = c.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
+    x.clearRect(0, 0, c.width, c.height); x.lineJoin = 'round'; x.lineCap = 'round';
+    return x;
+  }
+  /** Erase light occluders from the light layer (this.ctx), drawn with their own shapes + alpha (destination-out). 2.5D: the
+   *  _items3d occluders (logs, boulder lumps, near / edgeNear props); nearOnly = only their parts nearer than the truck's near
+   *  body face (drawn over the truck). 2D: the level logs / boulders (drawn behind the truck: ground light only). */
+  _lightOcc(v, d3, nearOnly) {
+    const ctx = this.ctx;
+    ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = 1;
+    if (d3) {
+      const zn = (v.z || 0) + (this.dims ? this.dims.B : 0), cull = this._cull; this._cull = null;
+      for (const it of this._occ || []) {
+        const a = nearOnly ? Math.max(it.za, zn) : it.za;
+        if (it.za === it.zb ? nearOnly && it.za < zn : a >= it.zb) continue;
+        this._z(0); ctx.globalAlpha = 1; it.mid = false; it.draw(a, it.zb, it);
+      }
+      this._cull = cull;
+    } else if (!nearOnly && this._dyn) { this._z(0); this._dynamic(this._dyn, this.level, true); }
+    ctx.restore();
   }
 
   /** One slab's rising step faces (recorded by _terrainSlab), drawn after the zone paint + detail: a contact shadow along the
@@ -1666,9 +1718,9 @@ export class Renderer {
     ctx.lineCap = 'butt';
   }
 
-  _dynamic(dyn, L) {
+  _dynamic(dyn, L, logsOnly = false) {
     const ctx = this.ctx;
-    for (const p of dyn.planks) {
+    if (!logsOnly) for (const p of dyn.planks) {
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a);
       ctx.fillStyle = '#8b6b47'; ctx.fillRect(-p.hw, -p.hh, p.hw * 2, p.hh * 2);
       ctx.lineWidth = 0.03; ctx.strokeStyle = '#4c3924'; ctx.strokeRect(-p.hw + 0.02, -p.hh, p.hw * 2 - 0.04, p.hh * 2);
@@ -2603,6 +2655,7 @@ export class Renderer {
   /** Everything that is not terrain, as depth-ranged items {za, zb, x0, x1, ym, ord?, draw(z0, z1, it)} (za === zb: a plane). */
   _items3d(L, v, dyn, xl, xr) {
     const dm = this.dims, items = [], ctx = this.ctx, defs = L.logDefs || [], T = this.trail;
+    const occ = this._occ = [];                                      // light occluders (_lightOcc): logs, boulders, near props
     const add = (za, zb, x0, x1, ym, draw, ord, prop = false, y0 = ym - 1, y1 = ym + 1) => {
       if (x1 < xl || x0 > xr) return null;
       const it = { za, zb, x0, x1, ym, y0, y1, draw, ord, prop };
@@ -2840,7 +2893,8 @@ export class Renderer {
           const tg = over ? TUNING.render.propFadeA : 1;
           p.fd = tg < 1; p.a += Math.max(-step, Math.min(step, tg - p.a));
         } else p.a = 1;
-        add(z, z, p.x - p.w, p.x + p.w, y, () => { this._z(z); this._prop(p, p.x, y - 0.02, p.a); this._z(0); });
+        const pi = add(z, z, p.x - p.w, p.x + p.w, y, () => { this._z(z); this._prop(p, p.x, y - 0.02, p.a); this._z(0); });
+        if (pi && (p.layer === 'near' || p.layer === 'edgeNear')) occ.push(pi);
       }
     }
     // logs (cylinders across the trail) and loose boulders (extruded chunks)
@@ -2869,12 +2923,13 @@ export class Renderer {
           const cz = z0 + dz / 2, rz = part ? Math.min(l.r * sc * 1.1, dz * 0.62) : dz * 0.5 - 0.025;
           z0 += dz;
           const it = add(cz - rz, cz + rz, l.x - l.r, l.x + l.r, l.y, (a, b, it) => this._rockLump(it.lump, a, b, it), undefined, true, l.y - l.r - 0.1, l.y + l.r);
-          if (it) it.lump = this._lumpMesh(i * 31 + c, l, cz, l.r * sc, rz, d.surface, 0, !part);   // no x shift: blocks sit on the log circle
+          if (it) { it.lump = this._lumpMesh(i * 31 + c, l, cz, l.r * sc, rz, d.surface, 0, !part); occ.push(it); }   // no x shift: blocks sit on the log circle
         }
         return;
       }
       const za = part ? Math.max(-LW, d.z0 ?? -LW) : -LW, zb = part ? Math.min(LW, d.z1 ?? LW) : LW;
-      add(za, zb, l.x - l.r, l.x + l.r, l.y, (a, b, it) => {
+      const li = add(za, zb, l.x - l.r, l.x + l.r, l.y, (a, b, it) => {
+        const ctx = this.ctx;                                        // live ctx: _lightOcc redraws it into the light layer
         ctx.lineCap = 'round'; ctx.lineWidth = l.r * 2; ctx.strokeStyle = '#6e5235';
         ctx.beginPath(); ctx.moveTo(l.x + a * C30, l.y - a * S30); ctx.lineTo(l.x + b * C30, l.y - b * S30); ctx.stroke();
         const ox = S30 * l.r * 0.45, oy = C30 * l.r * 0.45;           // bark highlight on the upper flank
@@ -2882,6 +2937,7 @@ export class Renderer {
         ctx.beginPath(); ctx.moveTo(l.x + a * C30 + ox, l.y - a * S30 + oy); ctx.lineTo(l.x + b * C30 + ox, l.y - b * S30 + oy); ctx.stroke();
         if (b >= it.zb - 1e-9) { this._z(b); this._logFace(l); }      // end grain on the near end only
       }, undefined, true, l.y - l.r, l.y + l.r);
+      if (li) occ.push(li);
     });
     // winch anchors: posts along the far edge
     const wn = v.winch;

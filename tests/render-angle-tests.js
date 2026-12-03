@@ -89,6 +89,8 @@ try {
           const q = await evalJs(`(async()=>{ const T=window.__O2D_TEST, O=window.offroad, R=O.renderer, c=R.canvas, cx=c.getContext('2d'), d3=${cam === '2.5d'};
             const FR=dyn=>({ vehicle: O.car.getState(), dyn, cam: d3?'2.5D':'2D', dt: 0, info: { fps: 60, steps: 1, time: O.phys.time } });
             const px=(on,dyn,pt)=>{ T.lamps=on; T.mask=null; T.masks=false; R._lampK=on?1:0; R.draw(FR(dyn)); const a=cx.getImageData(Math.round(pt[0])-1,Math.round(pt[1])-1,3,3).data; let m=[0,0,0]; for(let i=0;i<a.length;i+=4){ m[0]+=a[i]; m[1]+=a[i+1]; m[2]+=a[i+2]; } return m.map(x=>x/9); };
+            const raw=(dyn,pt)=>{ T.lamps=false; T.mask=null; T.masks=false; R._lampK=0; R.draw(FR(dyn)); return cx.getImageData(Math.round(pt[0])-1,Math.round(pt[1])-1,3,3).data; };
+            const cover=(dyn,pt)=>{ const a=raw(dyn,pt), b=raw({logs:[],planks:[]},pt); for(let i=0;i<a.length;i+=4) if(Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2]))<=4) return false; return true; };   // rock over all 9 sample px (unlit rock != unlit bare)
             const diff=(a,b)=>Math.max(Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1]),Math.abs(a[2]-b[2]));
             const inv=(pt,z)=>[(pt[0]-R._ox)/R.ppm - z*${Math.cos(Math.PI / 6)}, -(pt[1]-R._oy)/R.ppm + z*${Math.sin(Math.PI / 6)}];   // canvas px -> world (x,y) on the plane depth z
             const empty={logs:[],planks:[]}; T.lamps=true; R._lampK=1; R.draw(FR(empty)); const bulb=T.bulb, beam=T.beam; if(!bulb) return {err:'no bulb'};
@@ -98,18 +100,23 @@ try {
                 const LW=R.trail.edge+R.trail.bermW*0.5, w=inv(bulb,LW), dyn={logs:[{x:w[0],y:w[1],r:0.3,a:0}],planks:[]}; R.level.logDefs=[{}];
                 out.cOn=px(true,dyn,bulb); out.cOff=px(false,dyn,bulb);
               }
-              // d: rock ~3 m ahead of the bulb, in the beam (full-width rock ridge cobbles / 2D lump), sampled at its centre
-              const w0=inv(bulb,0); let best=null;   // rock spot: the brightest beam point 2-4 m ahead / 0-1.5 m below the bulb (bare scene lit-vs-unlit)
-              for (const dx of [2,3,4]) for (const dy of [0,-0.3,-0.6,-1,-1.5]) { const sp=[R._ox+(w0[0]+dx)*R.ppm, R._oy-(w0[1]+dy)*R.ppm], A=px(true,empty,sp), B=px(false,empty,sp), g=A[0]+A[1]+A[2]-B[0]-B[1]-B[2]; if(!best||g>best.g) best={g,dx,dy,sp}; }
-              const rx=w0[0]+best.dx, ry=w0[1]+best.dy, rd={logs:[{x:rx,y:ry,r:0.5,a:0}],planks:[]}; R.level.logDefs=[{surface:'rock'}]; const sp=best.sp;
-              out.dOn=px(true,rd,sp); out.dOff=px(false,rd,sp); out.dpt=sp; out.bgOn=px(true,empty,sp); out.bgOff=px(false,empty,sp);   // bg: the beam must reach the sample point (else the check is vacuous)
+              // d: rock ~3 m ahead of the bulb, in the beam (full-width rock ridge cobbles / 2D lump), sampled 0.3 m under its centre
+              // rock spot: beam points 1.5-4 m ahead / 0.3 above to 2.5 m below the bulb, lit (bare g > 3 x littol), brightest first (bare scene lit-vs-unlit); the first where the
+              // rock (centre 0.3 m above it: less of it buried) covers every sample px right before the lit / unlit pair (not buried, not its edge)
+              const w0=inv(bulb,0), C=[];
+              for (const dx of [1.5,2,3,4]) for (const dy of [0.3,0,-0.3,-0.6,-1,-1.5,-2,-2.5]) { const sp=[R._ox+(w0[0]+dx)*R.ppm, R._oy-(w0[1]+dy)*R.ppm], A=px(true,empty,sp), B=px(false,empty,sp); C.push({g:A[0]+A[1]+A[2]-B[0]-B[1]-B[2],dx,dy,sp,A,B}); }
+              C.sort((a,b)=>b.g-a.g); while (C.length && C[C.length-1].g <= ${3 * LITTOL}) C.pop(); R.level.logDefs=[{surface:'rock'}];
+              for (const c of C) { const rd={logs:[{x:w0[0]+c.dx,y:w0[1]+c.dy+0.3,r:0.5,a:0}],planks:[]}; if (!cover(rd,c.sp)) continue;
+                out.dOff=px(false,rd,c.sp); out.dOn=px(true,rd,c.sp); out.dpt=c.sp; out.bgOn=c.A; out.bgOff=c.B; break; }   // bg: the beam must reach the sample point (else the check is vacuous)
+              if (!out.dOn) out.dErr=C.length ? 'rock never visible at a lit beam point' : 'beam lights no candidate point';
             } finally { R.level.logDefs=old; T.lamps=true; T.masks=true; }
             return out; })()`);
           if (q.err) rep(false, `c/d setup: ${tag}`, q.err);
           else {
             const df = (a, b) => Math.max(...a.map((x, i) => Math.abs(x - b[i])));
             if (cam === '2.5d') rep(df(q.cOn, q.cOff) <= LITTOL, `c near log wins over bulb (lit==unlit +-${LITTOL}): ${tag}`, `lit rgb ${q.cOn.map(x => x.toFixed(0))} unlit ${q.cOff.map(x => x.toFixed(0))}`);
-            if (df(q.bgOn, q.bgOff) <= LITTOL) rep(false, `d beam reaches the rock sample point (setup): ${tag}`, `bare scene lit ${q.bgOn.map(x => x.toFixed(0))} unlit ${q.bgOff.map(x => x.toFixed(0))} at ${q.dpt.map(x => x.toFixed(0))}`);
+            if (q.dErr) rep(false, `d rock visible in the beam (setup): ${tag}`, q.dErr);
+            else if (df(q.bgOn, q.bgOff) <= LITTOL) rep(false, `d beam reaches the rock sample point (setup): ${tag}`, `bare scene lit ${q.bgOn.map(x => x.toFixed(0))} unlit ${q.bgOff.map(x => x.toFixed(0))} at ${q.dpt.map(x => x.toFixed(0))}`);
             else rep(df(q.dOn, q.dOff) <= LITTOL, `d night rock in beam matches unlit rock (+-${LITTOL}): ${tag}`, `lit rgb ${q.dOn.map(x => x.toFixed(0))} unlit ${q.dOff.map(x => x.toFixed(0))}`);
           }
         }
