@@ -7,17 +7,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - × the truck's `drivetrain.torqueScale` on Low gears + R only (C01 1.467 → L = 4.4× H, Bogger 1.26, Buggy 0.92, Truggy 1.17, Fango 1.1).
 - Per-WHEEL surface-speed cap vCap: H 55, L+ 15, L 10, L- 6.2, R 10 km/h (Low caps: same for every rig). DrivelineJoint `capW`: the fastest driven wheel ≤ vCap/r; an unloaded open-diff wheel flares to it, no further.
 - Throttle ramp L- 0.6 … H 0.12 s, release instant. Glue passes the raw pedal.
-- Engine braking: one rpm-drag model for every gear (`TUNING.engDrag`, below). Flat `brakeG` × weight (0.25/0.18/0.10/0.04 g) only when braked / winching / held uphill; dead engine `brakeG` ×3.
-- Static holds (`TUNING.stiction`, near-zero speed, below `vStatic` 0.15 m/s tread, smoothstep): stopped on a slope it stays put (test 'slope hold': all rigs, 10/20/30°, ≤ 2 cm in 10 s).
-  - In gear off the gas: gear `staticG` (L- 1.0 / L 0.8 / L+ 0.6 / H 0.55 / R 0.8 g × weight at the wheels) on the driven wheels' joint motors (engine on or off; N none; off while the winch reels in: a driver winches with the drivetrain free). Overpowered, the wheels turn past vStatic and it fades to `brakeG`.
-  - Brakes: a braked wheel near standstill holds up to brake × `brakeK` 2 × tyre μ × load × r (tyre grip is the limit, not the brake torque; dynamic braking unchanged above vStatic).
-  - Why the motors, not the DrivelineJoint: its velocity target left a steady 1-2 cm/s solver creep (wheels + tyre patches); the wheel-joint motors (like the brakes) hold exactly.
-  - Cross-slope: z moves only as vx·tan(yaw), so a held truck never drifts sideways (test 'cross-slope hold').
-- Engine braking, every gear (`TUNING.engDrag` `dragG` 0.28, `dragP` 1.23, `creepG` 0.2, `creepUpDeg` 3, at `ref` L-): no target-speed hold, no gear-specific path. Running engine in gear only.
-  - Engine drag (friction + pumping) at the wheels = k × `dragG` × weight × r × x^`dragP`, x = (rpm − idle)/(redline − idle) of the mean driven shaft (0 at/below idle, unclamped above redline), k = ratio(gear) / ratio(L-) (L 0.62, L+ 0.41, R 0.62, H ~0.11–0.14 per rig): a taller gear revs lower AND multiplies the drag less. Normalised per rig (g of its own weight). It is `Tb` (the driveline's hold-back budget) on the gas or idle-governing; braked / winching / held uphill keep `brakeG` (rope-only winch time unchanged), a dead engine `brakeG` × 3.
-  - Gas off (no brake, not winching): idle governor only (overrun fuel cut above idle): drives the shaft up to idle speed with k × `creepG` in the drive direction (R backward), engine drag above it. Flat creep: L- ~0.9, L ~1.5, L+ ~2.3 km/h; H no push (converter at idle): drag only, so stopped in H on the flat it stays put. A descent settles where drag = slope pull: steeper = faster, taller gear = faster. Stopped pointing uphill (drive direction) > `creepUpDeg` it hands over to the `staticG` hold, so the hold never stops a descent.
-  - Gas on: plain throttle (pedal ceiling idle..redline, no floor); past the ceiling on a descent the same drag holds back.
-  - Gas-off speeds from rest (km/h, 5 / 12 / 20°, all rigs): L- 2.3 / 4.4 / 6.3 (≈ redline; 30° over-revs: brake), L 5 / 9.7 / 14, L+ 8.5 / 17.7 / 27, H 15 / 35 / 58 (nearly free-wheels). Tests 'L- descent', 'engine braking every gear'.
+- Engine braking, gas-off holds, static holds (stiction): see `holds-braking.md`.
 - rpm mapping (`_ratio`): Low gears/R redline AT the cap (stock L+ 15, L 10, L- 6.2 km/h × the rig's `ranges.speed`; R = L's): full gas on the flat reaches the rev limiter at the range's top speed (test 'drivetrain defaults'). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
 - Per-truck `drivetrain.ranges {L+|L|L-: {speed, torque, brake}}` = MULTIPLIERS on the stock gear entry (`speed` scales the cap `vCapKmh` and so the rpm map: Jeep L- ~4.7, Charger L- ~9.4 km/h) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
 - Old per-truck `lowMult/lowSpeed/lowBrake/engineBrake` + `RANGE_CFG` are no longer used.
@@ -42,10 +32,10 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - `hc.fuel` 1→0 (`DEFAULT_FUEL`, per truck `fuel {}`).
 - burn/s = (idle + rev·`revFuel`·(rpm/redline)²·thr + spin·min(slip/spinRef,1)·thr) / `fuel.tank`. Gear `revFuel` 0.5 in L-/L/L+/R (they redline at the cap, so a crawl runs high revs), 1 in H/N. Planned crawl: 16–36 % per level (Buggy most). Idle term 0 off the gas above 1.05 × idle rpm (overrun fuel cut).
 - Tank evens out per-truck burn: C01 1.1, Buggy 0.6, Truggy 0.75, Fango 0.8 (C01 / Fango keep the content crawl ≤ 45 % with L capped at 10 km/h).
-- Every level starts full (no level `tank`, no jerry cans in content; `cans` support kept in code).
+- Every level starts full (no level `tank`; jerry cans are gone, refuel zones replace them).
 - Spin term ×0.35 while the winch reels in.
 - 0 → `dry` (power 0, `out-of-fuel`). Recover keeps fuel, reset refills.
-- Per-run ledger (never reset by reset / repair; a new run = a new Vehicle): `fuelUsed` (engine burn), `fuelAdded` (refuel zones + cans), `refuelTime` (s filling), `refuelling`; also in `getState()`. Refuel zones: `_refuel` (level-format.md `refuel`), events `refuel-start` / `refuel-full`.
+- Per-run ledger (never reset by reset / repair; a new run = a new Vehicle): `fuelUsed` (engine burn), `fuelAdded` (refuel zones), `refuelTime` (s filling), `refuelling`; also in `getState()`. Refuel zones: `_refuel` (level-format.md `refuel`), events `refuel-start` / `refuel-full`.
 
 ## Hardcore rules (always on; per truck `hardcore {}` = keys of `DEFAULT_HARDCORE`)
 - Bind: a locked diff on gripping rock (`bindMu`) at high throttle/speed builds axle stress → 1 snaps the shaft (`axle-snap`). No bind load while L- engine drag holds back (gas held on a descent: delivered torque against the drive ≥ half the engine-drag torque).

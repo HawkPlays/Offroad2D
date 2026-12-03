@@ -68,6 +68,9 @@ export const TUNING = {
   // stiction (near-zero-speed static holds): below vStatic (m/s of tread speed relative to the chassis) a braked wheel holds
   // with brake x brakeK x (tyre mu x load x r) on top of its dynamic brake torque (blended out by vStatic: braking distances
   // unchanged), so the tyre's grip -- not the brake -- is the limit; the gear's staticG holds the driven wheels the same way
+  // hold: gas-off brake hold (every gear but N): `brake` = virtual brake pedal while held (stiction included); held after a key start
+  // until the first gas, with the trail grade under `flatDeg` (+ `flatHyst` to re-enter), and with any tyre past the rim
+  hold: { brake: 0.6, flatDeg: 4, flatHyst: 0.3, winchN: 2000 },   // winchN: rope tension (N) at which the holds are fully eased out (slack reel: holds stay)
   stiction: { vStatic: 0.15, brakeK: 2 },
   // H lug penalty: below lugKmh of driven tread speed (engine rpm in H; a truck stuck with its wheels spinning fast is not lugging) the H torque is × lugMul (ramps back to 1 over lugBlendKmh above it: no 2.5× torque step);
   // on a climb steeper than sputterDeg with > sputterGas throttle it also sputters (power × (1 − sputterCut) in ~0.1 s slots)

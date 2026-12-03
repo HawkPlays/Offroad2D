@@ -231,7 +231,6 @@
       'out-of-fuel': () => null,
       'fell-off': () => null,                                      // LEVEL FAILED panel instead
       'bridge-break': e => ({ icon: 'bridge', tone: 'bad', label: e.cause === 'speed' ? 'bridge giving way: too fast' : 'bridge giving way: hard landing' }),
-      'fuel-can': e => ({ icon: 'can', badge: 'plus', tone: 'good', val: pct(e.amount), label: 'jerry can' }),
       'rollover': () => ({ icon: 'roll', tone: 'bad', label: 'rollover' }),
       'damage': e => (e.body + e.shock > 0.08 ? { icon: 'impact', badge: e.stalled ? 'stall' : null, tone: 'bad', label: e.stalled ? 'heavy impact · engine stalled' : 'heavy impact' } : null),
     };
@@ -440,11 +439,11 @@
         if (level.controls) { const d = loadDone(); if (!d[cur.level]) { d[cur.level] = true; store.set(UNLOCKS_KEY, JSON.stringify(d)); } }   // replay: controls unlocked from the start
         const t = phys.time - car.refuelTime, bests = loadBests(), prev = bests[cur.level], isNew = !prev || t < prev.time;   // level timer: refuel stops excluded
         hud.hint('');
-        const got = phys.cans.filter(c => c.taken), entry = manifest.levels.find(l => l.id === cur.level) || {};
+        const entry = manifest.levels.find(l => l.id === cur.level) || {};
         // par: level `par` (s) if set, else trail length / 1.2 m/s
         const sc = hud.showFinish({ time: t, par: level.par ?? (level.finish.x - level.spawn.x) / 1.2, level: entry.name || level.name, vehicle: cur.vehicleName,
-          best: { isNew, prev: prev ? prev.time : null }, fuel: v.fuel, tank: phys.tank, burned: car.fuelUsed, fuelRef: fuelRef(level), cans: [got.length, phys.cans.length],
-          canFuel: got.reduce((a, c) => a + c.fuel, 0), hardcore: v.hardcore, hasNext: !!nextLevel() });
+          best: { isNew, prev: prev ? prev.time : null }, fuel: v.fuel, tank: phys.tank, burned: car.fuelUsed, fuelRef: fuelRef(level),
+          hardcore: v.hardcore, hasNext: !!nextLevel() });
         const vs = { ...(prev?.vs || {}) }, pv = vs[cur.vehicle] || 0;           // stars/score are kept per truck (vs = {vehicleId: score})
         if (sc.total > pv) vs[cur.vehicle] = sc.total;
         if (isNew || !prev || sc.total > pv) {                                     // best time (+ its truck) and per-truck best score

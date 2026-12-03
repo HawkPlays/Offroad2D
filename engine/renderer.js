@@ -1674,8 +1674,6 @@ export class Renderer {
       ctx.lineWidth = 0.03; ctx.strokeStyle = '#4c3924'; ctx.strokeRect(-p.hw + 0.02, -p.hh, p.hw * 2 - 0.04, p.hh * 2);
       ctx.restore();
     }
-    const cans = (L && L.cans) || [];
-    for (let i = 0; i < cans.length; i++) if (!(dyn.cans && dyn.cans[i])) this._jerryCan(cans[i].x, this.groundY(cans[i].x), i);
     const defs = (L && L.logDefs) || [];                  // level JSON logs (same order): surface 'rock' = loose boulder
     dyn.logs.forEach((l, i) => {
       if (defs[i] && /rock|stone/.test(defs[i].surface || '')) {
@@ -1692,25 +1690,6 @@ export class Renderer {
       }
       this._logFace(l);
     });
-  }
-
-  /** Red jerry can (fuel pickup) standing on (x, y), with a slow gold halo pulse so it reads from afar. */
-  _jerryCan(x, y, i = 0) {
-    const ctx = this.ctx, k = 0.5 + 0.5 * Math.sin((this.t || 0) * 3.2 + i * 1.7), w = 0.34, h = 0.44, x0 = x - w / 2;
-    ctx.globalAlpha = 0.14 + 0.22 * k; ctx.fillStyle = '#ffcd46';
-    ctx.beginPath(); ctx.ellipse(x, y + 0.02, 0.36 + 0.06 * k, 0.1 + 0.02 * k, 0, 0, TAU); ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = '#b8241b'; ctx.strokeStyle = '#5e120d'; ctx.lineWidth = 0.025;
-    ctx.beginPath(); ctx.moveTo(x0 + 0.04, y); ctx.lineTo(x0 + w - 0.04, y); ctx.quadraticCurveTo(x0 + w, y, x0 + w, y + 0.04);
-    ctx.lineTo(x0 + w, y + h - 0.07); ctx.lineTo(x0 + w - 0.07, y + h); ctx.lineTo(x0 + 0.04, y + h); ctx.quadraticCurveTo(x0, y + h, x0, y + h - 0.04);
-    ctx.lineTo(x0, y + 0.04); ctx.quadraticCurveTo(x0, y, x0 + 0.04, y); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255, 150, 130, 0.55)'; ctx.lineWidth = 0.022;            // pressed X + light rim
-    ctx.beginPath(); ctx.moveTo(x0 + 0.06, y + 0.06); ctx.lineTo(x0 + w - 0.06, y + h - 0.14); ctx.moveTo(x0 + w - 0.06, y + 0.06); ctx.lineTo(x0 + 0.06, y + h - 0.14); ctx.stroke();
-    ctx.fillStyle = '#8f1b14';                                                          // handle bar (three grips) + spout cap
-    ctx.fillRect(x0 + 0.03, y + h - 0.02, 0.2, 0.07);
-    ctx.fillStyle = '#e0c25a'; ctx.fillRect(x0 + w - 0.09, y + h - 0.01, 0.07, 0.07);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    for (let j = 0; j < 3; j++) ctx.fillRect(x0 + 0.05 + j * 0.06, y + h + 0.005, 0.035, 0.03);
   }
 
   _logFace(l) {
@@ -2919,12 +2898,6 @@ export class Renderer {
     for (const m of L.marks || []) { const y = this._markY(m); if (Number.isFinite(y)) add(m.z, m.z, m.x - 0.25, m.x + 0.25, y, () => {
       this._z(0); ctx.save(); ctx.transform(1, 0, C30, -S30, m.x + m.z * C30, y + 0.012 - m.z * S30); this._mark(m.kind); ctx.restore();
     }, undefined, true, y - 0.05, y + 0.05); }
-    // jerry cans (fuel pickups) standing in their lane until collected
-    const cans = L.cans || [], taken = dyn.cans || [];
-    for (let i = 0; i < cans.length; i++) if (!taken[i]) {
-      const c = cans[i], gy0 = this.groundY(c.x), gy = gy0 + laneOffset(T, this.dyZones, c.x, gy0, c.z);
-      add(c.z, c.z, c.x - 0.3, c.x + 0.3, gy + 0.2, () => { this._z(c.z); this._jerryCan(c.x, gy, i); this._z(0); });
-    }
     // stage posts: wooden signs on the far edge
     for (const st of L.stages || []) add(dm.zA, dm.zA, st.x - 0.8, st.x + 0.8, this.groundY(st.x), () => {
       this._z(dm.zA);

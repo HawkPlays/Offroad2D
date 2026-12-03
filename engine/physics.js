@@ -303,8 +303,6 @@ export class PhysicsWorld {
     this.anchors = (level.anchors || []).map(a => ({ x: a.x, y: a.y, name: a.name || '', kind: a.kind || 'post' }));   // kind: post | tree (renderer look)
     // refuel zones [{x0, x1, rate}] (rate = tank fraction per s): the vehicle fills while parked inside with the engine off (_refuel)
     this.refuel = (level.refuel || []).filter(q => q.x1 > q.x0).map(q => ({ x0: q.x0, x1: q.x1, rate: q.rate > 0 ? q.rate : TUNING.refuel.rate })).sort((a, b) => a.x0 - b.x0);
-    // jerry cans: {x, y, z, fuel (tank fraction)}; the vehicle collects one it drives over (getDynamic().cans = taken flags)
-    this.cans = (level.cans || []).map(c => ({ x: c.x, y: c.y ?? 0, z: c.z ?? 0, fuel: c.fuel ?? 0.2, taken: false }));
     this.tank = Math.min(1, Math.max(0.05, level.tank ?? 1));   // starting fill of every truck's tank (fraction)
     this.preStep = [];     // fn(dt) called before each fixed step
     this.postStep = [];    // fn(dt) called after each fixed step
@@ -1070,7 +1068,6 @@ export class PhysicsWorld {
       edges: this.edges,                                               // trail edge types (trail.js buildEdges; null = all lip)
       trail: { ...TRAIL },
       anchors: this.anchors.map(a => ({ ...a })),
-      cans: this.cans.map(c => ({ x: c.x, y: c.y, z: c.z, fuel: c.fuel })),
       refuel: this.refuel.map(q => ({ ...q })),                         // refuel zones (renderer: pump prop)
       marks: (L.marks || []).filter(m => Number.isFinite(m.x)).map(m => ({ x: m.x, z: m.z ?? 0, kind: m.kind || 'dot' })),   // rock paint marks (visual only)
       stages: (L.stages || []).map((st, i) => ({ x: st.x, name: st.name || `STAGE ${i + 1}` })),   // trailside posts (renderer)
@@ -1094,9 +1091,6 @@ export class PhysicsWorld {
       const p = b.getPosition(), u = b.getUserData();
       out.planks.push({ x: p.x, y: p.y, a: b.getAngle(), hw: u.hw, hh: u.hh, b: u.bridge });
     }
-    const cn = out.cans || (out.cans = []);
-    cn.length = 0;
-    for (const c of this.cans) cn.push(c.taken);
     this._rutView.ver = this.rutVersion;
     out.ruts = this._rutView;   // {ver, nz, lane, runs: [{run, d}]}: live Float32 rut grids (vertex-major n·nz, read-only)
     return out;

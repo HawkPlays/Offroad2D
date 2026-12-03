@@ -22,7 +22,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - Shifts never get refused: a too-fast request pends and engages once allowed.
 - Released steering keeps the heading (no yaw self-centring).
 - Level obstacle faces ≤ 45°, except one tagged winch wall or mash gate per level.
-- A plain trail-edge lip never holds the truck. Only a level `edges` type `barrier` may (level-format.md).
+- A plain trail-edge lip never holds the truck (geometry). Only a level `edges` type `barrier` may (level-format.md). The gas-off edge hold is brakes (holds-braking.md).
 
 ## Tests
 - Related tests: `node tests/physics-tests.js --only <words>`.
@@ -35,12 +35,13 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - Run the full suite only for major changes or before merging a branch.
 - Device is low-memory (Termux): one lean Chromium, node tests first, numbers over screenshots.
 - Lean context: `grep -n`, then read ≤ 40-line ranges; no binary/base64 output; tests show only PASS/FAIL lines; ≤ 3 cropped shots; read only needed memory.
-- `tools/make-playtest.sh` deletes tests/, tools/, refs/ and CLAUDE.md: run it only in a throwaway checkout.
+- `tools/make-playtest.sh` deletes tests/, tools/, refs/, docs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/)
 - Read only the docs/ files the task needs.
 - `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for any glue or flow change.
 - `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for anything about driving or the engine.
+- `holds-braking.md`: engine braking (engDrag), gas-off start/flat/edge holds, stiction slope hold. Read for creep, holds, descents.
 - `physics-tuning.md`: TUNING keys, stepping, patched planck, tyres, suspension, weight transfer, ruts, logs, bridges, water physics. Read before touching physics numbers.
 - `steering-trail.md`: 2.5D lateral trail, steering + heading limit, edge lip and falls. Read for steering, z or falling off.
 - `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for collisions across the trail.

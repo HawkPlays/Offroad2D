@@ -94,7 +94,7 @@ export const DEFAULT_HARDCORE = {
 const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
 // Gears (TUNING.gears): wheel torque x (L+ 1.8, L 3, L- 5, R 3) of the truck's own H wheel torque, surface-speed cap vCap
 // (H 55, L+ 15, L 10, L- 6.2, R 10 km/h: no driven wheel spins past vCap / r), throttle ramp, engine braking (every gear:
-// rpm-rising drag + idle governor, TUNING.engDrag, x the gear ratio; brakeG when braked / winching / held). Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H
+// rpm-rising drag + idle governor, TUNING.engDrag, x the gear ratio; brakeG when braked / held). Low gears (and R) map redline to their cap (rpm / engine pitch per gear); H
 // keeps the truck's highRatio unless that would pass the 55 km/h cap. Shifts (TUNING.shift): L- / L / L+ any time; H <-> L at
 // <= 8 km/h and off the gas; into / out of R at <= 3.5 km/h; too fast / gas on = pendingRange (commits once allowed).
 /** TUNING.gears with the truck's optional drivetrain.ranges {L+|L|L-: {speed, torque, brake}} applied (multipliers on the cap vCapKmh
@@ -119,7 +119,7 @@ export const GATES = ['H', 'L+', 'L', 'L-', 'N', 'R'];
 export const LOW_PEDAL = 0.6;
 // Fuel (per truck `fuel {}`): burn/s = idle (0 off the gas above idle rpm: overrun cut) + rev * gear revFuel * (rpm/redline)^2 * throttle + spin * min(wheelspin / spinRef, 1) * throttle
 //   tank      capacity multiplier: burn per fraction scales by 1 / tank (light buggy / thirsty V8 = smaller effective tank)
-// Start fill = level `tank` (default 1); `cans` pickups add fuel (see _cans); reset() refills to the level's start fill.
+// Start fill = level `tank` (default 1); reset() refills to the level's start fill.
 export const DEFAULT_FUEL = { idle: 0.00012, rev: 0.0036, spin: 0.005, spinRef: 3, tank: 1 };   // 2026-11-23: careful crawl ~15-25 % per level, full gas ~4x faster
 // hardcore fields a checkpoint snapshot leaves alone: the engine's run / crank state (respawn always restarts it: startEngine)
 const CP_SKIP = new Set(['off', 'stalled', 'crank', 'crankLen', 'crankFail', 'crankFails', 'crankCough', 'crankDead', 'startFails', 'noStart', 'lug', 'rolled']);
@@ -294,7 +294,7 @@ export class Vehicle {
     this.hc = freshDamage();
     this.hc.fuel = phys.tank ?? 1;
     // per-run fuel ledger (tank fractions; never cleared by reset / repair: a new run builds a new Vehicle): burned by the engine,
-    // added by refuel zones + cans, seconds spent filling (the glue pauses the level timer for them)
+    // added by refuel zones, seconds spent filling (the glue pauses the level timer for them)
     this.fuelUsed = 0; this.fuelAdded = 0; this.refuelTime = 0; this.refuelling = false;
     this._climb = 0;            // climb angle in the drive direction (deg, + = uphill), set each step
     this._build();
@@ -460,6 +460,7 @@ export class Vehicle {
     this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
     this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Ts: 0, alpha: 0 };   // per-step drive request, applied per sub-step
     this._creep = false;              // idle governor creep (TUNING.engDrag creepG) active
+    this._startHold = false; this._flat = true; this.holding = false;   // gas-off brake hold (TUNING.hold): after a key start / flat / past the rim
   }
 
   /** Chassis z span [lo, hi] at world x for trail pose (z, yaw) = the cross-section of the DRAWN chassis (renderer _tz: local
@@ -875,25 +876,6 @@ export class Vehicle {
     this.rpm = 0;
   }
 
-  /** Jerry cans: one is collected when the truck's footprint (wheel x span, trail z ± outer tyre edge) passes over it. */
-  _cans() {
-    const C = this.phys.cans;
-    if (!C || !C.length) return;
-    const W = this.wheels;
-    let x0 = Infinity, x1 = -Infinity, y = 0;
-    for (const w of W) { const p = w.body.getPosition(); x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y += p.y; }
-    const R = this.cfg.wheels.radius; x0 -= R; x1 += R; y /= W.length;
-    for (const c of C) {
-      if (c.taken || c.x < x0 || c.x > x1 || Math.abs(c.z - this.z) > this.halfTrack + this.tyreWidth / 2 || Math.abs(c.y - y) > 2.5) continue;
-      c.taken = true;
-      const hc = this.hc, before = hc.fuel;
-      hc.fuel = Math.min(1, hc.fuel + c.fuel);
-      this.fuelAdded += hc.fuel - before;
-      if (hc.dry && hc.fuel > 0) hc.dry = false;                    // engine still needs the key
-      this._event('fuel-can', { amount: hc.fuel - before, fuel: hc.fuel });
-    }
-  }
-
   /** Refuel zones (level `refuel`, phys.refuel): fills at the zone rate while the chassis centre is inside, the truck is stopped
    *  (< TUNING.refuel.vStop) and the engine is off (not running, not cranking). Starting the engine stops it. */
   _refuel(dt, on) {
@@ -1208,7 +1190,18 @@ export class Vehicle {
     this._thr = pedal > this._thr ? Math.min(pedal, this._thr + dt / Math.max(1e-3, gear.ramp)) : pedal;
     const thr = this._thr;
     this._lateral(dt);
-    const drive = this.reverse ? -thr : thr, brake = brk;
+    // gas-off brake hold (TUNING.hold; every gear but N; the winch changes nothing): after a key start until the first gas, on a flat
+    // trail (grade < flatDeg, hysteresis; steeper keeps the rpm engine braking), and with any tyre past the rim. Gas overrides it.
+    const HO = T.hold, gDeg = Math.abs(this.chassis.getAngle()) * 180 / Math.PI;
+    if (pedal > 0.001) this._startHold = false;
+    this._flat = gDeg < HO.flatDeg - (this._flat ? 0 : HO.flatHyst);
+    let pastRim = false;
+    for (const w of this.wheels) if (Math.abs(w.z) + this._hwT() > TRAIL.rim) { pastRim = true; break; }
+    const holdOn = !this.neutral && pedal <= 0.001 && (this._startHold || this._flat || pastRim);
+    this.holding = holdOn;
+    // a taut rope pulling (tension builds past a slack reel) eases the holds out over `winchN`: they would only fight the winch
+    const wn0 = this.winch, kW = wn0 && wn0.attached && wn0.reel > 0 ? 1 - clamp(wn0.tension / HO.winchN, 0, 1) : 1;
+    const drive = this.reverse ? -thr : thr, brake = brk, brkW = holdOn ? Math.max(brk, HO.brake * kW) : brk;
 
     // transfer case (4WD gate) / lockers (F needs 4WD, auto-out at speed); overheated transfer case = 2WD; snapped shafts carry no drive
     const hc = this.hc, H = this.hcCfg, vAbs = this._shiftSpeed();
@@ -1237,7 +1230,7 @@ export class Vehicle {
         if (hc.dry) { hc.noStart = true; this._event('no-start'); }
         else if (hc.crankFail) { hc.crankFail = false; hc.startFails--; hc.noStart = true; this._event('no-start', { cause: 'stumble', left: hc.startFails }); }
         else if (hc.crankDead) { hc.crankDead = false; hc.noStart = true; this._event('no-start', { cause: 'hot' }); }
-        else { this._event(hc.stalled ? 'restart' : 'start'); hc.off = false; hc.stalled = false; hc.lug = 0; hc.startFails = null; }
+        else { this._event(hc.stalled ? 'restart' : 'start'); this._startHold = true; hc.off = false; hc.stalled = false; hc.lug = 0; hc.startFails = null; }
       }
     }
     const on = !hc.off && hc.crank <= 0;
@@ -1293,9 +1286,9 @@ export class Vehicle {
     // idle governor (engDrag creepG, every gear): off the gas the engine fuels only below idle rpm: it drives the shaft up to the
     // idle speed (creep) and engine drag holds it above. Stopped pointing uphill in its drive direction (climb > creepUpDeg) it
     // hands over to the static hold (staticG), and takes over again once level / downhill
-    const winchIn = !!(this.winch && this.winch.attached && this.winch.reel > 0), dirS = this.reverse ? -1 : 1;
+    const dirS = this.reverse ? -1 : 1;
     const climbD = a > 0.001 ? this._climb : dirS * this.chassis.getAngle() * 180 / Math.PI;
-    if (!(on && connected && brk <= 0.05 && !winchIn)) this._creep = false;
+    if (!(on && connected && brk <= 0.05 && !holdOn)) this._creep = false;
     else if (a > 0.001 || climbD <= ED.creepUpDeg) this._creep = true;
     else if (this._creep && dirS * shaft * cfg.wheels.radius < kmh(0.3)) this._creep = false;   // stalled on a climb: static hold
     // static hold in gear off the gas (TUNING gears staticG): the driven wheels' joint motors near standstill (wheel loop below)
@@ -1326,9 +1319,8 @@ export class Vehicle {
     // steady 1-2 cm/s solver creep); overpowered, the wheels turn past vStatic and the hold fades to engine braking
     const drvW = dl.driven(), vSh = Math.abs(this.shaftSpeed()) * R;
     let kS = 0;
-    const winching = !!(this.winch && this.winch.attached && this.winch.reel > 0);   // reeling in: the drivetrain is left free
-    if (this._drv.mode !== 1 && this._drv.Ts > this._drv.Tb && drvW.length && !winching) {
-      const u = clamp(1 - vSh / ST.vStatic, 0, 1); kS = u * u * (3 - 2 * u);
+    if (this._drv.mode !== 1 && this._drv.Ts > this._drv.Tb && drvW.length) {
+      const u = clamp(1 - vSh / ST.vStatic, 0, 1); kS = u * u * (3 - 2 * u) * kW;
     }
     const Tst = kS * this._drv.Ts / Math.max(1, drvW.length);
     // belly resting on the edge profile (lip / rim) off-centre: its contact force rolls the body back up (_suspension); the touching
@@ -1372,11 +1364,11 @@ export class Vehicle {
         w.body.applyForce(Vec2(F * tx, F * ty), w.body.getWorldCenter(), true);
       }
       // brake stiction (TUNING.stiction): near standstill the brake holds up to the tyre's own grip (x brakeK): no creep
-      let Tbr = brake * cfg.brakes.torque * w.brakeBias;
-      if (brake > 0) {
+      let Tbr = brkW * cfg.brakes.torque * w.brakeBias;
+      if (brkW > 0) {
         const vt = Math.abs(w.body.getAngularVelocity() - this.chassis.getAngularVelocity()) * R, k = clamp(1 - vt / ST.vStatic, 0, 1);
         if (k > 0) { let mu = 0; for (let i = 0; i < recs.length; i++) if (recs[i].mu > mu) mu = recs[i].mu;
-          Tbr = Math.max(Tbr, Tbr + (brake * ST.brakeK * mu * w.load * R - Tbr) * k * k * (3 - 2 * k)); }
+          Tbr = Math.max(Tbr, Tbr + (brkW * ST.brakeK * mu * w.load * R - Tbr) * k * k * (3 - 2 * k)); }
       }
       w.joint.setMaxMotorTorque(Math.max(Tbr, drvW.includes(wi) ? Tst : 0) + rr * w.load * R);
     }
@@ -1698,7 +1690,6 @@ export class Vehicle {
     this._hardcore(dt, on);
     this._fuel(dt, on);
     this._refuel(dt, on);
-    this._cans();
     this._impacts(dt);
   }
 
