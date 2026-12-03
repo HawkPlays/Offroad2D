@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Render-angle harness: headless Chromium over CDP (no Playwright). Per rig x cam x atmo x pitch (x roll in 2.5D) it drives the
 // renderer test hook (window.__O2D_TEST, engine/renderer.js) and checks (a) the near headlight beam origin sits on the bulb, (b) rigs with a hood scoop (Truggy): no scoop pixel inside the window mask
-// (both drawn alone into offscreen canvases by the renderer hook __O2D_TEST.masks / _testMask).
+// (both drawn alone into offscreen canvases by the renderer hook __O2D_TEST.masks / _testMask), (c) 2.5D night: a near-layer log placed over the bulb wins over the bulb glow (pixel with lamps on == lamps off, +-LITTOL), (d) night, a rock in the beam: its interior pixels match the same rock with lamps off (+-LITTOL). The night draw order is printed once (c/d are lit-vs-unlit pixel compares).
 // Usage: node tests/render-angle-tests.js [--tol px] [--rigs id,id] [--cams 2d,2.5d] [--atmos day,night] [--pitch deg,..] [--roll deg,..] (split runs: low memory)   Needs `python3 tools/serve.py <port>` NOT running (it starts its own).
 // PNGs -> /tmp/o2d-render/. Output: PASS|FAIL lines only. Exit 1 on any FAIL. Hard timeout kills Chromium.
 import { spawn } from 'node:child_process';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
-const TOL = +arg('--tol', 3), OUT = '/tmp/o2d-render', TIMEOUT = +arg('--timeout', 600) * 1000;
+const LITTOL = +arg('--littol', 10), TOL = +arg('--tol', 3), OUT = '/tmp/o2d-render', TIMEOUT = +arg('--timeout', 600) * 1000;
 const PITCH = (arg('--pitch') || '-30,-15,0,15,30').split(',').map(Number), ROLL_25 = (arg('--roll') || '0,8').split(',').map(Number), ATMOS = (arg('--atmos') || 'day,night').split(','), CAMS = (arg('--cams') || '2d,2.5d').split(',');
 const rigs = (arg('--rigs') || JSON.parse(fs.readFileSync(path.join(ROOT, 'content.json'), 'utf8')).vehicles.map(v => v.id || v).join(',')).split(',');
 fs.mkdirSync(OUT, { recursive: true });
@@ -50,6 +50,8 @@ const send = (method, params = {}) => new Promise((res, rej) => { const i = ++id
 const evalJs = async expr => { const r = await Promise.race([send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }), sleep(60000).then(() => { throw new Error("eval timeout 60 s"); })]); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
 
 let fails = 0, passes = 0;
+let _ordPrinted = false;
+const NIGHT_ORDER = ['sky', 'far-ridges+haze', 'far-flora/props', 'terrain slabs far->near', 'near props', 'logs+rocks', 'truck (_tz parts by z)', 'water', 'fx', 'tint', 'spill', 'beam fan far', 'beam fan near', 'lens bloom (bulb glow)', 'near pool', 'roof pods', 'tail lights', 'feel', 'spotter'];   // from _draw/_draw3d/_atmoPost: ALL light layers are additive and drawn AFTER every scene layer
 const rep = (ok, name, detail) => { ok ? passes++ : fails++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  ' + detail}`); };
 
 try {
@@ -82,6 +84,32 @@ try {
           const s=T.scale||1, c=O.renderer.canvas; return { ov, bulb: T.bulb && T.bulb.map(x=>x*s), beam: T.beam && T.beam.map(x=>x*s), png: c.toDataURL('image/png').slice(22) }; })()`);
         fs.writeFileSync(`${OUT}/${rig}_${cam}_${atmo}_p${pitch}_r${roll}.png`, Buffer.from(o.png, 'base64')); delete o.png;
         if (o.ov && atmo === 'night') rep(o.ov[0] === 0 && o.ov[1] > 0, `b hood scoop clear of window: ${tag}`, `${o.ov[0]} scoop px inside the window mask (scoop ${o.ov[1]} px)`);
+        if (atmo === 'night') {
+          if (!_ordPrinted) { _ordPrinted = true; console.log('night draw order: ' + NIGHT_ORDER.join(' > ')); }
+          const q = await evalJs(`(async()=>{ const T=window.__O2D_TEST, O=window.offroad, R=O.renderer, c=R.canvas, cx=c.getContext('2d'), d3=${cam === '2.5d'};
+            const FR=dyn=>({ vehicle: O.car.getState(), dyn, cam: d3?'2.5D':'2D', dt: 0, info: { fps: 60, steps: 1, time: O.phys.time } });
+            const px=(on,dyn,pt)=>{ T.lamps=on; T.mask=null; T.masks=false; R._lampK=on?1:0; R.draw(FR(dyn)); const a=cx.getImageData(Math.round(pt[0])-1,Math.round(pt[1])-1,3,3).data; let m=[0,0,0]; for(let i=0;i<a.length;i+=4){ m[0]+=a[i]; m[1]+=a[i+1]; m[2]+=a[i+2]; } return m.map(x=>x/9); };
+            const diff=(a,b)=>Math.max(Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1]),Math.abs(a[2]-b[2]));
+            const inv=(pt,z)=>[(pt[0]-R._ox)/R.ppm - z*${Math.cos(Math.PI / 6)}, -(pt[1]-R._oy)/R.ppm + z*${Math.sin(Math.PI / 6)}];   // canvas px -> world (x,y) on the plane depth z
+            const empty={logs:[],planks:[]}; T.lamps=true; R._lampK=1; R.draw(FR(empty)); const bulb=T.bulb, beam=T.beam; if(!bulb) return {err:'no bulb'};
+            const old=R.level.logDefs; const out={};
+            try {
+              if (d3) {   // c: near-layer log (plain log across the trail, near end face at depth LW) centred on the bulb
+                const LW=R.trail.edge+R.trail.bermW*0.5, w=inv(bulb,LW), dyn={logs:[{x:w[0],y:w[1],r:0.3,a:0}],planks:[]}; R.level.logDefs=[{}];
+                out.cOn=px(true,dyn,bulb); out.cOff=px(false,dyn,bulb);
+              }
+              // d: rock ~3 m ahead of the bulb, in the beam (full-width rock ridge cobbles / 2D lump), sampled at its centre
+              const w0=inv(bulb,0), rx=w0[0]+3, ry=w0[1]-0.3, rd={logs:[{x:rx,y:ry,r:0.5,a:0}],planks:[]}; R.level.logDefs=[{surface:'rock'}];
+              const sp=[R._ox+rx*R.ppm, R._oy-ry*R.ppm]; out.dOn=px(true,rd,sp); out.dOff=px(false,rd,sp); out.dpt=sp;
+            } finally { R.level.logDefs=old; T.lamps=true; T.masks=true; }
+            return out; })()`);
+          if (q.err) rep(false, `c/d setup: ${tag}`, q.err);
+          else {
+            const df = (a, b) => Math.max(...a.map((x, i) => Math.abs(x - b[i])));
+            if (cam === '2.5d') rep(df(q.cOn, q.cOff) <= LITTOL, `c near log wins over bulb (lit==unlit +-${LITTOL}): ${tag}`, `lit rgb ${q.cOn.map(x => x.toFixed(0))} unlit ${q.cOff.map(x => x.toFixed(0))}`);
+            rep(df(q.dOn, q.dOff) <= LITTOL, `d night rock in beam matches unlit rock (+-${LITTOL}): ${tag}`, `lit rgb ${q.dOn.map(x => x.toFixed(0))} unlit ${q.dOff.map(x => x.toFixed(0))}`);
+          }
+        }
         if (atmo === 'day') continue;                                   // no headlight beam in bright day
         if (!o.beam) { rep(false, `a beam origin: ${tag}`, 'no beam origin recorded'); continue; }
         if (!o.bulb) { rep(false, `a beam origin within ${TOL}px of bulb: ${tag}`, 'rig draws no headlamp bulb (_headLamp never called) but the beam is drawn (origin falls back to the winch mount)'); continue; }
