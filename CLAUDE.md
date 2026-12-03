@@ -34,6 +34,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - Run only the related tests (`--only`).
 - Run the full suite only for major changes or before merging a branch.
 - Device is low-memory (Termux): one lean Chromium, node tests first, numbers over screenshots.
+- Lean context: `grep -n`, then read ≤ 40-line ranges; no binary/base64 output; tests show only PASS/FAIL lines; ≤ 3 cropped shots; read only needed memory.
 - `tools/make-playtest.sh` deletes tests/, tools/, refs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/)
