@@ -3547,11 +3547,17 @@ export class Renderer {
           ctx.save();                                                                    // the scoop is behind the near-side glass: clip the window out
           if (this.window && d3) {
             // hole grown ~2 px past the glass outline (screen space): the clip edge and the glass edge both anti-alias, so an exact hole leaves a fringe
-            const W = this.window.map(p => [this._rx(p[0], p[1], B), this._ry(p[0], p[1], B)]), n = W.length, g = 2 / (this.ppm || 30);
-            const cx = W.reduce((a, p) => a + p[0], 0) / n, cy = W.reduce((a, p) => a + p[1], 0) / n;
-            ctx.beginPath(); ctx.rect(-1e5, -1e5, 2e5, 2e5);
-            W.forEach((p, i) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1, X = p[0] + dx / l * g, Y = p[1] + dy / l * g; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
-            ctx.closePath(); ctx.clip('evenodd');
+            // grown in DEVICE px (through the live transform): a yawed / turned-left truck squashes local x on screen, so a local-unit
+            // margin shrank to < 1 px and the scoop fringe showed inside the glass
+            const M = ctx.getTransform(), det = M.a * M.d - M.b * M.c;
+            if (Math.abs(det) > 1e-9) {
+              const W = this.window.map(p => { const x = this._rx(p[0], p[1], B), y = this._ry(p[0], p[1], B); return [M.a * x + M.c * y + M.e, M.b * x + M.d * y + M.f]; }), n = W.length;
+              const cx = W.reduce((a, p) => a + p[0], 0) / n, cy = W.reduce((a, p) => a + p[1], 0) / n;
+              ctx.beginPath(); ctx.rect(-1e5, -1e5, 2e5, 2e5);
+              W.forEach((p, i) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1, X = p[0] + dx / l * 2 - M.e, Y = p[1] + dy / l * 2 - M.f;
+                const x = (M.d * X - M.c * Y) / det, y = (M.a * Y - M.b * X) / det; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+              ctx.closePath(); ctx.clip('evenodd');
+            }
           }
           const x0 = hd.x0 + 0.5, x1 = hd.x0 + 1.05;
           this._rslab([[x0, yh(x0) - 0.01], [x1, yh(x1) - 0.01], [x1 - 0.06, yh(x1) + 0.07], [x0 + 0.08, yh(x0) + 0.08]], -B * 0.32, B * 0.32, C.hood.startsWith('#') ? C.hood : '#c3262a');
