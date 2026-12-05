@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Render-angle harness: headless Chromium over CDP (no Playwright). Per rig x cam x atmo x pitch (x roll in 2.5D) it drives the
 // renderer test hook (window.__O2D_TEST, engine/renderer.js) and checks (a) the near headlight beam origin sits on the bulb, (b) rigs with a hood scoop (Truggy): no scoop pixel inside the window mask
-// (both drawn alone into offscreen canvases by the renderer hook __O2D_TEST.masks / _testMask), (c) 2.5D night: a near-layer log placed over the bulb wins over the bulb glow (pixel with lamps on == lamps off, +-LITTOL), (d) night, a rock in the beam: its interior pixels match the same rock with lamps off (+-LITTOL). The night draw order is printed once (c/d are lit-vs-unlit pixel compares).
+// (both drawn alone into offscreen canvases by the renderer hook __O2D_TEST.masks / _testMask), (c) 2.5D night: a near-layer log placed over the bulb wins over the bulb glow (pixel with lamps on == lamps off, +-LITTOL), (d) night, a rock in the beam: its interior pixels match the same rock with lamps off (+-LITTOL). (e) far-tyre veil present (frame differs from veil 0), edge shade stable over 30 static frames (px delta < EDGETOL), no white patch (>=240 all channels) on logs. The night draw order is printed once (c/d are lit-vs-unlit pixel compares).
 // Usage: node tests/render-angle-tests.js [--tol px] [--rigs id,id] [--cams 2d,2.5d] [--atmos day,night] [--pitch deg,..] [--roll deg,..] (split runs: low memory)   Needs `python3 tools/serve.py <port>` NOT running (it starts its own).
 // PNGs -> /tmp/o2d-render/. Output: PASS|FAIL lines only. Exit 1 on any FAIL. Hard timeout kills Chromium.
 import { spawn } from 'node:child_process';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
-const LITTOL = +arg('--littol', 10), TOL = +arg('--tol', 3), OUT = '/tmp/o2d-render', TIMEOUT = +arg('--timeout', 600) * 1000;
+const EDGETOL = +arg('--edgetol', 24), EDGEPX = +arg('--edgepx', 20), LITTOL = +arg('--littol', 10), TOL = +arg('--tol', 3), OUT = '/tmp/o2d-render', TIMEOUT = +arg('--timeout', 600) * 1000;
 const PITCH = (arg('--pitch') || '-30,-15,0,15,30').split(',').map(Number), ROLL_25 = (arg('--roll') || '0,8').split(',').map(Number), ATMOS = (arg('--atmos') || 'day,night').split(','), CAMS = (arg('--cams') || '2d,2.5d').split(',');
 const rigs = (arg('--rigs') || JSON.parse(fs.readFileSync(path.join(ROOT, 'content.json'), 'utf8')).vehicles.map(v => v.id || v).join(',')).split(',');
 fs.mkdirSync(OUT, { recursive: true });
@@ -84,6 +84,23 @@ try {
           const s=T.scale||1, c=O.renderer.canvas; return { ov, bulb: T.bulb && T.bulb.map(x=>x*s), beam: T.beam && T.beam.map(x=>x*s), png: c.toDataURL('image/png').slice(22) }; })()`);
         fs.writeFileSync(`${OUT}/${rig}_${cam}_${atmo}_p${pitch}_r${roll}.png`, Buffer.from(o.png, 'base64')); delete o.png;
         if (o.ov && atmo === 'night') rep(o.ov[0] === 0 && o.ov[1] > 0, `b hood scoop clear of window: ${tag}`, `${o.ov[0]} scoop px inside the window mask (scoop ${o.ov[1]} px)`);
+        if (atmo === 'day' && pitch === 0) {   // e: veil / edge-shade flicker / white log patch (day, level pose, once per rig x cam x roll)
+          const e = await evalJs(`(async()=>{ const T=window.__O2D_TEST, O=window.offroad, R=O.renderer, c=R.canvas, cx=c.getContext('2d'), d3=${cam === '2.5d'};
+            const { TUNING } = await import('/engine/tuning.js'); const K=TUNING.render.farTyre, v0=K.veil, st=O.car.getState();
+            const FR=t=>({ vehicle: st, dyn: O.phys.getDynamic(), cam: d3?'2.5D':'2D', dt: 0.05, info: { fps: 60, steps: 1, time: t } });
+            const shot=t=>{ T.masks=false; R.draw(FR(t)); R.draw(FR(t)); return cx.getImageData(0,0,c.width,c.height).data; };
+            const out={}; try {
+              const A=shot(1); K.veil=0; const B=shot(1); K.veil=v0; let dk=0; for(let i=0;i<A.length;i+=4) if (B[i]+B[i+1]+B[i+2]-A[i]-A[i+1]-A[i+2]>6) dk++; out.veilPx=dk; out.veil=v0;
+              let prev=shot(1), mx=0, bad=0; for(let f=1;f<=30;f++){ const cur=shot(1+f*0.05); let n=0; for(let i=Math.floor(c.height*0.45)*c.width*4;i<cur.length;i+=4){ const d=Math.max(Math.abs(cur[i]-prev[i]),Math.abs(cur[i+1]-prev[i+1]),Math.abs(cur[i+2]-prev[i+2])); if(d>mx) mx=d; if(d>${EDGETOL}){ n++; const q=i>>2, X=q%c.width, Y=(q-X)/c.width; if (Y<c.height*0.5) { n--; continue; } (out.bb=out.bb||[9e9,9e9,0,0]); out.bb=[Math.min(out.bb[0],X),Math.min(out.bb[1],Y),Math.max(out.bb[2],X),Math.max(out.bb[3],Y)]; } } bad=Math.max(bad,n); prev=cur; }
+              out.fMax=mx; out.fBad=bad;
+              const old=R.level.logDefs; R.level.logDefs=[{}]; try { const x=st.x+3, y=R._surfY(x,0)+0.4, base=shot(2); const dyn={logs:[{x,y,r:0.35,a:0}],planks:[]}; T.masks=false; R.draw({...FR(2),dyn}); R.draw({...FR(2),dyn});
+                const L=cx.getImageData(0,0,c.width,c.height).data; let ch=0, wh=0; for(let i=0;i<L.length;i+=4){ if(Math.max(Math.abs(L[i]-base[i]),Math.abs(L[i+1]-base[i+1]),Math.abs(L[i+2]-base[i+2]))>4){ ch++; if(Math.min(L[i],L[i+1],L[i+2])>=240) wh++; } } out.logPx=ch; out.white=wh; } finally { R.level.logDefs=old; }
+            } finally { K.veil=v0; T.masks=true; }
+            return out; })()`);
+          rep(e.veilPx > 0, `e far-tyre veil present (veil ${e.veil}): ${tag}`, `veil on vs off differs on ${e.veilPx} px`);
+          rep(e.fBad <= EDGEPX, `e edge shade stable over 30 frames, lower half (px delta > ${EDGETOL}: <= ${EDGEPX}): ${tag}`, `max delta ${e.fMax} bbox ${e.bb}, ${e.fBad} px over ${EDGETOL} in one frame`);
+          rep(e.logPx > 0 && e.white === 0, `e no white patch on logs: ${tag}`, e.logPx ? `${e.white} white px of ${e.logPx} log px` : 'log not drawn (setup)');
+        }
         if (atmo === 'night') {
           if (!_ordPrinted) { _ordPrinted = true; console.log('night draw order: ' + NIGHT_ORDER.join(' > ')); }
           const q = await evalJs(`(async()=>{ const T=window.__O2D_TEST, O=window.offroad, R=O.renderer, c=R.canvas, cx=c.getContext('2d'), d3=${cam === '2.5d'};
