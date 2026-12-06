@@ -16,6 +16,7 @@
 - `engine/vehicle.js` truck, drivetrain, hardcore rules, steering (drivetrain.md, steering-trail.md).
 - `engine/tuning.js` `TUNING` = the single tuning object (physics-tuning.md).
 - `engine/renderer.js`, `fx.js`, `lights.js`, `spotter.js`, `rough.js` (renderer.md).
+- `engine/render-math.js` shared render geometry + camera framing (both renderers + tests); `engine/renderer-gl.js` WebGL prototype, `?r=gl` (renderer-gl.md).
 - `engine/save.js`, `runrules.js`, `actions.js` (no DOM; save.md).
 - `engine/hud.js`, `icons.js`, `haptics.js`, `tilt.js`, `wheels.js` (ui.md).
 - `engine/audio.js` (audio.md).

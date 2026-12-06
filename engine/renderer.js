@@ -9,7 +9,8 @@ import { TUNING } from './tuning.js';
 import { str } from './strings.js';
 import { roughAt } from './rough.js';
 import { buildProps, PROP_KINDS } from './levelx.js';
-import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx, anchorLook, winchAnchor } from './fx.js';
+import { springStep, omegaForLag, squashTarget, createBodyFx } from './fx.js';
+import { Terrain, zoomStep, camFollow, camHeave, viewOrigin } from './render-math.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -335,7 +336,8 @@ export class Renderer {
     this._pkc = null;                                                  // bridge plank sprites belong to the old level
     this.level = level;
     this.cps = [];
-    this.rough = level.rough || null;                                // spec-00 rough zones (rough.js), built by physics
+    const TR = this.terrain = new Terrain(level);                    // shared drawn-terrain math (render-math.js)
+    this.rough = TR.rough;                                           // spec-00 rough zones (rough.js), built by physics
     this.water = (level.water || []).map(q => ({ ...q }));          // spec-00 level water bands {x0, x1, y}
     this.props = buildProps(level);                                   // spec-00 decorative props (visual only), sorted by x
     for (const p of this.props) this._propInit(p);
@@ -344,21 +346,17 @@ export class Renderer {
     this.dirt = 0;                                                   // every run starts with a clean, glossy truck
     this._catch = null;                                              // headlight catch filter restarts
     this._gradeMap = new Map();
-    this.segs = [];
-    this.trail = level.trail || TRAIL;
+    this.trail = TR.trail;
     this.dims = null;
-    this.dyZones = (level.zones || []).filter(z => z.dy);
-    this.dyZones.camber = level.camber || null;                       // Part 2 per-level cross height (trail.js camberAt)
-    this.dyZones.edges = level.edges || null;                         // trail edge types (trail.js edgeOffset)
+    this.dyZones = TR.dyZones;                                       // + camber, edges (trail.js)
     this.zZones = (level.zones || []).filter(z => !z.dy && zoneAtZ(z, null) === false);   // surface-only lane zones: exact slab bounds
     this.spotter.setLevel(level);
     this._laneUse = new Uint8Array(this.trail.nz);
     // own copy of the ground: base = authored run (resampled), points = 2D side-view profile (under the near tyres,
     // re-shaped from dyn.ruts + lane offsets), ya / yb = 2.5D slab-bound profiles (segs share the points arrays)
-    this.ground = level.ground.map(r => ({ surface: r.surface, points: r.points.map(p => [p[0], p[1]]), d: null,
-      churn: mix((level.surfaces[r.surface] && level.surfaces[r.surface].color) || '#777', '#0b0604', 0.6),
-      base: r.points.map(p => [p[0], p[1]]), ya: new Float64Array(r.points.length), yb: new Float64Array(r.points.length),
-      i0: 0, i1: 0, vis: false }));
+    this.ground = TR.ground;
+    for (const g of this.ground) Object.assign(g, { churn: mix((level.surfaces[g.surface] && level.surfaces[g.surface].color) || '#777', '#0b0604', 0.6),
+      ya: new Float64Array(g.base.length), yb: new Float64Array(g.base.length), i0: 0, i1: 0, vis: false });
     for (const g of this.ground) { const c = this._surfColor(g.surface); g.top = mix(c, '#ffffff', 0.12); g.lane = mix(c, '#000000', 0.1); g.cap = mix(c, '#000000', 0.45);
       g.riser = mix(c, '#000000', 0.22); g.riserL = mix(c, '#000000', 0.3); g.lit = mix(c, '#ffffff', 0.06);   // camera-facing cross wall: barely lighter (a bright strip read as a glitch)
       g.lipF = mix(c, '#000000', 0.2);                                // edge-lip face toward the camera (raised kerb: reads by its face)
@@ -380,23 +378,8 @@ export class Renderer {
       let y0 = Infinity, y1 = -Infinity;
       for (const p of q.points) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); y += p[1]; }
       return { x0, x1, y0, y1, ym: y / q.points.length }; });
-    this.rutVer = -1;
-    for (const run of this.ground) {
-      for (let i = 1; i < run.points.length; i++) this.segs.push([run.points[i - 1], run.points[i]]);
-    }
-    {                                                                // groundY index (non-vertical segments, sorted by x0)
-      const L = this.segs.filter(([a, b]) => Math.abs(b[0] - a[0]) >= 1e-6).sort((p, q) => Math.min(p[0][0], p[1][0]) - Math.min(q[0][0], q[1][0])), n = L.length;
-      const G = this._gIdx = { n, maxLen: 0, x0: new Float64Array(n), x1: new Float64Array(n), ax: new Float64Array(n), ay: new Float64Array(n), bx: new Float64Array(n), by: new Float64Array(n) };
-      L.forEach(([a, b], i) => { G.x0[i] = Math.min(a[0], b[0]); G.x1[i] = Math.max(a[0], b[0]); G.ax[i] = a[0]; G.ay[i] = a[1]; G.bx[i] = b[0]; G.by[i] = b[1]; G.maxLen = Math.max(G.maxLen, G.x1[i] - G.x0[i]); });
-    }
+    this.segs = TR.segs; this.gTab = TR.gTab;
     this.cam.ready = false;
-    // ground-height lookup table (particles collide with it cheaply)
-    let x0 = Infinity, x1 = -Infinity;
-    for (const [a, b] of this.segs) { x0 = Math.min(x0, a[0], b[0]); x1 = Math.max(x1, a[0], b[0]); }
-    if (!isFinite(x0)) { x0 = -10; x1 = 10; }
-    const n = Math.ceil((x1 - x0) / 0.2) + 1;
-    this.gTab = { x0, inv: 5, y: new Float32Array(n) };
-    for (let i = 0; i < n; i++) this.gTab.y[i] = this.groundY(x0 + i * 0.2);
     // per-surface particle colours + roost kind
     this.palette = ['#26272a', '#55575c', '#ff7a12', '#ffc23a', 'rgba(150,200,225,1)'];   // 0 smoke 1 smoke-lt 2,3 spark 4 drop
     this.surfFx = {};
@@ -419,35 +402,13 @@ export class Renderer {
     const F = this.feel; F.trauma = F.flash = 0; F.whip = F.wPrev = null; F.dmg = -1; F.wBroken = F.upside = false; F.axle = [false, false]; F.cool.fill(0); F.comp.fill(0);
   }
 
-  _gy(x) {
-    const g = this.gTab; if (!g) return -1e9;
-    const f = (x - g.x0) * g.inv, i = Math.floor(f);
-    if (i < 0) return g.y[0];
-    if (i >= g.y.length - 1) return g.y[g.y.length - 1];
-    return lerp(g.y[i], g.y[i + 1], f - i);
-  }
+  _gy(x) { return this.terrain ? this.terrain.gy(x) : -1e9; }
 
   /** Attach the live rut grids (physics getDynamic().ruts: {nz, runs: [{run, d}]}, vertex-major n·nz) to the ground copy. */
-  _syncRuts(R) {
-    if (!R || R.ver === this.rutVer) return;
-    this.rutVer = R.ver;
-    for (const r of R.runs) {
-      const g = this.ground[r.run];
-      if (g && r.d.length === g.base.length * (R.nz || this.trail.nz)) g.d = r.d;
-    }
-  }
+  _syncRuts(R) { this.terrain.syncRuts(R); }
 
   /** 2D side view: the drawn ground line is the surface under the near (left in 2D) tyres, at trail depth z. */
-  _profile2d(z, xl, xr) {
-    const T = this.trail, Z = this.dyZones;
-    for (const g of this.ground) {
-      const b = g.base, p = g.points;
-      for (let i = 0; i < b.length; i++) {
-        if (b[i][0] < xl - 2 || b[i][0] > xr + 2) continue;
-        p[i][1] = b[i][1] + laneOffset(T, Z, b[i][0], b[i][1], z) - (g.d ? rutAt(T, g.d, i, z) : 0) + (this.rough ? roughAt(this.rough, b[i][0], z) : 0);
-      }
-    }
-  }
+  _profile2d(z, xl, xr) { this.terrain.profile2d(z, xl, xr); }
 
   setVehicle(shape) {
     this.shape = shape; this._pods = null; this._head = null; this._tail = null;                           // roof pods: re-recorded by _rig (bogger)
@@ -502,25 +463,7 @@ export class Renderer {
 
   /** Drawn terrain top at (x, z): max over ground runs. z == null → the 2D side-view profile (points), else the
    *  2.5D surface (base + berms / zone dy − ruts at z). */
-  _surfY(x, z) {
-    const T = this.trail;
-    let y = -Infinity;
-    for (const g of this.ground) {
-      const b = g.base, n = b.length;
-      if (n < 2 || x < b[0][0] || x > b[n - 1][0]) continue;
-      let lo = 0, hi = n - 1;
-      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (b[m][0] <= x) lo = m; else hi = m; }
-      const dx = b[hi][0] - b[lo][0], t = dx > 1e-6 ? (x - b[lo][0]) / dx : 1;
-      let v;
-      if (z == null) v = lerp(g.points[lo][1], g.points[hi][1], t);
-      else {
-        const by = lerp(b[lo][1], b[hi][1], t);
-        v = by + laneOffset(T, this.dyZones, x, by, z) - (g.d ? lerp(rutAt(T, g.d, lo, z), rutAt(T, g.d, hi, z), t) : 0) + (this.rough ? roughAt(this.rough, x, z) : 0);
-      }
-      if (v > y) y = v;
-    }
-    return y;
-  }
+  _surfY(x, z) { return this.terrain.surfY(x, z); }
 
   /** Top of the bridge deck at x (intact planks of this frame's dyn), -Infinity off the decks. */
   _deckY(x) {
@@ -556,19 +499,7 @@ export class Renderer {
 
   /** Highest authored ground at x. Segments pre-sorted by x0 (`_gIdx`, built in setLevel): binary search + a short backward
    *  scan (x0 >= x - longest segment) instead of every segment each call (was ~10 MB/s of iterator garbage + O(segs)). */
-  groundY(x) {
-    const G = this._gIdx;
-    if (!G) return 0;
-    let lo = 0, hi = G.n;                                           // first index with x0 > x
-    while (lo < hi) { const m = (lo + hi) >> 1; if (G.x0[m] <= x) lo = m + 1; else hi = m; }
-    let y = -Infinity;
-    for (let i = lo - 1; i >= 0 && G.x0[i] >= x - G.maxLen; i--) {
-      if (x > G.x1[i]) continue;
-      const v = G.ay[i] + (G.by[i] - G.ay[i]) * (x - G.ax[i]) / (G.bx[i] - G.ax[i]);
-      if (v > y) y = v;
-    }
-    return y === -Infinity ? 0 : y;
-  }
+  groundY(x) { return this.terrain ? this.terrain.groundY(x) : 0; }
 
   // -- frame -------------------------------------------------------------------------------------
   /** frame = { vehicle, dyn, debug, dt, cam?: '2D' | '2.5D' (default 2D), anchor?: [fx, fy] truck screen spot (default 0.46, 0.5), info: {fps, steps, time} } */
@@ -616,61 +547,24 @@ export class Renderer {
     }
     this._planks = frame.dyn && frame.dyn.planks;                    // bridge decks this frame (_deckY)
     const SR = this.showroom && frame.showroom;
-    if (!SR && frame.vehicle) {                                       // zoom out smoothly with speed so the player sees ahead
-      const Z = TUNING.render, u = clamp(Math.abs(frame.vehicle.speed || 0) * 3.6 / Z.zoomAtKmh, 0, 1), zt = 1 - (1 - Z.zoomMin) * u * u * (3 - 2 * u);
-      this.zoom += (zt - this.zoom) * (1 - Math.exp(-clamp(frame.dt || 0, 0, 0.05) / Z.zoomTau));
-    }
+    if (!SR && frame.vehicle) zoomStep(this, frame.vehicle, frame.dt);   // zoom out smoothly with speed so the player sees ahead (render-math.js)
     this.ppm = SR && SR.ppm > 0 ? SR.ppm : this.ppmBase * this.zoom;
     const { ctx, w, h, ppm } = this, v = frame.vehicle, cam = this.cam;
     if (SR) return this._showroomDraw(frame, SR);
     const z3 = frame.cam === '2.5D' ? v.z || 0 : 0;                 // 2.5D: follow the truck across the trail too
-    // framing: truck ~46 % down the screen (more trail under / ahead of it, less sky); slope look-ahead: climbing looks up the
-    // hill, descending looks down the drop (chassis pitch, eased by the camera lag below)
-    const pitch = Math.max(-0.6, Math.min(0.6, v.angle || 0));
-    {                                                                 // moving backwards: the forward bias eases off (rear / centre framing), smooth both ways
-      const Cc = TUNING.fx.camera, bk = (v.speed || 0) < -0.4 ? 1 : 0;
-      this._revK = (this._revK || 0) + (bk - (this._revK || 0)) * (1 - Math.exp(-clamp(frame.dt || 0, 0, 0.05) / Cc.revTau));
-    }
-    let tx = v.x + lookAhead(v.speed) - TUNING.fx.camera.lookBase * this._revK + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
-    {                                                                 // winch framing: bias the look toward the anchor (fx.anchorLook)
-      const A = winchAnchor(v, this.level && this.level.anchors), C = TUNING.fx.camera, an0 = frame.anchor;
-      this._ancK = (this._ancK || 0) + ((A ? 1 : 0) - (this._ancK || 0)) * Math.min(1, clamp(frame.dt || 0, 0, 0.05) * C.anchorRate);
-      if (A) this._ancA = A;
-      if (this._ancK > 1e-3 && this._ancA) {
-        const d = anchorLook(tx, ty, v.x, v.y, this._ancA.x, this._ancA.y, w / ppm, h / ppm, an0 ? an0[0] : 0.46, an0 ? an0[1] : 0.5, C);
-        tx += d[0] * this._ancK; ty += d[1] * this._ancK;
-      }
-    }
-    if (!cam.ready) { cam.x = tx; cam.y = ty; cam.vx = cam.vy = 0; cam.ready = true; this._heave = null; this._brS = null; this._sec = null; }
-    {                                                                 // critically damped 2nd-order spring (TUNING.fx.camera lag ~0.15 s): no overshoot, trails by `lag` at constant speed
-      const C = TUNING.fx.camera, om = omegaForLag(C.lag, C.zeta), cdt = clamp(frame.dt || 0.016, 0, 0.05);
-      const sx = this._camSx || (this._camSx = { x: 0, v: 0 }), sy = this._camSy || (this._camSy = { x: 0, v: 0 });
-      sx.x = cam.x; sx.v = cam.vx; sy.x = cam.y; sy.v = cam.vy;
-      springStep(sx, tx, cdt, om, C.zeta); springStep(sy, ty, cdt, om, C.zeta);
-      cam.x = sx.x; cam.vx = sx.v; cam.y = sy.x; cam.vy = sy.v;
-    }
+    // framing (render-math.js camFollow, shared with renderer-gl): truck ~46 % down the screen; slope look-ahead (chassis pitch),
+    // reverse eases the forward bias off, winch anchor bias, critically damped spring lag
+    if (camFollow(this, v, v.angle || 0, frame.dt, this.level && this.level.anchors, w / ppm, h / ppm, frame.anchor, z3)) { this._heave = null; this._brS = null; this._sec = null; }
     const fdt = clamp(frame.dt || 0, 0, 0.05), d3 = frame.cam === '2.5D';
     this._fdt = fdt; this._d3 = d3; this._dynLogs = frame.dyn ? frame.dyn.logs : null;   // rock paint marks (_markY)
     if (this.cps) for (const c of this.cps) if (c.flash > 0) c.flash = Math.max(0, c.flash - fdt * 1.4);   // checkpoint pass flash (~0.7 s)
     // weight: a landing / ledge drop (the chassis' fall stopped hard) throws the camera on down with the truck's momentum,
     // then a damped spring (~1.6 Hz) brings it back -- a heavy thump instead of a toy's dead stop
-    const hv = this._heave || (this._heave = { y: 0, v: 0, py: v.y, vy: 0 });
-    if (fdt > 0) {
-      const vy = (v.y - hv.py) / fdt;
-      if (Math.abs(v.y - hv.py) > 2) { hv.y = hv.v = 0; hv.vy = 0; }  // respawn / recover jump
-      else {
-        const dv = vy - hv.vy;
-        if (dv > 1.4 && hv.vy < -0.8) hv.v -= Math.min(1.6, (dv - 0.9) * 0.4) * (this.shakeScale ?? 1);
-        hv.vy += (vy - hv.vy) * Math.min(1, fdt * 30);              // light smoothing: one landing = one kick
-      }
-      hv.py = v.y;
-      const w = TAU * 1.6, z = 0.42;
-      hv.v += (-w * w * hv.y - 2 * z * w * hv.v) * fdt; hv.y = clamp(hv.y + hv.v * fdt, -0.35, 0.2);
-    }
+    const hv = camHeave(this, v, fdt, this.shakeScale ?? 1);
     this._sqUpdate(v, fdt); this._secUpdate(v, fdt); this._bodyFx(v, fdt);
     if (this.level) { this._feel(v, fdt, d3); this._dirtTick(v, fdt); }   // impact / snap detection -> camera trauma + bursts; dirt
     const sk = this._shakeOff(fdt);
-    const an = frame.anchor, ox = w * (an ? an[0] : 0.46) - cam.x * ppm + sk[0], oy = h * (an ? an[1] : 0.5) + (cam.y + hv.y) * ppm + sk[1];
+    const [ox, oy] = viewOrigin(w, h, ppm, cam, hv.y, frame.anchor, sk[0], sk[1]);
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     this._sky(cam);
@@ -1847,33 +1741,11 @@ export class Renderer {
    *  (rx = ry·1.08 = r, rz) around (l.x, l.y, cz), rotated with the log, every vertex kept no lower than the drawn
    *  terrain and the bottom rings pulled down onto it (seated: never floats over a dip, never shows below the surface). */
   _lumpMesh(key, l, cz, r, rz, surface, dx = 0, box = false) {
-    const C = this._lumps || (this._lumps = new Map());
-    let m = C.get(key);
-    const cx = l.x + dx;
-    if (m && Math.abs(m.x - cx) < 0.004 && Math.abs(m.y - l.y) < 0.004 && Math.abs(m.a - l.a) < 0.004 && m.cz === cz && m.lv === this.level) return m;
-    const NR = 6, NL = 10, V = new Float64Array((NR + 1) * NL * 3), G = new Uint8Array((NR + 1) * NL), ca = Math.cos(l.a), sa = Math.sin(l.a);
-    // box: a fractured ledge block instead of a cobble -- superellipse (flat top, steep sides), stronger facet jitter
-    // boulder (box false) = the physics log circle: radius r in x AND y (no 0.92 / flattened top), +-2 % facet jitter, unstaggered
-    // rings (a meridian at the front / back / top, not 18 deg off it): the drawn face is where the tyre / body stops. The old
-    // 0.84-1.08 jitter + 0.78-0.9 pile scale left up to ~17 cm of 'ghost' gap in front of a rock that already blocked the truck.
-    const ex = box ? 0.85 : 1, sp = (t, e) => Math.sign(t) * Math.abs(t) ** e, j0 = box ? 0.95 : 0.98, j1 = box ? 0.1 : 0.04;   // ridge blocks: +-5 %
-    const rn = (j, k) => { const h = Math.sin(key * 7.13 + j * 3.71 + k * 1.93 + (j === 0 || j === NR ? 99 * j : 0) * (k === 0 ? 1 : 0)) * 15731.7; return h - Math.floor(h); };
-    for (let j = 0; j <= NR; j++) {
-      const th = -Math.PI / 2 + Math.PI * j / NR, ct = Math.cos(th), st = Math.sin(th);
-      for (let k = 0; k < NL; k++) {
-        const ph = TAU * (k + (box ? (j & 1) * 0.5 : 0)) / NL, q = j === 0 || j === NR ? 1 : Math.min(box && j >= NR - 1 ? 1 : 9, j0 + j1 * rn(j, k));
-        const ce = sp(ct, ex), u = r * ce * sp(Math.cos(ph), ex) * q, v = r * sp(st, ex) * q, w = rz * ce * sp(Math.sin(ph), ex) * q;
-        const o = 3 * (j * NL + k);
-        V[o] = cx + ca * u - sa * v; V[o + 1] = l.y + sa * u + ca * v; V[o + 2] = cz + w;
-        const gy = this._surfY(V[o], V[o + 2]);
-        if (Number.isFinite(gy)) {
-          if (V[o + 1] < gy - 0.04) { V[o + 1] = gy - 0.04; G[j * NL + k] = 1; }   // buried part: flattened onto the surface
-          else if (j <= 1 && V[o + 1] > gy - 0.04 && V[o + 1] - gy < r) { V[o + 1] = gy - 0.04; G[j * NL + k] = 1; }   // hanging bottom: down to it
-        }
-      }
-    }
-    m = { x: cx, y: l.y, a: l.a, cz, lv: this.level, V, G, NR, NL, P: new Float64Array((NR + 1) * NL * 2), fz: new Float64Array(NR * NL),
-      vis: new Int8Array(NR * NL), lev: new Int8Array(NR * NL), pal: this._lumpPal(this._surfColor(surface)) };
+    const TR = this.terrain, { m, fresh } = TR.lump(key, l, cz, r, rz, dx, box);   // geometry: render-math.js (shared with renderer-gl + tests)
+    if (!fresh && m.vis) return m;
+    const V = m.V, G = m.G, NR = m.NR, NL = m.NL, cx = m.x;
+    m.P = new Float64Array((NR + 1) * NL * 2); m.fz = new Float64Array(NR * NL); m.vis = new Int8Array(NR * NL); m.lev = new Int8Array(NR * NL);
+    m.pal = this._lumpPal(this._surfColor(surface));
     const L0 = -0.38, L1 = 0.82, L2 = 0.43, Ln = Math.hypot(L0, L1, L2);
     for (let j = 0; j < NR; j++) for (let k = 0; k < NL; k++) {      // face (j,k): ring j..j+1, longitude k..k+1 (fixed shading)
       const f = j * NL + k, k1 = (k + 1) % NL, i0 = 3 * (j * NL + k), i1 = 3 * (j * NL + k1), i2 = 3 * ((j + 1) * NL + k1), i3 = 3 * ((j + 1) * NL + k);
@@ -1891,7 +1763,6 @@ export class Renderer {
       const lit = (nx * L0 + ny * L1 + nz * L2) / (nl * Ln);
       m.lev[f] = Math.max(0, Math.min(7, Math.round(3.4 + lit * 3.6) - (gn >= 2 ? 2 : gn ? 1 : 0)));
     }
-    C.set(key, m);
     return m;
   }
 

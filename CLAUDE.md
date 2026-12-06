@@ -52,6 +52,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before editing or adding a level.
 - `vehicles.md`: truck list, truck JSON, per-truck tuning, showroom. Read before editing or adding a truck.
 - `renderer-painter.md`: 2.5D depth-sorted painter and the full draw order. Read for any draw-order / occlusion work.
+- `renderer-gl.md`: WebGL prototype (`?r=gl`, `?fps=1`), shared render-math, camera match, pose, squash. Read for any GL work.
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay. Read for visual work.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, new HUD actions.
 - `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD or input work.

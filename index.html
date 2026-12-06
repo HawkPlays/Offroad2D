@@ -74,7 +74,28 @@
       throw err;
     };
 
-    const renderer = new Renderer($('game'));
+    // renderer: ?r=gl = WebGL prototype (engine/renderer-gl.js, three.js, lazy import); default / any failure = the 2D canvas renderer
+    const R_DEFAULT = 'canvas';
+    let renderer = null;
+    if ((q.get('r') || R_DEFAULT) === 'gl') {
+      try { renderer = new (await import('./engine/renderer-gl.js')).RendererGL($('game')); }
+      catch (e) { console.warn('[gl] WebGL renderer failed, 2D fallback', e); const c = $('game'), n = c.cloneNode(false); c.replaceWith(n); }   // a half-made GL context blocks 2D
+    }
+    if (!renderer) renderer = new Renderer($('game'));
+    // ?fps=1: frame-rate overlay (debug; text refreshed 2x / s): fps, frame ms (avg / worst), renderer, GL draw calls + triangles
+    const fpsBox = q.get('fps') === '1' ? Object.assign(document.body.appendChild(document.createElement('div')), { id: 'fpsBox' }) : null;
+    if (fpsBox) fpsBox.style.cssText = 'position:fixed;left:50%;top:2px;transform:translateX(-50%);z-index:99;pointer-events:none;font:600 12px monospace;color:#fff;background:rgba(0,0,0,0.55);padding:2px 6px;border-radius:4px;white-space:pre';
+    const fpsM = { t0: 0, n: 0, worst: 0, last: 0 };
+    const fpsTick = now => {
+      if (!fpsBox) return;
+      if (fpsM.last) fpsM.worst = Math.max(fpsM.worst, now - fpsM.last);
+      fpsM.last = now; fpsM.n++;
+      if (!fpsM.t0) fpsM.t0 = now;
+      if (now - fpsM.t0 < 500) return;
+      const ms = (now - fpsM.t0) / fpsM.n, g = renderer.stats ? renderer.stats() : null;
+      fpsBox.textContent = `${Math.round(1000 / ms)} fps  ${ms.toFixed(1)} / ${fpsM.worst.toFixed(0)} ms  ${renderer.kind || '2d'} x${renderer.dpr.toFixed(2)}${g ? `  ${g.calls} dc ${Math.round(g.tris / 1000)}k tri` : ''}`;
+      fpsM.t0 = now; fpsM.n = 0; fpsM.worst = 0;
+    };
     // AUTO graphics result per device (resolution step + ceiling, lite scenery, 30 fps cap): next launch starts there
     try { renderer.autoMemory = JSON.parse(store.get('o2d.gfx2') || 'null'); } catch (_) {}
     renderer.onAutoMemory = m => store.set('o2d.gfx2', JSON.stringify(m));
@@ -326,6 +347,7 @@
       // screens only alternated 0 / 1 steps = judder); AUTO last resort caps 30 (skip callbacks; dt spans the skipped ones)
       const cap = renderer.frameCap || 60;
       if (now - last < 1000 / cap - 6) return;                      // -6 ms: 120 Hz -> every 2nd vsync, 90 Hz still draws each one
+      fpsTick(now);
       let dt = Math.min(TUNING.sim.maxFrameDt, (now - last) / 1000); last = now;   // frame dt clamp (0.05 s): a hitch slows the sim, never explodes it
       // vsync snap: rAF timestamps wobble around 16.7 ms; unsnapped the step accumulator sometimes ran 1 then 3 steps =
       // a visible hitch at speed. Within ±2.5 ms per frame of a whole number of 1/60 s frames -> exactly 2 base steps (120 Hz) each

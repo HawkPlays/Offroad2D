@@ -2884,6 +2884,57 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
   check('deterministic (replays identical)', a.dy === b.dy && a.roll === b.roll);
 });
 
+// ---- WebGL prototype (renderer-gl.js, headless scene graph): pose + contact + framing, no pixels --------------------------------
+const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, RM = await import('../engine/render-math.js');
+test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 cm of the drawn terrain mesh, chassis + hubs at the physics pose (< 1 mm), the truck plane frames on screen like the 2D view (< 0.5 px)', ['render', 'smoke'], check => {
+  const M1 = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : k === 'getTransform' ? () => M1 : P3.ctx[k], set: (t, k, v) => { t[k] = v; return true; } });   // stub + getTransform (2D side view)
+  const lv = LEVELS.level02, cfg = VEHICLES.crawler01, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
+  const phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, lv.spawn);
+  car.startEngine();
+  const st = { ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }, sh = { ...car.getShape(), paint: cfg.paint, look: cfg.look };
+  const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }), R2 = new (P3R.constructor)(cv, { shake: 0 });
+  G.setLevel(st); G.setVehicle(sh); R2.setAtmosphere('day'); R2.setLevel(st); R2.setVehicle(sh);
+  shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', throttle: 0.75, fourWD: true });
+  const V3 = new G.camera.position.constructor(), P = [0, 0, 0], H = [0, 0];
+  let physErr = 0, penMax = 0, gapMax = 0, gapN = 0, poseErr = 0, hubErr = 0, pxErr = 0, frames = 0, worst = '', yawMax = 0, zMax = 0;
+  run(phys, 16, i => {
+    const t = i / SPS;
+    car.controls.steer = t < 3 ? 0 : t < 4.5 ? 0.5 : t < 7.5 ? -0.5 : t < 9 ? 0.5 : 0;
+    if ((i + 1) % F60) return;                                        // a 60 Hz frame
+    const v = car.getState(), dyn = phys.getDynamic();
+    G.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2D' }); R2.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2D', info: {} }); frames++;
+    yawMax = Math.max(yawMax, Math.abs(v.yaw || 0)); zMax = Math.max(zMax, Math.abs(v.z || 0));
+    // body pose: the chassis frame maps chassis-local points like render-math bodyPoint (the physics pose)
+    const root = G.truck.root;
+    for (const [lx, ly, lz] of [[0, 0, 0], [2, 0.3, 0.8], [-2, 1.2, -0.8]]) {
+      V3.set(lx, ly, lz).applyMatrix4(root.matrixWorld); RM.bodyPoint(v, lx, ly, lz, P);
+      poseErr = Math.max(poseErr, Math.hypot(V3.x - P[0], V3.y - P[1], V3.z - P[2]));
+    }
+    poseErr = Math.max(poseErr, Math.abs(root.rotation.z - v.angle), Math.abs(root.rotation.y + (v.yaw || 0)), Math.abs(root.rotation.x - (v.roll || 0)));
+    v.wheels.forEach((o, k) => {
+      const W = G.truck.wheels[k]; V3.setFromMatrixPosition(W.matrixWorld);
+      hubErr = Math.max(hubErr, Math.hypot(V3.x - o.x, V3.y - o.y, V3.z - o.z));   // the physics wheel body (planar x, y + trail z)
+      RM.hubLocal(v, o, H); RM.bodyPoint(v, H[0], H[1], o.lz, P); physErr = Math.max(physErr, Math.hypot(V3.x - P[0], V3.y - P[1], V3.z - P[2]));   // vs the rigid-chassis hub (info)
+      if (!o.grounded || !o.contacts.length || !o.contacts.every(c => c.terrain)) return;
+      // tread vs the drawn mesh: distance from the drawn hub to the mesh profile at the hub's depth, minus the radius
+      let d = Infinity;
+      const hw = sh.tyreWidth / 2 - TRAIL.treadIn, zs = [-1, -0.5, 0, 0.5, 1].map(f => V3.z + f * hw);   // the flat tread (shoulders rounded) rests on the highest mesh line under it
+      for (let x = V3.x - o.radius * 1.3; x <= V3.x + o.radius * 1.3; x += 0.004) d = Math.min(d, Math.hypot(x - V3.x, Math.max(...zs.map(z => G.meshY(x, z))) - V3.y));
+      const gap = d - (o.radius - W.userData.pen); gapN++; penMax = Math.max(penMax, W.userData.pen);   // drawn tread: radius - squash
+      if (Math.abs(gap) > gapMax) { gapMax = Math.abs(gap); worst = `${o.name} x ${n2(V3.x)} z ${n2(V3.z)} gap ${n3(gap)} ${o.surface}`; }
+    });
+    // framing: points on the truck plane (z = v.z) land on the same device px as the 2D view
+    for (const [x, y] of [[v.x, v.y], [v.x - 4, v.y - 2], [v.x + 6, v.y + 3]]) {
+      const a = G.project(x, y, v.z || 0);
+      pxErr = Math.max(pxErr, Math.hypot(a[0] - (R2._ox + x * R2.ppm), a[1] - (R2._oy - y * R2.ppm)));
+    }
+  });
+  const s = car.getState();
+  check('drove: level02 rock section reached with yaw + lateral moves', s.x > 14 && yawMax > 0.05 && frames > 100, `x ${n2(s.x)}, yaw max ${n3(yawMax)}, |z| max ${n2(zMax)}, ${frames} frames`);
+  check('grounded tyres (terrain contacts): drawn tread within 2 cm of the drawn terrain mesh', gapN > 100 && gapMax <= 0.02, `${gapN} samples, max |gap| ${n3(gapMax)} m (${worst}); drawn squash max ${n3(penMax)} m`);
+  check('chassis frame = physics pose (render-math bodyPoint), wheel hubs = the physics wheel bodies (< 1 mm)', poseErr < 1e-3 && hubErr < 1e-3, `pose ${poseErr.toExponential(1)}, hubs ${hubErr.toExponential(1)} m (rigid-chassis stop-clamped hub differs by up to ${n3(physErr)} m: yaw shift on a pitch + body roll)`);
+  check('camera: the truck plane frames like the 2D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
+});
 test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dust / debug overlay draw without errors, pools stay in caps', ['render', 'smoke'], check => {
   const R = P3R, lv = LEVELS_P2.level01;
   for (const id of ['crawler02', 'crawler05']) {
@@ -2938,7 +2989,7 @@ test('edge lip: steered in at 0.7-1.0 gas from close, every rig reaches the rim 
   const R = P3R, { phys, car } = make(flat('rock'), { x: 0, y: 0 });
   R.setAtmosphere('day'); R.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look });
   let dMax = 0;
-  for (let z = T.lipZ - T.lipW; z <= T.rim + 1e-9; z += 0.02) for (const sd of [1, -1]) dMax = Math.max(dMax, Math.abs(R._surfY(5, sd * z) - TRAILMOD.laneOffset(T, [], 5, 0, sd * z)));
+  for (let z = T.lipZ - T.lipW; z <= T.rim + 1e-9; z += 0.02) for (const sd of [1, -1]) dMax = Math.max(dMax, Math.abs(R.terrain.surfY(5, sd * z) - TRAILMOD.laneOffset(T, [], 5, 0, sd * z)));
   check('2.5D surface across the lip ridge = the collision profile (berm + lip, < 1 mm)', dMax < 1e-3, `max diff ${n3(dMax)} m`);
   const frame = () => { const n0 = R._lipN | 0; R.draw({ vehicle: car.getState(), dyn: phys.getDynamic(), cam: '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: phys.time } }); return (R._lipN | 0) - n0; };
   run(phys, 1); const mid = frame();
@@ -2949,7 +3000,7 @@ test('edge lip: steered in at 0.7-1.0 gas from close, every rig reaches the rim 
     const s = car.getState(), w = s.wheels[1];                            // near front
     if (w.z > T.lipZ - T.lipW && w.z < T.lipZ - 0.05) {
       climb = Math.max(climb, frame());
-      gap = Math.min(gap, (w.hy ?? w.y) - CFG.wheels.radius - R._surfY(w.x, T.lipZ));   // tread bottom vs the drawn crest (< 0: behind it)
+      gap = Math.min(gap, (w.hy ?? w.y) - CFG.wheels.radius - R.terrain.surfY(w.x, T.lipZ));   // tread bottom vs the drawn crest (< 0: behind it)
     }
     return climb <= 0;
   });
@@ -2963,11 +3014,11 @@ test('ghost contact: drawn boulder + ridge meshes sit on the physics log circle 
     const { phys, car } = make(flat('rock', { logs: [log] }));
     run(phys, 1);
     R.setAtmosphere('day'); R.setLevel({ ...phys.getStatic(), logDefs: [log], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look });
-    R._lumps && R._lumps.clear();
+    R.terrain.lumps.clear();
     R.draw({ vehicle: car.getState(), dyn: phys.getDynamic(), cam: '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: phys.time } });
     const l = phys.getDynamic().logs[0];
     let n = 0;
-    for (const m of R._lumps.values()) {
+    for (const m of R.terrain.lumps.values()) {
       let x0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (let i = 0; i < m.V.length; i += 3) { x0 = Math.min(x0, m.V[i]); x1 = Math.max(x1, m.V[i]); y1 = Math.max(y1, m.V[i + 1]); }
       const f = (l.x - x0) / l.r, b = (x1 - l.x) / l.r, t = (y1 - l.y) / l.r; n++;

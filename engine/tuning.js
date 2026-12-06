@@ -19,6 +19,10 @@ export const TUNING = {
     zoomMin: 0.75,      // camera zoom at zoomAtKmh (1.0 at a standstill): zooms out smoothly with speed to see ahead
     zoomAtKmh: 55,
     zoomTau: 0.6,       // s: zoom follows the (low-passed) speed — no pumping on bumps
+    // WebGL prototype (renderer-gl.js, ?r=gl): perspective side camera whose truck plane maps exactly like the 2D view (off-axis
+    // frustum); eye raised elev m above the view centre (lens shift) so the trail top reads; fov deg vertical
+    gl: { fov: 32, elev: 1.8, near: 0.5, far: 900, fx: 600, dust: 0.42, smoke: 0.75, lampI: 40, lampNightI: 90, lampDist: 32, lampAngle: 0.5,
+      zStep: 0.2, chunk: 64, rutDt: 0.12 },
     pitchGain: 1.2,     // render only: body pitch relative to the axle line is drawn x this (physics angle unchanged)
     lockKickPx: 2,      // lock engage: camera kick (CSS px) ...
     lockKickS: 0.08,    // ... over this many seconds
