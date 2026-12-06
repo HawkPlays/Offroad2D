@@ -33,14 +33,11 @@ const FACE = { steep: 1.2, min: 0.12, foot: 0.07, crest: 0.035, max: 640, reach:
 const FRACT = { step: 0.16, foot0: 0.04, foot1: 0.12, jag: 0.06, notch: 0.3, crack: 0.42, crackW: 0.018 };
 const CATCH = { d0: 3.5, w: 1.0, k: 0.22, soft: 1.1, hi: 0.7, hiR: 1.5, top: 0.25, cell: 0.35, K: 8, tau: 0.2, lamp0: 0.15 };
 const GORGE = 0.3;                  // clearance (m) under a bridge plank's swept screen footprint for the draw-once path
+/** Point in polygon (even-odd), points [[x, y], ...]. */
+const inPoly = (x, y, P) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c; return c; };
 const cmpItem = (a, b) => (a.x1 <= b.x0 ? 1 : b.x1 <= a.x0 ? -1 : a.ym - b.ym);   // same slab: nearer (−x) / higher last
 // slab draw order: truck parts by local z; a plane lying on the slab's far bound (za) is behind every ranged piece of it
 const atFar = (it, za) => it.za === it.zb && it.za - za < 0.02;
-// screen boxes (z = 0 frame: x + z·cos30, y − z·sin30): prop p's box swept over depths a..b (a hexagon) vs truck part
-// t's silhouette box hb -- separating axes x, y and the sweep normal (sin30, cos30), on which the sweep adds nothing
-const overlap = (p, a, b, t) => { const h = t.hb;
-  return p.x1 + b * C30 > h[0] && p.x0 + a * C30 < h[2] && p.y1 - a * S30 > h[1] && p.y0 - b * S30 < h[3]
-    && p.x1 * S30 + p.y1 * C30 > h[0] * S30 + h[1] * C30 && p.x0 * S30 + p.y0 * C30 < h[2] * S30 + h[3] * C30; };
 // Convex hull: typed scratch buffers (no per-call garbage: hulls run per tyre lug every frame; emptying a JS array with
 // length = 0 drops its storage in V8 = a fresh allocation every push). hullN -> HB (floats written); insertion sort (n <= 512).
 const HB = new Float64Array(1024), _hI = new Int32Array(512), _hL = new Int32Array(512), _hU = new Int32Array(512);
@@ -78,21 +75,6 @@ function lugSegs(S, pad, blk, k, a0, a1, f) {
   else { S[0] = a0; S[1] = a1; S[2] = 0; S[3] = 0; }
   return S;
 }
-// box (out) of the truck parts in it.ks picked by mode: 'before' = parts this slab-k redraw is the last one before (in slab
-// k after the prop, or in slab k + 1 before it), 'band' = parts drawn before the prop in slab k (it paints its slab band
-// over them), 'all' = every part it may touch. false: none.
-const scissor = (it, k, out, mode) => {
-  let any = false;
-  const ks = it.ks, ka = it.ka;
-  for (let i = 0; i < ks.length; i++) {
-    const t = ks[i];
-    if (mode === 'before' ? !((t.slab === k && !ka[i]) || (t.slab === k + 1 && ka[i])) : mode === 'band' ? !(t.slab === k && ka[i]) : false) continue;
-    const h = t.hb;
-    if (!any) { out[0] = h[0]; out[1] = h[1]; out[2] = h[2]; out[3] = h[3]; any = true; }
-    else { out[0] = Math.min(out[0], h[0]); out[1] = Math.min(out[1], h[1]); out[2] = Math.max(out[2], h[2]); out[3] = Math.max(out[3], h[3]); }
-  }
-  return any;
-};
 const cmpSlab = (a, b, za) => (a.ord != null && b.ord != null ? a.ord - b.ord
   : atFar(a, za) !== atFar(b, za) ? (atFar(a, za) ? -1 : 1) : cmpItem(a, b));
 
@@ -593,7 +575,10 @@ export class Renderer {
    *  `_bodyFx` inside `_draw` AFTER the camera is placed). Every field touched is restored afterwards (physics state untouched). */
   draw(frame) {
     const v = frame.vehicle, g = TUNING.render.pitchGain;
-    if (!v || (this.showroom && frame.showroom)) return this._draw(frame);
+    if (!v || (this.showroom && frame.showroom)) {                    // showroom: no pose hooks, but test masks still collect
+      const TH = typeof window !== 'undefined' ? window.__O2D_TEST : null; if (TH && TH.masks) TH.mask = {};
+      return this._draw(frame);
+    }
     const sv = this._sv || (this._sv = new Float64Array(11)), W = v.wheels;
     sv[0] = v.angle; sv[1] = v.y; sv[2] = v.bodyRoll || 0;
     for (let i = 0; i < 2 && i < W.length; i++) { sv[3 + 4 * i] = W[i].mountY; sv[4 + 4 * i] = W[i].linkY; sv[5 + 4 * i] = W[i + 2] ? W[i + 2].mountY : 0; sv[6 + 4 * i] = W[i + 2] ? W[i + 2].linkY : 0; }
@@ -1155,10 +1140,36 @@ export class Renderer {
     ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = 1;
     if (d3) {
       const zn = (v.z || 0) + (this.dims ? this.dims.B : 0), cull = this._cull; this._cull = null;
-      for (const it of this._occ || []) {
-        const a = nearOnly ? Math.max(it.za, zn) : it.za;
-        if (it.za === it.zb ? nearOnly && it.za < zn : a >= it.zb) continue;
-        this._z(0); ctx.globalAlpha = 1; it.mid = false; it.draw(a, it.zb, it);
+      if (nearOnly) {
+        for (const it of this._occ || []) {
+          const a = Math.max(it.za, zn);
+          if (it.za === it.zb ? it.za < zn : a >= it.zb) continue;
+          this._z(0); ctx.globalAlpha = 1; it.mid = false; it.draw(a, it.zb, it);
+        }
+      } else {
+        // ground light: the occluder mask is painted back to front like the scene -- occluder pieces add, truck parts (planes)
+        // erase what lies behind them -- so a log behind a tyre / the body never cuts the light off that part
+        const M = this._occM || (this._occM = document.createElement('canvas'));
+        if (M.width !== this.canvas.width || M.height !== this.canvas.height) { M.width = this.canvas.width; M.height = this.canvas.height; }
+        const m = M.getContext('2d'), live = this.ctx, parts = (this._partIts || []).slice().sort((p, q) => p.za - q.za), occ = this._occ || [];
+        m.setTransform(1, 0, 0, 1, 0, 0); m.clearRect(0, 0, M.width, M.height); m.lineJoin = 'round'; m.lineCap = 'round';
+        this.ctx = m;
+        try {
+          let c0 = -Infinity;
+          for (let j = 0; j <= parts.length; j++) {
+            const c1 = j < parts.length ? parts[j].za : Infinity;
+            m.globalCompositeOperation = 'source-over';
+            for (const it of occ) {
+              if (it.za === it.zb) { if (it.za >= c0 && it.za < c1) { this._z(0); m.globalAlpha = 1; it.draw(it.za, it.zb, it); } continue; }
+              const a = Math.max(it.za, c0), b = Math.min(it.zb, c1);
+              if (b <= a) continue;
+              this._z(0); m.globalAlpha = 1; it.mid = b < it.zb - 1e-9; it.draw(a, b, it); it.mid = false;
+            }
+            if (j < parts.length) { m.globalCompositeOperation = 'destination-out'; this._z(0); m.globalAlpha = 1; parts[j].draw(parts[j].za, parts[j].zb, parts[j]); }
+            c0 = c1;
+          }
+        } finally { this.ctx = live; m.globalCompositeOperation = 'source-over'; }
+        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(M, 0, 0);
       }
       this._cull = cull;
     } else if (!nearOnly && this._dyn) { this._z(0); this._dynamic(this._dyn, this.level, true); }
@@ -2069,41 +2080,15 @@ export class Renderer {
       const pb = g.pb || (g.pb = []), n = g.base.length;
       for (let k = 0; k <= nS; k++) this._prof(g, zs[k], pb[k] || (pb[k] = new Float64Array(n)));
     }
-    const items = this._items3d(L, v, dyn, xl, xr), lists = this._slabs || (this._slabs = []), bottom = L.bottom - 40, ctx = this.ctx;
+    const items = this._items3d(L, v, dyn, xl, xr);
+    this._partIts = items.filter(it => it.ord != null && it.za === it.zb);   // truck parts (planes): night light occluder mask (_lightOcc)
+    const lists = this._slabs || (this._slabs = []), bottom = L.bottom - 40, ctx = this.ctx;
     for (let k = 0; k < nS; k++) {                                   // each slab's items in draw order (sorted up front: prop redraws look ahead)
       const za = zs[k], zb = zs[k + 1], zlo = k ? za : -Infinity, zhi = k === nS - 1 ? Infinity : zb, list = lists[k] || (lists[k] = []);
       list.length = 0;
       for (const it of items) if (it.za === it.zb ? it.za >= zlo && it.za < zhi : it.zb > za && it.za < zb) list.push(it);
       list.sort((a, b) => cmpSlab(a, b, za));
     }
-    // Props (rock polygons, planks, logs, boulders) rest partly below the bilinear slab tops (embedded logs, slab bases
-    // under berms, bridge ends at an abutment), so a nearer terrain slab would slice them. Every slab redraws each prop
-    // from its far end up to the slab's near bound, keeping it on top of every terrain ribbon it spans. A truck part
-    // already drawn (tyre, body) is in front of the prop's depths behind it: those depth segments are redrawn with the
-    // part's silhouette clipped out, so the prop never repaints over it, and is never sliced around it either.
-    const done = this._done || (this._done = []);                    // truck parts drawn so far ({it, z: in front of depths < z})
-    done.length = 0;
-    // A prop redraw repaints the footprint of every earlier one (opaque base, depth range only grows), except inside
-    // the silhouettes of truck parts drawn before it. So the near-end redraw is the only full one; an earlier redraw
-    // only shows inside the silhouette of a part it may touch (padded test) drawn in the same slab (before the prop:
-    // the band painted over the part; after it: the last redraw before the part) or in the next slab before the prop
-    // (the last redraw before the part). Other redraws are skipped, the needed ones scissored to those parts' boxes
-    // (it.ks parts, it.ka: drawn before the prop in their slab). Props away from the truck (most bridge planks, gorge
-    // river, logs, rocks) draw once per frame.
-    const parts = this._parts || (this._parts = []);
-    parts.length = 0;
-    for (const it of items) if (it.ord != null && it.hull) {
-      let k = 0; while (k < nS - 1 && zs[k + 1] <= it.za) k++;
-      it.slab = k; parts.push(it);
-    }
-    for (const it of items) if (it.prop) {
-      const ks = it.ks || (it.ks = []), ka = it.ka || (it.ka = []); ks.length = 0; ka.length = 0;
-      for (const t of parts) if (overlap(it, it.za - 0.4, it.zb + 0.4, t)) {
-        const l = lists[t.slab], ip = l.indexOf(it);
-        ks.push(t); ka.push(ip < 0 || ip > l.indexOf(t));
-      }
-    }
-    const sc = this._sc || (this._sc = [0, 0, 0, 0]);
     for (let k = 0; k < nS; k++) {
       const za = zs[k], zb = zs[k + 1], last = k === nS - 1, zlo = k ? za : -Infinity, zhi = last ? Infinity : zb;
       this._z(0);
@@ -2119,39 +2104,27 @@ export class Renderer {
         this._tracks3d(zlo, zhi, xl, xr);
         if (L.finish && L.finish.x > xl && L.finish.x < xr) this._finishStrip(L.finish.x, za, zb, dm.D);
       }
-      const list = lists[k], n0 = done.length;
-      for (const it of list) {
-        const b = Math.min(it.zb, zb);
-        if (it.prop) {
-          // once-props (bridge span planks: nothing slices them) draw a single full-depth pass, at the first slab holding a
-          // truck part they may touch (before the parts sorted after it; earlier-drawn parts are clipped out), else at their
-          // near end. The parts drawn later sit on the deck and paint over it. Saves ~6 clipped redraws per plank under the truck.
-          if (it.once) {
-            if (it.drawn) continue;
-            let k0 = Infinity; for (const t of it.ks) k0 = Math.min(k0, t.slab);
-            if (k >= k0 || last || b >= it.zb) { it.drawn = true; this._propRedraw(it, it.zb, done); }
-            continue;
-          }
-          if (last || b >= it.zb) { this._propRedraw(it, b, done); continue; }
-          // first slab with a part to come that it may touch: one full-depth redraw now (scissored to all those parts), so
-          // every later part already has the prop behind it; later slabs only add the band painted over parts drawn first
-          let a = it.za, e = b;
-          if (!it.early && scissor(it, k, sc, 'before')) { it.early = true; scissor(it, k, sc, 'all'); e = it.zb; }
-          else if (scissor(it, k, sc, 'band')) a = za;
-          else continue;
-          sc[0] -= 0.05; sc[1] -= 0.05; sc[2] += 0.05; sc[3] += 0.05;
-          ctx.save(); this._z(0); ctx.beginPath(); ctx.rect(sc[0], sc[1], sc[2] - sc[0], sc[3] - sc[1]); ctx.clip();
-          this._cull = sc;                                           // prop draws may skip pieces outside the scissor
-          this._propRedraw(it, e, done, a);
-          this._cull = null;
-          ctx.restore();
-          continue;
+      // depth-sorted painter: every item (truck parts as planes, props / logs / rocks / planks as depth ranges) draws only
+      // its piece inside this slab, back to front (slabs far -> near, cmpSlab inside one): no repaint pass over drawn parts
+      // planes (truck parts) inside the slab cut the ranged items too: pieces strictly between consecutive planes, each plane
+      // drawn right after the pieces behind it (a log piece straddling a tyre plane was drawn whole, in front of or behind it)
+      const list = lists[k], cuts = this._cuts || (this._cuts = []);
+      cuts.length = 0;
+      for (const it of list) if (it.za === it.zb && it.za > za + 1e-9 && it.za < zb - 1e-9 && cuts.indexOf(it.za) < 0) cuts.push(it.za);
+      cuts.sort((a, b) => a - b); cuts.push(zb);
+      let c0 = za;
+      for (let j = 0; j < cuts.length; j++) {
+        const c1 = cuts[j];
+        for (const it of list) {
+          if (it.za === it.zb) { if (j === 0 && it.za <= za + 1e-9) { this._z(0); it.draw(it.za, it.zb, it); } continue; }   // planes on (or behind) the far bound: first
+          const a = Math.max(it.za, c0), b = Math.min(it.zb, c1);
+          if (b <= a + 1e-9) continue;
+          this._z(0); it.mid = b < it.zb - 1e-9; it.draw(a, b, it); it.mid = false;   // mid: inner piece, no near cap
         }
-        this._z(0);
-        it.draw(Math.max(it.za, za), b, it);
-        if (it.ord != null && it.hull) done.push({ it, z: za });     // same slab: props drawn later keep this slab's piece
+        if (j < cuts.length - 1) for (const it of list) if (it.za === it.zb && it.za === c1) { this._z(0); it.draw(it.za, it.zb, it); }
+        c0 = c1;
       }
-      for (let i = n0; i < done.length; i++) done[i].z = zb;         // later slabs: start past this one
+      for (const it of list) if (it.za === it.zb && it.za >= zb - 1e-9) { this._z(0); it.draw(it.za, it.zb, it); }   // planes on / past the near bound: last
       this._z(0);
       this._drawFx(0, zlo, zhi);
     }
@@ -2409,48 +2382,6 @@ export class Renderer {
       }
     }
     ctx.fill();
-  }
-
-  /** Prop redraw za..b in depth segments split at the drawn truck parts it overlaps; each segment clips out the
-   *  silhouettes of the parts in front of it (part z >= segment end). cut is in draw order (z ascending), so segment k
-   *  lies behind parts k..n-1: the clips are pushed back to front, one save each (same-z parts with disjoint boxes
-   *  share one evenodd path), then unwound while drawing far -> near, so each hull is clipped once, not once per
-   *  segment. Clip rect = the prop's padded screen box (mask cost ~ its area). */
-  _propRedraw(it, b, done, a0 = it.za) {
-    const ctx = this.ctx, cut = this._cut || (this._cut = []), lo = this._cutLo || (this._cutLo = []), bxs = this._cutBx || (this._cutBx = []);
-    cut.length = 0;
-    for (const d of done) if (d.z > a0 && d.z < b && overlap(it, a0, b, d.it)) cut.push(d);
-    const n = cut.length;
-    this._z(0);
-    if (n) {
-      const m = 0.6, bx0 = it.x0 + a0 * C30 - m, bx1 = it.x1 + b * C30 + m, by0 = it.y0 - b * S30 - m, by1 = it.y1 - a0 * S30 + m;
-      lo.length = 0; bxs.length = 0;
-      let cur = -1;                                                  // lowest cut index in the open clip path
-      for (let j = n - 1; j >= 0; j--) {
-        const H = cut[j].it.hull, hb = cut[j].it.hb;
-        if (cur >= 0) {
-          let sep = cut[j + 1].z - cut[j].z >= 1e-6;                 // segment j+1 is drawn: needs its own clip state
-          if (!sep) for (const q of bxs) if (hb[0] < q[2] && hb[2] > q[0] && hb[1] < q[3] && hb[3] > q[1]) { sep = true; break; }
-          if (sep) { ctx.clip('evenodd'); lo[cur] = 1; cur = -1; bxs.length = 0; }
-        }
-        if (cur < 0) { ctx.save(); ctx.beginPath(); ctx.rect(bx0, by0, bx1 - bx0, by1 - by0); }
-        ctx.moveTo(H[0], H[1]); for (let i = 2; i < H.length; i += 2) ctx.lineTo(H[i], H[i + 1]); ctx.closePath();
-        bxs.push(hb); cur = j;
-      }
-      ctx.clip('evenodd'); lo[cur] = 1;
-    }
-    let s0 = a0;
-    for (let k = 0; k <= n; k++) {
-      const s1 = k < n ? cut[k].z : b;
-      if (k === n || s1 - s0 >= 1e-6) {
-        this._z(0);
-        it.mid = k < n;                                              // inner segment: no near cap (the next one covers it)
-        it.draw(s0, Math.max(s0, s1), it);
-        it.mid = false;
-        s0 = s1;
-      }
-      if (k < n && lo[k]) ctx.restore();
-    }
   }
 
   /** One terrain slab of a ground run: top faces bilinear between profiles ya (depth za) and yb (zb), churned rut floor, near wall. */
@@ -2930,11 +2861,14 @@ export class Renderer {
       const za = part ? Math.max(-LW, d.z0 ?? -LW) : -LW, zb = part ? Math.min(LW, d.z1 ?? LW) : LW;
       const li = add(za, zb, l.x - l.r, l.x + l.r, l.y, (a, b, it) => {
         const ctx = this.ctx;                                        // live ctx: _lightOcc redraws it into the light layer
-        ctx.lineCap = 'round'; ctx.lineWidth = l.r * 2; ctx.strokeStyle = '#6e5235';
-        ctx.beginPath(); ctx.moveTo(l.x + a * C30, l.y - a * S30); ctx.lineTo(l.x + b * C30, l.y - b * S30); ctx.stroke();
-        const ox = S30 * l.r * 0.45, oy = C30 * l.r * 0.45;           // bark highlight on the upper flank
-        ctx.lineWidth = l.r * 0.45; ctx.strokeStyle = '#856949';   // opaque: redrawn per slab pass
-        ctx.beginPath(); ctx.moveTo(l.x + a * C30 + ox, l.y - a * S30 + oy); ctx.lineTo(l.x + b * C30 + ox, l.y - b * S30 + oy); ctx.stroke();
+        // one piece per depth slice (depth painter): a slice of a cylinder projects to the discs swept a..b = ROUND ends (butt
+        // ends left wedge notches -- 'spikes' -- at every slice bound, and slice bounds follow the tyre planes)
+        const seg = (w, col, ox, oy) => {
+          ctx.lineCap = 'round'; ctx.lineWidth = w; ctx.strokeStyle = col;
+          ctx.beginPath(); ctx.moveTo(l.x + a * C30 + ox, l.y - a * S30 + oy); ctx.lineTo(l.x + b * C30 + ox, l.y - b * S30 + oy); ctx.stroke();
+        };
+        seg(l.r * 2, '#6e5235', 0, 0);
+        seg(l.r * 0.45, '#856949', S30 * l.r * 0.45, C30 * l.r * 0.45);   // bark highlight on the upper flank
         if (b >= it.zb - 1e-9) { this._z(b); this._logFace(l); }      // end grain on the near end only
       }, undefined, true, l.y - l.r, l.y + l.r);
       if (li) occ.push(li);
@@ -3012,10 +2946,11 @@ export class Renderer {
       sil(it, this._tyreOutline(o, dm.tw));
     }
     const body = add(zBody, zBody, bx0, bx1, Math.max(v.y, ay + 0.01), () => {
+      const ctx = this.ctx;                                          // current ctx: the night light pass redraws parts into its occluder mask
       this._dz = [tf.Dx, tf.Dy];
       this._tz(0);
       const a = -dm.h + dm.tw / 2, b = dm.h - dm.tw / 2;
-      for (const ax of [0, 1]) {                                     // axle housings (+ diff pumpkin at the centre line)
+      if (!this._hid('under')) for (const ax of [0, 1]) {            // axle housings (+ diff pumpkin at the centre line)
         let x = 0, y = 0, n = 0; for (const o of W) if (o.axle === ax) { x += o.hx ?? o.x; y += o.hy ?? o.y; n++; }
         if (!n) continue; x /= n; y /= n;
         ctx.lineCap = 'butt'; ctx.lineWidth = 0.15; ctx.strokeStyle = '#2b2d31';
@@ -3024,7 +2959,7 @@ export class Renderer {
       }
       const sr0 = tf.sr, cr0 = tf.cr, Dx0 = tf.Dx, Dy0 = tf.Dy;      // body roll: the sprung parts tilt, hubs / axles don't
       if (tf.br) { const rb = (tf.r || 0) + tf.br; tf.sr = Math.sin(rb); tf.cr = Math.cos(rb); tf.Dx = Dx0; tf.Dy = Dy0; this._rollDz(tf); this._dz = [tf.Dx, tf.Dy]; }
-      this._body3(v);                                                // (rolled depth vector: caps, rig decor and the window agree)
+      if (!this._hid('body')) this._body3(v);                        // (rolled depth vector: caps, rig decor and the window agree)
       tf.sr = sr0; tf.cr = cr0; tf.Dx = Dx0; tf.Dy = Dy0;
       this._dz = D0; this._z(0);
     }, 0);
@@ -3115,7 +3050,7 @@ export class Renderer {
   }
 
   /** Pre-transform truck-frame outline points of a corner as _wheel3 + _coil draw it: both tread rims + the
-   *  coil-over / link top (silhouette for clipping props, see _propRedraw). */
+   *  coil-over / link top (silhouette: part screen box, light occluders). */
   _tyreOutline(o, tw) {
     const tf = this._T, r = o.radius + 0.06, st = o.steer || 0, cs = Math.cos(st), ss = Math.sin(st), F = [];
     const hx = (o.hx ?? o.x) + o.lz * tf.Dx, hy = (o.hy ?? o.y) + o.lz * tf.Dy;
@@ -3143,6 +3078,7 @@ export class Renderer {
   }
 
   _wheel3(o, tw, far) {
+    if (this._hid('w:' + o.name) || this._hid('wheels')) return;
     const tf = this._T, sq = this._squashBegin(o, (o.hx ?? o.x) + o.lz * tf.Dx, (o.hy ?? o.y) + o.lz * tf.Dy);
     this._wheel3i(o, tw, far);
     if (sq) this.ctx.restore();
@@ -3245,13 +3181,15 @@ export class Renderer {
     // (Buggy rear chamfer, ny 0.555) between shades whenever the truck pitched a degree (gas, bumps)
     const bodyRot = [c, s];
     this._prismRot = bodyRot;
-    for (const f of this.frames) this._prism(this._xf(f.points, v.x, v.y, v.angle), f.points.length, -B * 0.8, B * 0.8, this._shades(this.colors.frame), 3, 'rgba(0,0,0,0.5)');
+    const hp = this._hid('panels');                                  // test hook: body panels / glass hidden (bulb see-through check)
+    if (!hp && !this._hid('under')) for (const f of this.frames) this._prism(this._xf(f.points, v.x, v.y, v.angle), f.points.length, -B * 0.8, B * 0.8, this._shades(this.colors.frame), 3, 'rgba(0,0,0,0.5)');
     this._prismRot = null;
     this._rig(v, 0, true); this._tz(0);
     for (const p of this.panelOrder) {
       this._prismRot = bodyRot;
-      this._prism(this._xf(p.points, v.x, v.y, v.angle), p.points.length, -B, B, this._shades(this.colors[p.kind] || '#c8572a'), 1, 'rgba(0,0,0,0.5)');
+      if (!hp) this._prism(this._xf(p.points, v.x, v.y, v.angle), p.points.length, -B, B, this._shades(this.colors[p.kind] || '#c8572a'), 1, 'rgba(0,0,0,0.5)');
       this._prismRot = null;
+      if (p.kind === 'hood') { this._rig(v, 2, true); this._tz(0); }   // hood decor (scoop / vent) by depth: before the cab and the side faces
       if (p.kind === 'cab' && this.rearWin) {                        // rear window on the cab's back face
         const [lo, hi] = this.rearWin, P = this._xf([[lerp(lo[0], hi[0], 0.42), lerp(lo[1], hi[1], 0.42)], [lerp(lo[0], hi[0], 0.88), lerp(lo[1], hi[1], 0.88)]], v.x, v.y, v.angle);
         if (c * tf.bx - s * S30 > 0.1) {                              // back face (local −x) turned toward the camera
@@ -3271,17 +3209,19 @@ export class Renderer {
     }
     this._tz(0);
     this._prismRot = bodyRot;
-    for (const p of this.panels) this._prism(this._xf(p.points, v.x, v.y, v.angle), p.points.length, -B, B, this._shades(this.colors[p.kind] || '#c8572a'), 2, 'rgba(0,0,0,0.5)');
+    if (!hp) for (const p of this.panels) this._prism(this._xf(p.points, v.x, v.y, v.angle), p.points.length, -B, B, this._shades(this.colors[p.kind] || '#c8572a'), 2, 'rgba(0,0,0,0.5)');
     this._prismRot = null;
     this._tz(B); ctx.save(); ctx.translate(v.x, v.y); ctx.rotate(v.angle);
     this._paintFx(v);                                                // gloss + dirt under the window glass
-    if (this.window && this.look.style !== 'jeep') {
+    if (this.window && this.look.style !== 'jeep' && !hp) {
       const p = this.window;
       this._testMask('window', () => { const ctx = this.ctx;
         ctx.beginPath(); ctx.moveTo(p[0][0], p[0][1]);
         for (let i = 1; i < p.length; i++) ctx.lineTo(p[i][0], p[i][1]);
         ctx.closePath(); ctx.fillStyle = 'rgba(190,225,240,0.9)'; ctx.fill(); });
     }
+    this._testMask('side', () => { const ctx = this.ctx; ctx.fillStyle = '#fff';   // test mask only: near-side faces (panels + glass) at the body's near plane
+      for (const q of [...this.panels.map(p => p.points), ...(this.window ? [this.window] : [])]) { ctx.beginPath(); q.forEach((pt, i) => i ? ctx.lineTo(pt[0], pt[1]) : ctx.moveTo(pt[0], pt[1])); ctx.closePath(); ctx.fill(); } }, false);
     const hc = v.hardcore;
     if (hc && hc.body > 0.03) this._dents(sh, hc.body);
     ctx.restore();
@@ -3326,8 +3266,10 @@ export class Renderer {
     return r;
   }
   /** Draw fn on the live ctx; test hook (window.__O2D_TEST.masks): also draw it alone into an offscreen mask canvas TH.mask[key] (same transform). */
-  _testMask(key, fn) {
-    fn();
+  /** Test hook (window.__O2D_TEST.hide[key]): part hidden for the render-angle depth checks. Inert unless set. */
+  _hid(key) { const T = typeof window !== 'undefined' ? window.__O2D_TEST : null; return !!(T && T.hide && T.hide[key]); }
+  _testMask(key, fn, drawLive = true) {
+    if (drawLive) fn();
     const TH = typeof window !== 'undefined' ? window.__O2D_TEST : null;
     if (!TH || !TH.mask || !this.canvas) return;
     const c = TH.mask[key] || (TH.mask[key] = document.createElement('canvas')), m = c.getContext('2d'), live = this.ctx;
@@ -3364,10 +3306,12 @@ export class Renderer {
     (this._head || (this._head = [0, 0, 0])).splice(0, 3, lx, ly, lz); this._lamp(lx, ly, lz, rad, lens);
     const r = this._rT, h = this._headF || (this._headF = {});      // body-local frame the bulb was drawn in: ctx matrix + body transform (beam origin reuses it)
     h.m = this.ctx.getTransform ? this.ctx.getTransform() : null; h.x = r.x; h.y = r.y; h.c = r.c; h.s = r.s; h.Dx = r.Dx; h.Dy = r.Dy;
-    if (typeof window !== 'undefined' && window.__O2D_TEST) { const q = this.ctx.getTransform(), x = this._rx(lx, ly, lz), y = this._ry(lx, ly, lz); window.__O2D_TEST.bulb = [q.a * x + q.c * y + q.e, q.b * x + q.d * y + q.f]; }   // test hook: bulb centre (canvas px)
+    if (typeof window !== 'undefined' && window.__O2D_TEST) { const q = this.ctx.getTransform(), x = this._rx(lx, ly, lz), y = this._ry(lx, ly, lz); window.__O2D_TEST.bulb = [q.a * x + q.c * y + q.e, q.b * x + q.d * y + q.f]; window.__O2D_TEST.bulbR = rad * Math.sqrt(Math.abs(q.a * q.d - q.b * q.c)); }   // test hook: bulb centre (canvas px)
   }
   // lens lit only while the engine runs (_lampK)
-  _lamp(lx, ly, lz, rad, lens = (this._lampK || 0) > 0.5 ? '#fff2c4' : '#8f8e88') { this._disc(lx, ly, lz, rad, '#1a1b1e'); this._disc(lx, ly, lz, rad * 0.72, this.colors.trim); this._disc(lx, ly, lz, rad * 0.5, lens); }
+  _lamp(lx, ly, lz, rad, lens = (this._lampK || 0) > 0.5 ? '#fff2c4' : '#8f8e88') {
+    if (this._hid('innerLamp') && this.dims && Math.abs(lz) < this.dims.B - 0.02 && this.panels.some(p => inPoly(lx, ly, p.points))) return;   // test hook: lamps enclosed by the body (render-angle live 3)
+    this._disc(lx, ly, lz, rad, '#1a1b1e'); this._disc(lx, ly, lz, rad * 0.72, this.colors.trim); this._disc(lx, ly, lz, rad * 0.5, lens); }
   /** Polygon clipped to y0 <= ly <= y1 (Sutherland–Hodgman, two horizontal planes). */
   _clipY(pts, y0, y1) {
     const cut = (P, y, keepAbove) => {
@@ -3432,6 +3376,7 @@ export class Renderer {
   _rig(v, pass, d3) {
     const st = this.look && this.look.style;
     if (!st || !this.dims) return;
+    if (pass === 2 && st !== 'truggy' && st !== 'buggy') return;     // pass 2 (2.5D): hood decor, drawn right after the hood panel (_body3)
     const ctx = this.ctx, r = this._rigFrame(v, d3), B = this.dims.B, b = this.box, C = this.colors;
     const fr = b.frame, hd = b.hood, cb = b.cab, bd = b.bed, sh = this.shape, R = sh.wheelRadius || 0.5;
     const tube = this.look.tube, poly = k => (sh.shapes.find(s => s.kind === k) || {}).points;
@@ -3505,7 +3450,27 @@ export class Renderer {
     } else if (st === 'buggy') {
       const q = poly('cab'), tw = 0.075, tc = C.frame;
       if (!q) return;
+      // decorative hood-nose bulbs (_lamp, never _headLamp: the beam stays on the roof lamp), body-local like the other bulbs.
+      // The far one sits inside the hood (z -0.55 B): drawn in pass 0, before the panels, so the hood hides it (it showed through)
+      const noseLamps = zl => {
+        const hp = poly('hood'), hx = hd.x1 - 0.1; let hy = hd.y0 + 0.1;
+        if (hp) for (let i = 0; i < hp.length; i++) { const p0 = hp[i], p1 = hp[(i + 1) % hp.length];
+          if ((p0[0] - hx) * (p1[0] - hx) <= 0 && p0[0] !== p1[0]) hy = Math.max(hy, lerp(p0[1], p1[1], (hx - p0[0]) / (p1[0] - p0[0]))); }
+        hy -= 0.09; const lit = (this._lampK || 0) * Math.max(0.5, (this.atmo && this.atmo.lamp) || 0);
+        for (const z of zl) {
+          this._lamp(hx, hy, z, 0.04);
+          if (lit > 0.05) {                                                               // soft additive glow around the lens
+            const X = this._rx(hx, hy, z), Y = this._ry(hx, hy, z), g = ctx.createRadialGradient(X, Y, 0, X, Y, 0.2), al = lit * (z > 0 ? 0.6 : 0.3);
+            g.addColorStop(0, `rgba(255,240,190,${al})`); g.addColorStop(1, 'rgba(255,240,190,0)');
+            ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = g; ctx.fillRect(X - 0.2, Y - 0.2, 0.4, 0.4); ctx.restore();
+          }
+        }
+      };
+      if (pass === 0 && d3 && hd) noseLamps([-0.55 * B]);
       if (pass === 0) { if (d3) this._tube([[cb.x1, cb.y0 + 0.38], [fr.x1 - 0.05, fr.y1 - 0.02]], -B, tw, tc); return; }
+      const vent = () => { if (hd && !this._hid('scoop')) this._testMask('scoop', () => this._rslab([[hd.x0 + 0.35, hd.y1 - 0.02], [hd.x0 + 0.7, hd.y1 - 0.06], [hd.x0 + 0.68, hd.y1 + 0.02], [hd.x0 + 0.38, hd.y1 + 0.04]], -B * 0.3, B * 0.3, '#1c2f57')); };   // hood vent (the Buggy's 'scoop')
+      if (pass === 2) { vent(); return; }
+      if (!d3) vent();
       if (tube.has('cab')) {
         this._rslab(this._clipY(q, -9, cb.y0 + 0.22), -B, B, C.body.startsWith('#') ? C.body : '#2d5fb5');   // low tub panels
         if (d3) { this._cageRail(q, cb.y0, -B, tw, tc); this._tube([[cb.x0 + 0.2, cb.y1], [cb.x0 + 0.85, cb.y0 + 0.22]], -B, tw, tc); }
@@ -3520,49 +3485,20 @@ export class Renderer {
       }
       for (const z of zs) this._tube([[cb.x0 + 0.1, cb.y0 + 0.55], [fr.x0 + 0.05, fr.y1 - 0.08]], z * B, tw, tc);   // rear braces
       this._tube([[cb.x1, cb.y0 + 0.38], [fr.x1 - 0.05, fr.y1 - 0.02]], B, tw, tc);                                   // near front brace
-      if (hd) this._rslab([[hd.x0 + 0.35, hd.y1 - 0.02], [hd.x0 + 0.7, hd.y1 - 0.06], [hd.x0 + 0.68, hd.y1 + 0.02], [hd.x0 + 0.38, hd.y1 + 0.04]], -B * 0.3, B * 0.3, '#1c2f57');   // hood vent
       const top = q.filter(p => p[1] > cb.y1 - 0.01).reduce((m, p) => Math.max(m, p[0]), cb.x0);
       for (const z of zs) (z > 0 ? this._headLamp : this._lamp).call(this, top, cb.y1 + 0.08, z * B * 0.5, 0.065);   // near roof lamp = the beam's bulb (hood bulbs below are decorative)
-      if (hd) {                                                                          // decorative hood-nose bulbs (_lamp, never _headLamp: the beam stays on the roof lamp), body-local like the other bulbs
-        const hp = poly('hood'), hx = hd.x1 - 0.1; let hy = hd.y0 + 0.1;
-        if (hp) for (let i = 0; i < hp.length; i++) { const p0 = hp[i], p1 = hp[(i + 1) % hp.length];
-          if ((p0[0] - hx) * (p1[0] - hx) <= 0 && p0[0] !== p1[0]) hy = Math.max(hy, lerp(p0[1], p1[1], (hx - p0[0]) / (p1[0] - p0[0]))); }
-        hy -= 0.09; const lit = (this._lampK || 0) * Math.max(0.5, (this.atmo && this.atmo.lamp) || 0);
-        for (const z of d3 ? [-0.55 * B, B + 0.015] : [B + 0.015]) {
-          this._lamp(hx, hy, z, 0.04);
-          if (lit > 0.05) {                                                               // soft additive glow around the lens
-            const X = this._rx(hx, hy, z), Y = this._ry(hx, hy, z), g = ctx.createRadialGradient(X, Y, 0, X, Y, 0.2), al = lit * (z > 0 ? 0.6 : 0.3);
-            g.addColorStop(0, `rgba(255,240,190,${al})`); g.addColorStop(1, 'rgba(255,240,190,0)');
-            ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = g; ctx.fillRect(X - 0.2, Y - 0.2, 0.4, 0.4); ctx.restore();
-          }
-        }
-      }
+      if (hd) noseLamps([B + 0.015]);
     } else if (st === 'truggy') {
-      if (pass !== 1) return;
+      if (pass === 0 || (pass === 2 && !hd)) return;
       const tw = 0.07, tc = C.frame, chrome = C.trim;
       if (hd) {                                                                          // muscle hood: scoop + crease
         const yh = x => { const q = poly('hood'); let y = hd.y0; for (let i = 0; i < q.length; i++) { const a = q[i], c = q[(i + 1) % q.length];
           if ((a[0] - x) * (c[0] - x) <= 0 && a[0] !== c[0]) y = Math.max(y, lerp(a[1], c[1], (x - a[0]) / (c[0] - a[0]))); } return y; };
-        this._testMask('scoop', () => { const ctx = this.ctx;
-          ctx.save();                                                                    // the scoop is behind the near-side glass: clip the window out
-          if (this.window && d3) {
-            // hole grown ~2 px past the glass outline (screen space): the clip edge and the glass edge both anti-alias, so an exact hole leaves a fringe
-            // grown in DEVICE px (through the live transform): a yawed / turned-left truck squashes local x on screen, so a local-unit
-            // margin shrank to < 1 px and the scoop fringe showed inside the glass
-            const M = ctx.getTransform(), det = M.a * M.d - M.b * M.c;
-            if (Math.abs(det) > 1e-9) {
-              const W = this.window.map(p => { const x = this._rx(p[0], p[1], B), y = this._ry(p[0], p[1], B); return [M.a * x + M.c * y + M.e, M.b * x + M.d * y + M.f]; }), n = W.length;
-              const cx = W.reduce((a, p) => a + p[0], 0) / n, cy = W.reduce((a, p) => a + p[1], 0) / n;
-              ctx.beginPath(); ctx.rect(-1e5, -1e5, 2e5, 2e5);
-              W.forEach((p, i) => { const dx = p[0] - cx, dy = p[1] - cy, l = Math.hypot(dx, dy) || 1, X = p[0] + dx / l * 2 - M.e, Y = p[1] + dy / l * 2 - M.f;
-                const x = (M.d * X - M.c * Y) / det, y = (M.a * Y - M.b * X) / det; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-              ctx.closePath(); ctx.clip('evenodd');
-            }
-          }
+        if ((pass === 2 || !d3) && !this._hid('scoop')) this._testMask('scoop', () => {                   // 2.5D: drawn right after the hood panel, so the cab, pillars, window and side faces paint over it by depth
           const x0 = hd.x0 + 0.5, x1 = hd.x0 + 1.05;
           this._rslab([[x0, yh(x0) - 0.01], [x1, yh(x1) - 0.01], [x1 - 0.06, yh(x1) + 0.07], [x0 + 0.08, yh(x0) + 0.08]], -B * 0.32, B * 0.32, C.hood.startsWith('#') ? C.hood : '#c3262a');
-          this._rfill([[x1 - 0.05, yh(x1) + 0.0, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, -B * 0.32], [x1 - 0.05, yh(x1) + 0.0, -B * 0.32]], 0, C.accent);
-          ctx.restore(); });
+          this._rfill([[x1 - 0.05, yh(x1) + 0.0, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, B * 0.32], [x1 - 0.1, yh(x1) + 0.06, -B * 0.32], [x1 - 0.05, yh(x1) + 0.0, -B * 0.32]], 0, C.accent); });
+        if (pass === 2) return;
         ctx.lineWidth = 0.025; ctx.strokeStyle = 'rgba(0,0,0,0.3)';
         this._rpath([[hd.x1 - 0.05, hd.y0 + 0.2], [cb ? cb.x0 + 0.1 : hd.x0, hd.y0 + 0.24]], B); ctx.stroke();
         this._headLamp(hd.x1 - 0.1, hd.y0 + 0.2, B + 0.01, 0.065);

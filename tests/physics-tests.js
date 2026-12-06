@@ -2807,34 +2807,34 @@ test('ghost contact: drawn boulder + ridge meshes sit on the physics log circle 
   check('chassis collision z span = the drawn chassis cross-section (+-3 cm; none past its nose), 0 and 60° yaw', okZ, spans.join(', '));
   check('near front TYRE stops touching the boulder (tyre-rock gap -10..+3 cm: soft-tyre deflection), not held off by the invisible chassis edge', gap > -0.1 && gap < 0.03, `tyre-rock gap ${n3(gap)} m, truck x ${n2(s.x)}`);
 });
-test('crawl yaw: below ~4 km/h the heading may reach 65° (no U-turn), easing to 20° by ~13 km/h (no snap); the 2.5D truck draws with the camera-facing side in front at +-63°', check => {
+test('crawl yaw: below ~4 km/h the heading may reach 30° (cap: more clips into the ground), easing to 20° by ~13 km/h (no snap); the 2.5D truck draws with the camera-facing side in front at +-30°', check => {
   const { phys, car } = make(flat('rock'), { x: 0, y: 0 });
   car.z = -1.1; car._lateralSync(); run(phys, 1);
   shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.4, steer: 1, fourWD: true });
   let ym = 0; run(phys, 6, () => { ym = Math.max(ym, car.getState().yaw); return car.getState().z < 1.2; });
   const S = car.steerCfg;
-  check('L- crawl at full lock: heading passes 40° (old cap 20°), never past crawlYaw', ym > 40 * Math.PI / 180 && ym <= S.crawlYaw + 1e-6, `max yaw ${n2(ym * 57.3)}°`);
-  // held at 60° and sped up: the cap closes at <= yawCapEase rad/s, heading eased in, ends at maxYaw
-  const p2 = make(flat('rock'), { x: 0, y: 0 }), c = p2.car; c.yaw = 1.05; c._lateralSync(); run(p2.phys, 0.5);
+  check('L- crawl at full lock: heading passes 25° (cap 20° at speed), never past crawlYaw 30°', ym > 25 * Math.PI / 180 && ym <= S.crawlYaw + 1e-6, `max yaw ${n2(ym * 57.3)}°`);
+  // held at 30° and sped up: the cap closes at <= yawCapEase rad/s, heading eased in, ends at maxYaw
+  const p2 = make(flat('rock'), { x: 0, y: 0 }), c = p2.car; c.yaw = 0.52; c._lateralSync(); run(p2.phys, 0.5);
   shiftTo(c, 'H'); Object.assign(c.controls, { range: 'H', throttle: 1, steer: 1, fourWD: true });
   let dMax = 0, y0 = c.yaw, vEnd = 0; run(p2.phys, 6, () => { dMax = Math.max(dMax, Math.abs(c.yaw - y0)); y0 = c.yaw; vEnd = c.getState().speed; });
-  check('speeding up with 60° of yaw: no heading snap (<= 0.6°/step), ends at the 20° limit', dMax < 0.6 * Math.PI / 180 && Math.abs(c.yaw) <= S.maxYaw + 1e-6, `max step ${n3(dMax * 57.3)}°, end yaw ${n2(c.yaw * 57.3)}° at ${n2(vEnd * 3.6)} km/h`);
+  check('speeding up with 30° of yaw: no heading snap (<= 0.6°/step), ends at the 20° limit', dMax < 0.6 * Math.PI / 180 && Math.abs(c.yaw) <= S.maxYaw + 1e-6, `max step ${n3(dMax * 57.3)}°, end yaw ${n2(c.yaw * 57.3)}° at ${n2(vEnd * 3.6)} km/h`);
   const R = P3R, ph = new PhysicsWorld(flat('rock')), v = new Vehicle(ph, CFG, { x: 0, y: 0 });
   R.setLevel({ ...ph.getStatic(), logDefs: [], bridges: [] }); R.setVehicle({ ...v.getShape(), paint: CFG.paint, look: CFG.look });
   const out = [];
-  for (const yw of [1.1, -1.1, 0.3]) {
+  for (const yw of [0.52, -0.52, 0.3]) {
     v.yaw = yw; v._lateralSync(); run(ph, 0.1); let err = null;
     try { R.draw({ vehicle: v.getState(), dyn: ph.getDynamic(), cam: '2.5D', dt: 1 / 60, info: { fps: 60, steps: 2, time: ph.time } }); } catch (e) { err = e; }
     const near = v.getState().wheels.find(w => w.lz > 0);
     out.push({ yw, err, farNear: R._farSide(near) });
   }
-  check('draws at +-63° without errors; the right-side tyres sort behind the body only when yawed past ~49° toward the far side',
-    out.every(o => !o.err) && !out[0].farNear && out[1].farNear && !out[2].farNear, out.map(o => `${o.yw}: ${o.err ? o.err.message : 'ok'} right-side far ${o.farNear}`).join(', '));
+  check('draws at +-30° without errors; the right-side tyres stay the near side (the ~49° far-side flip is past the cap)',
+    out.every(o => !o.err) && out.every(o => !o.farNear), out.map(o => `${o.yw}: ${o.err ? o.err.message : 'ok'} right-side far ${o.farNear}`).join(', '));
 });
 // ---- lip at an angle: a held heading of 30 / 45 / 60° into the near lip at crawl, every rig -----------------------------------
-test('lip at an angle: crawling into the lip with the heading held at 30 / 45 / 60°, every rig (L-, lockers): no jolt (drawn chassis accel < 25 m/s² before and while going over), no back-and-forth chatter, never stuck at the lip; it falls only with the centre >= tip.margin past the rim', check => {
+test('lip at an angle: crawling into the lip with the heading held at 15 / 22 / 30° (crawl cap 30°), every rig (L-, lockers): no jolt (drawn chassis accel < 25 m/s² before and while going over), no back-and-forth chatter, never stuck at the lip; it falls only with the centre >= tip.margin past the rim', check => {
   const RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id)), bad = [], rows = [];
-  for (const id of RIGS) for (const deg of [30, 45, 60]) {
+  for (const id of RIGS) for (const deg of [15, 22, 30]) {
     const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, VEHICLES[id]);
     car.z = 0.3; car.yaw = deg * Math.PI / 180; car._lateralSync(); run(phys, 0.5);
     shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.6, steer: 0, fourWD: true, lockF: true, lockR: true });

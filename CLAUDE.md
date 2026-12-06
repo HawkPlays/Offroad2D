@@ -47,7 +47,9 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for collisions across the trail.
 - `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before editing or adding a level.
 - `vehicles.md`: truck list, truck JSON, per-truck tuning, showroom. Read before editing or adding a truck.
+- `renderer-painter.md`: 2.5D depth-sorted painter and the full draw order. Read for any draw-order / occlusion work.
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay. Read for visual work.
 - `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD or input work.
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns. Read for sound work.
+- `tests-render.md`: render-angle harness (static + live phone-size checks). Read for render tests.
 - `tests.md`: test commands, filters, helpers, coverage, bot rules. Read before writing or running tests.

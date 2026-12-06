@@ -26,15 +26,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 - `cam '2.5D'`: screen = (x + z·cos30°, y − z·sin30°). 2D draws the surface under the near tyres.
 
 ## 2.5D painter's order
-- World-z slabs far→near (`_bounds`: berms, rut lanes, dy edges, `zZones` edges, truck planes; a bound within a tyre plane's lug margin is dropped). Fixed ±(edge + 0.3·bermW) zone-paint cutoff.
-- Slab top bilinear between `_prof`s; slab tops overlap ~1 px (no AA seams).
-- Truck via yawed affine `_tz(lz)`; tyres sheared by yaw+steer (hull of both sidewall ellipses; lugs = projected blocks, back half before the carcass + front half after); tyres sort at `_tyrePlane`; body plane = near face zc+B. `_farSide`: the camera-facing side flips past ~49° yaw toward the far side (crawl yaw): the right-side tyres then sort behind the body.
-- Edge lip (lip / barrier): its camera-facing side (near lip outer face, far lip inner face) is shaded `g.lipF` by FIXED z band (never the sub-slab slope); lit crest line + stones on the crest. `_lipOver` (after each tyre): if the crest is above the tread's near bottom edge on screen, the ridge from that edge to the ridge end is repainted (`_terrainSlab` + `_slabDetail`, x-range of the tyre) clipped to the tyre silhouette grown 8 cm: a tyre climbing the lip is hidden behind its crest instead of drawn through it. Surface = `laneOffset` = the collision profile.
-- Props redraw from za (never sliced): full only in their near-end slab; near the truck (`overlap` box test, `it.ks/ka`) one early full-depth redraw + scissored slab bands (`_cull`); depths behind drawn parts clip out their `hull`.
-- Bridge span planks (`once`, `GORGE`, `_plankFoot`) draw ONE pass at the first slab with a touching part; plank logs batched into 3–5 paths; one opaque deck polyline; rope rails sorted as planes at deck edges ±`dims.W`, drawn at ±(W−0.05) (near rail after all planks, far before); posts bound once (`_postBind`), snapped spans not drawn.
-- Riser shade per authored segment (`g.rise`) or any quad rising ≥ `FACE.steep` 1.2× its run; cross-wall shade only at slope > 0.6. Zone tints opaque hex-only (tops +12 % white).
-- Rising faces ≥ `FACE.min` 0.12 m → `_faceFx` dark foot + light crest. Rock faces = fractured ledges (`FRACT`).
-- Night order: scene (slabs far→near: terrain + `_faceCatch`, props, logs/rocks, truck parts) → water → fx → tint → LIGHT LAYER (`_atmoPost`, below) added `lighter` → feel → spotter. So no light pass is ever painted over a near prop, a near log end or a rock (render-angle checks c/d).
+- See `renderer-painter.md` (depth-sorted slabs, items, full draw order).
 
 ## Terrain look
 - `_wallDetail` (rock strata, pebbles, wet gloss), `_slabDetail` per surface, world-anchored (rock joints, gravel, mud sheen + puddles; NB `mix()` needs hex input), ford ripples + foam, rut sheen, `_roughDetail` (stones on lump crests, roots).

@@ -3,7 +3,7 @@
 Files: `engine/trail.js` (`TRAIL`), `engine/vehicle.js` (`DEFAULT_STEER`, per truck `steer {}`, `track?`), `engine/physics.js`.
 
 ## Model
-- Kinematic layer over planck x-y. `controls.steer` −1..1 → front angle (≤ `maxSteer`, `rack`) → bicycle yaw. Heading limit (physics `_lateral`, not the renderer): `crawlYaw` 65° at ≤ `crawlV0` 1 m/s drive (wheel) speed → `maxYaw` 20° by `crawlV1` 3 m/s (smoothstep). Closing, a side's limit first drops to the heading, then its rate builds at `yawCapAcc` 2 rad/s² up to `yawCapEase` 1 rad/s; if that would swing a tyre into something (`_zBlocked`) it waits a step. Never closes while tipping. No edge-specific cap: the lip itself resists (`_edgeTug`). Test 'crawl yaw'.
+- Kinematic layer over planck x-y. `controls.steer` −1..1 → front angle (≤ `maxSteer`, `rack`) → bicycle yaw. Heading limit (physics `_lateral`, not the renderer): `crawlYaw` 30° (cap: more yaw clips the truck into the ground) at ≤ `crawlV0` 1 m/s drive (wheel) speed → `maxYaw` 20° by `crawlV1` 3 m/s (smoothstep). Closing, a side's limit first drops to the heading, then its rate builds at `yawCapAcc` 2 rad/s² up to `yawCapEase` 1 rad/s; if that would swing a tyre into something (`_zBlocked`) it waits a step. Never closes while tipping. No edge-specific cap: the lip itself resists (`_edgeTug`). Test 'crawl yaw'.
 - Yaw rate lags the bicycle rate by `yawLag` 0.15 s (`yawRate`).
 - The heading turns about the REAR axle (`_rearLx`: z += −xr·Δsin yaw): rear tyres track inside, never swing out into walls/boulders.
 - z' = vx·tan yaw, no z clamp.

@@ -30,7 +30,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 //   tipH      centre-of-mass height for the edge tip-over (m): the truck pivots about the rim edge once its centre is past it
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 65 * DEG, crawlV0: 1.0, crawlV1: 3.0, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 30 * DEG, crawlV0: 1.0, crawlV1: 3.0, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
 // committed fall (after the tip-over, _lateral / _startFall): released at commit·rollMax of roll (far side rollMaxFar: tipping
 // away from the camera shows the underside -- less); the roll keeps its rate, then eases to a stop at rollMax (decel ≥ rollDecel
 // rad/s², a heavy truck drops nearly straight down tilted onto its side: the 2.5D frame can't draw a body rolled past ~60°).
