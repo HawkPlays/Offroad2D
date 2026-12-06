@@ -41,11 +41,14 @@
     import { TUNING } from './engine/tuning.js';
     import { Vehicle } from './engine/vehicle.js';
     import { Renderer } from './engine/renderer.js';
-    import { createHud, createMenu } from './engine/hud.js';
+    import { createHud, createMenu, overallDamage } from './engine/hud.js';
     import { createAudio } from './engine/audio.js';
     import { mergeManifest } from './engine/manifest.js';
+    import { setStrings } from './engine/strings.js';
     import { createImpactFx } from './engine/fx.js';
-    import { ControlLocks, UNLOCKS_KEY, allowedRigs, pickRig, startSelection, fuelRef } from './engine/levelx.js';
+    import { Save } from './engine/save.js';
+    import { RunRules, parOf, fuelTarget, runGoals, goalBits } from './engine/runrules.js';
+    import { ControlLocks, allowedRigs, pickRig, startSelection, fuelRef } from './engine/levelx.js';
 
     const impactFx = createImpactFx();
     const $ = id => document.getElementById(id);
@@ -55,11 +58,14 @@
       if (!cache.has(url)) cache.set(url, fetch(url, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); }));
       return cache.get(url).catch(e => { cache.delete(url); throw e; });
     };
-    const store = { get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
-                    set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} } };
+    // ONE versioned save (engine/save.js; localStorage adapter, cloud later): level stars + records, unlocks, kit uses, stats, settings.
+    // Old o2d.* keys are imported once and removed. `store` = the settings part (camera, HUD sizes, AUTO graphics, last level / truck).
+    const save = new Save();
+    const store = { get: k => save.setting(k), set: (k, v) => save.setSetting(k, v) };
     // explicit static manifest (static hosts have no directory listing): content.json, merged over engine/manifest.js FALLBACK_MANIFEST
     let manifest;
     try { manifest = mergeManifest(await json('./content.json')); } catch (_) { manifest = mergeManifest(null); }
+    try { setStrings(await json('./strings/en.json')); } catch (_) { setStrings(null); }   // world text (sign keys); missing = icon only
     // relative paths (GitHub Pages sub-path safe); listed file first, then the conventional <dir>/<id>.json
     const loadEntry = async (list, id, dir) => {
       const urls = [...new Set([(list.find(x => x.id === id) || {}).file, `${dir}/${id}.json`].filter(Boolean).map(f => './' + f.replace(/^\.?\//, '')))];
@@ -70,30 +76,26 @@
 
     const renderer = new Renderer($('game'));
     // AUTO graphics result per device (resolution step + ceiling, lite scenery, 30 fps cap): next launch starts there
-    try { localStorage.removeItem('o2d.gfx'); } catch (_) {}   // r17: old AUTO results came from the 90/120 Hz detection bug (stuck on LOW): forgotten
     try { renderer.autoMemory = JSON.parse(store.get('o2d.gfx2') || 'null'); } catch (_) {}
     renderer.onAutoMemory = m => store.set('o2d.gfx2', JSON.stringify(m));
     const audio = createAudio();
     let bridgeTip = false, tipped = new Set(), stageIdx = -1, prog = -1e9, stuckT = 0, phys = null, car = null, level = null, cfg = null, dyn, finished, throttle = 0, running = false, paused = false, cur = {};
     let failed = null;                                              // fell off the edge: { at (phys s), x, side, shown } -> LEVEL FAILED panel
     let broke = null;                                               // a bridge collapsed this run {x, y (deck)}
-    // per-level best times: localStorage 'o2d.bests' = { levelId: { time (s), vehicle (name) } }; corrupt / blocked storage -> {}
+    // per-level records + stars: save.js (best time, lowest fuel burned, lowest damage, 3 star goals per truck)
     const STUCK_S = 40;                                             // default seconds of TRYING (gas, engine on) without progress before a stage's stuck tip
-    const BEST_KEY = 'o2d.bests';
-    // level control locks (level `controls`, engine/levelx.js): locked at run start, unlocked by truck x; a completed level saves
-    // o2d.unlocksDone {levelId: true} and later plays ignore its `controls`
+    // level control locks (level `controls`, engine/levelx.js): locked at run start, unlocked by truck x; a completed level is saved
+    // as unlocked (save.unlocked) and later plays ignore its `controls`
     let locks = new ControlLocks(null);
-    // checkpoints (level `checkpoints` [{x}]): passing one snapshots the truck (x, unlocks, fuel, damage, 4WD / lockers, gear);
-    // HOLD RESET on such a level = respawn at the last one passed (or the spawn) with that snapshot; the level timer keeps running
-    let cps = [], cpIdx = -1, cpSnap = null;
-    const takeSnap = () => ({ car: car.checkpointState(), locked: locks.snapshot() });
-    const loadDone = () => { try { const d = JSON.parse(store.get(UNLOCKS_KEY) || '{}'); return d && typeof d === 'object' ? d : {}; } catch (_) { return {}; } };
-    const loadBests = () => { try { const b = JSON.parse(store.get(BEST_KEY) || '{}'); return b && typeof b === 'object' ? b : {}; } catch (_) { return {}; } };
+    // run rules (engine/runrules.js): checkpoint snapshots (passing one snapshots the truck + the control locks), RESET tap = field-repair
+    // kit (2 uses per run), HOLD RESET = respawn at the last checkpoint with the drivable floor (timer keeps running), TOW = next checkpoint
+    let rules = null;
     const hud = createHud($('hud'), {
-      onRecover: () => { if (!car) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
-        if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); } recoverRun(); },
-      onFailReset: () => { if (!car) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } failed = null; recoverRun(); },
-      onRestart: () => { if (!car) return; if (cps.length && !broke && !finished) { respawnCheckpoint(); return; } start(); hud.toast(T.restart); },
+      onRecover: () => { if (!car || !rules) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
+        if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); if (!rules.kitLeft) { respawnCheckpoint(); return; } } recoverRun(); },
+      onFailReset: () => { if (!car || !rules) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } failed = null; if (!rules.kitLeft) { respawnCheckpoint(); return; } recoverRun(); },
+      onTow: () => { if (!car || !rules || !rules.canTow() || finished || broke) return; if (failed) { failed = null; hud.hideFinish(); } towRun(); },
+      onRestart: () => { if (!car || !rules) return; if (rules.cps.length && !broke && !finished) { respawnCheckpoint(); return; } start(); hud.toast(T.restart); },
       onPlayAgain: () => start(),
       onNext: () => { const id = nextLevel(); if (id) launch({ level: id, vehicle: cur.vehicle }); },
       onMenu: () => openMenu(),
@@ -124,41 +126,43 @@
       hud.setRig(cfg);                                              // per-rig steering wheel art (look.style) + badge tint
       renderer.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });   // optional JSON paint {body, bed, frame, trim, accent} + render-only look {}
     }
-    // RESET tap: recovery itself is unlimited, but the FIELD REPAIR kit (heals REPAIR.heal of body / shock / axle-stress damage;
-    // snapped axles stay) recharges REPAIR.cool s of run time after use -> spamming RESET can't heal the truck back to new.
-    // Ready at the start of every run; not spent when there is nothing to fix. Hold RESET (restart) still repairs fully.
-    const REPAIR = { cool: 120, heal: 0.6 };
-    let repairAt = 0;
+    // RESET tap = FIELD REPAIR kit: recover (flipped / stuck / off the edge) + heal TUNING.run.heal of body / shock / axle-stress damage
+    // (a snapped shaft stays: respawn mends it). TUNING.run.kitMax (2) uses per run, kept across respawns; at 0 the tap does nothing.
     function recoverRun() {
-      const h = car.getState().hardcore, hurt = (h.body || 0) + Math.max(0, ...(h.shock || [0])) + Math.max(0, ...(h.axleStress || [0])) > 0.02;
-      const ready = phys.time >= repairAt, fix = ready && hurt;
-      car.recover(0.9, fix ? REPAIR.heal : 0);
-      if (fix) repairAt = phys.time + REPAIR.cool;
+      if (!rules.useKit()) return;
+      save.addKitUse(cur.level);
       stuckT = 0; audio.reset();
-      // icon toasts: recovered (truck lifted) · + field repair (wrench +, −60 %) · kit recharging (wrench + hourglass, seconds left)
-      hud.toast(fix ? { icon: 'wrench', badge: 'plus', val: `−${Math.round(REPAIR.heal * 100)}%`, tone: 'good', label: 'recovered · field repair' }
-        : ready || !hurt ? T.recover : { icon: 'recover', badge: 'wait', val: `${Math.ceil(repairAt - phys.time)}s`, label: 'recovered · repair kit recharging' });
+      hud.setKits(rules.kitLeft, rules.kitMax);
+      hud.toast({ icon: 'wrench', badge: 'plus', val: `${rules.kitLeft}/${rules.kitMax}`, tone: 'good', label: 'recovered · field repair' });
     }
-    function respawnCheckpoint() {                                  // hold RESET on a checkpoint level (timer keeps running)
-      const S = cpSnap;
+    function respawnCheckpoint() {                                  // hold RESET: last checkpoint (or the spawn) + drivable floor; timer keeps running
       if (failed) { failed = null; hud.hideFinish(); }
-      locks.restore(S.locked); hud.setLocked(locks.snapshot());     // unlocks survive the respawn
-      car.respawn(S.car, S.spawn ? level.spawn.x : S.car.x);
+      const S = rules.respawn();
+      locks.restore(S.extra.locked); hud.setLocked(locks.snapshot());   // unlocks survive the respawn
       hud.setDrive(S.car);
       prog = -1e9; stuckT = 0; audio.reset();
       renderer.clearFx?.();
+      save.bump('respawns');
       hud.toast({ icon: 'reset', badge: 'flag', label: 'back to checkpoint' });
     }
+    function towRun() {                                             // hold TOW: next checkpoint + drivable floor; voids the par star; fee hook (0 now)
+      const t = rules.tow(); if (!t) return;
+      hud.setDrive(rules.snap.car);
+      prog = -1e9; stuckT = 0; audio.reset();
+      renderer.clearFx?.(); renderer.checkpointPass?.(rules.cpIdx);
+      save.bump('tows'); if (t.fee) save.bump('towFees', t.fee);
+      hud.toast({ icon: 'tow', badge: 'flag', label: 'towed to checkpoint' });
+    }
     function start() {
-      repairAt = 0;
       hud.resetControls();                                          // every run / truck change starts 2WD · H · lockers open (before the first tick syncs controls)
-      locks = new ControlLocks(level.controls, !!loadDone()[cur.level]);
+      locks = new ControlLocks(level.controls, save.unlocked(cur.level));
       hud.setLocked(locks.snapshot());                              // dims locked controls; forces any engaged one off (safety)
       build();
       locks.enforce(car.controls);
-      cps = (level.checkpoints || []).filter(c => Number.isFinite(c.x)).map(c => ({ x: c.x })).sort((a, b) => a.x - b.x);
-      cpIdx = -1; cpSnap = cps.length ? { ...takeSnap(), spawn: true } : null;   // nothing passed yet: back to the spawn
-      renderer.setCheckpoints?.(cps);
+      rules = new RunRules(level, car, { getExtra: () => ({ locked: locks.snapshot() }) });   // snapshot at the spawn: nothing passed yet
+      renderer.setCheckpoints?.(rules.cps);
+      hud.setKits(rules.kitLeft, rules.kitMax); hud.setTow(rules.canTow());
+      save.bump('runs');
       finished = false; failed = null; broke = null; bridgeTip = false; tipped.clear(); throttle = 0; stageIdx = -1; prog = -1e9; stuckT = 0;
       hud.hint('');
       hud.hideFinish();
@@ -295,11 +299,11 @@
       hud.toast({ icon: ATMO_ICON[renderer.atmoName] || 'sun', label: `${cur.levelName} · ${renderer.atmoName}` }, 2000);   // time of day
     }
     const nextLevel = () => { const L = manifest.levels, i = L.findIndex(l => l.id === cur.level); return i >= 0 && i + 1 < L.length ? L[i + 1].id : null; };
-    menu.setBests?.(loadBests());
+    menu.setBests?.(save.bests());
     document.body.classList.add('menu-open');
     preview(menu.selection);
     function openMenu() { running = false; hud.pause(false); audio.setMuted(true);   // menu / showroom: silent (tick re-applies MUTE on START)
-      hud.hideFinish(); menu.setBests?.(loadBests()); menu.show(); document.body.classList.add('menu-open'); preview(menu.selection); }
+      hud.hideFinish(); menu.setBests?.(save.bests()); menu.show(); document.body.classList.add('menu-open'); preview(menu.selection); }
 
     addEventListener('resize', () => renderer.resize());
     addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 250));
@@ -408,7 +412,8 @@
         return;
       }
       { const nu = locks.update(v.x); if (nu.length) hud.unlock(nu); }   // level control unlocks: the first frame the truck's centre passes x
-      while (cpIdx + 1 < cps.length && v.x >= cps[cpIdx + 1].x) { cpIdx++; cpSnap = takeSnap(); renderer.checkpointPass?.(cpIdx); }   // checkpoint passed: snapshot + flag flash
+      for (const i of rules.update(v.x)) renderer.checkpointPass?.(i);   // checkpoint passed: snapshot + flag flash
+      hud.setTow(rules.canTow());
       // range shifts commit only when stopped: the HUD gate pulses slightly red while v.pendingRange is set (no toast)
       // stages: crossing a stage post = flag + number toast; tutorial (level01) stages glow the controls they need
       // (stage.glow; already-on toggles skipped); a legacy text hint still shows as a banner
@@ -429,27 +434,25 @@
       const trying = (car.controls.throttle || 0) > 0.25 && car.engineRunning();
       if (v.x > prog + 0.5) { prog = v.x; stuckT = 0; } else if (trying) stuckT += dt;
       const cst = stg[stageIdx];
-      hud.setRepair?.(1 - Math.max(0, repairAt - phys.time) / REPAIR.cool);
+      hud.setKits(rules.kitLeft, rules.kitMax);
       hud.setRunInfo(`${cur.levelName} · ${cst ? cst.name || 'STAGE ' + (stageIdx + 1) : 'START'} · ${cur.vehicleName}`);
       if (!finished && cst && cst.stuck && !tipped.has(stageIdx) && stuckT > (cst.stuckAfter ?? STUCK_S)) { hud.hint(cst.stuck, 7000); stuckT = 0; tipped.add(stageIdx); }
       if (v.y < (level.bottom ?? -30) - 5) { car.reset(); hud.resetControls(); stageIdx = -1; prog = -1e9; stuckT = 0; audio.reset(); hud.toast(T.bounds); }
       if (!finished && level.finish && v.x > level.finish.x) {
         finished = true;
         audio.jingle?.('finish', s.mute);
-        if (level.controls) { const d = loadDone(); if (!d[cur.level]) { d[cur.level] = true; store.set(UNLOCKS_KEY, JSON.stringify(d)); } }   // replay: controls unlocked from the start
-        const t = phys.time - car.refuelTime, bests = loadBests(), prev = bests[cur.level], isNew = !prev || t < prev.time;   // level timer: refuel stops excluded
+        if (level.controls) save.unlock(cur.level);                 // replay: controls unlocked from the start
+        const t = phys.time - car.refuelTime, prev = save.level(cur.level).time ?? null, isNew = prev == null || t < prev;   // level timer: refuel stops excluded
         hud.hint('');
         const entry = manifest.levels.find(l => l.id === cur.level) || {};
-        // par: level `par` (s) if set, else trail length / 1.2 m/s
-        const sc = hud.showFinish({ time: t, par: level.par ?? (level.finish.x - level.spawn.x) / 1.2, level: entry.name || level.name, vehicle: cur.vehicleName,
-          best: { isNew, prev: prev ? prev.time : null }, fuel: v.fuel, tank: phys.tank, burned: car.fuelUsed, fuelRef: fuelRef(level),
+        // stars = 3 own goals (finish, fuel burned <= target, under par; a tow voids par); the 1000-pt score is a record only
+        const goals = runGoals({ time: t, par: parOf(level), burned: car.fuelUsed, target: fuelTarget(level), towed: rules.towed, dry: !!v.hardcore.dry });
+        const sc = hud.showFinish({ time: t, par: parOf(level), goals, level: entry.name || level.name, vehicle: cur.vehicleName,
+          best: { isNew, prev }, fuel: v.fuel, tank: phys.tank, burned: car.fuelUsed, fuelRef: fuelRef(level),
           hardcore: v.hardcore, hasNext: !!nextLevel() });
-        const vs = { ...(prev?.vs || {}) }, pv = vs[cur.vehicle] || 0;           // stars/score are kept per truck (vs = {vehicleId: score})
-        if (sc.total > pv) vs[cur.vehicle] = sc.total;
-        if (isNew || !prev || sc.total > pv) {                                     // best time (+ its truck) and per-truck best score
-          bests[cur.level] = isNew ? { time: t, vehicle: cur.vehicleName, score: Math.max(sc.total, prev?.score || 0), vs } : { ...prev, vs };
-          store.set(BEST_KEY, JSON.stringify(bests)); menu.setBests?.(bests);
-        }
+        save.record(cur.level, { vehicle: cur.vehicle, vehicleName: cur.vehicleName, time: t, burned: car.fuelUsed, damage: overallDamage(v.hardcore), score: sc.total, bits: goalBits(goals) });
+        save.bump('finishes');
+        menu.setBests?.(save.bests());
       }
       if (dt > 0) fps += (1 / dt - fps) * 0.05;
       renderer.draw({ vehicle: v, dyn: phys.getDynamic(dyn), debug: s.debug, cam: s.cam, dt, spot: finished ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge, physMs: pm.ema, physPeak: pm.peak } });

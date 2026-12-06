@@ -16,6 +16,7 @@
 - `engine/vehicle.js` truck, drivetrain, hardcore rules, steering (drivetrain.md, steering-trail.md).
 - `engine/tuning.js` `TUNING` = the single tuning object (physics-tuning.md).
 - `engine/renderer.js`, `fx.js`, `lights.js`, `spotter.js`, `rough.js` (renderer.md).
+- `engine/save.js`, `runrules.js`, `actions.js` (no DOM; save.md).
 - `engine/hud.js`, `icons.js`, `haptics.js`, `tilt.js`, `wheels.js` (ui.md).
 - `engine/audio.js` (audio.md).
 - `engine/levelx.js` level-system keys (level-format.md).
@@ -41,17 +42,15 @@
   - Vehicle `RECOVER`: z back on the trail (±half), upright on the local grade (≤ `maxGrade` 0.6 rad) with the wheels down `lift` 0.12 m above the highest surface under the footprint (`_topAt`: ground + zone steps, rock polygons, logs / boulders, an intact bridge deck), zero motion, engine started (unless dry).
   - Footprint within `margin` 0.35 m of a log / boulder / wall shelf it overlaps in z → first backs off along the trail in 0.25 m steps ≤ 8 m (never onto a bridge span / before spawn) to clear ground, else recovers in place.
   - `grace` 1.5 s after any recover = no impact damage / crash stall. Without it, lifting onto the boulder it hung on slammed it back down (+0.16 body per tap). Tests 'recover on a boulder', 'RESET tap'.
-  - Recovery is unlimited. Recover keeps damage and fuel.
-- FIELD REPAIR (`REPAIR`): heals 0.6 of body/shock/axle-stress (snapped axles stay). Ready at run start, recharges `REPAIR.cool` 120 s of run time after use, not spent with nothing to fix. RESET border amber + fill bar while charging (`hud.setRepair(f)`).
+  - Recovery = the RESET-tap field-repair kit: 2 uses per run (`RunRules.useKit`, save.md), 0 = nothing. Recover keeps damage and fuel.
+- FIELD REPAIR kit: each use heals `TUNING.run.heal` 0.6 of body/shock/axle-stress (snapped axles stay); count on the RESET icon (`hud.setKits`).
 - HOLD RESET = restart (`reset()`: full repair, refuel). On a level with `checkpoints` hold = respawn at the last checkpoint (level-format.md).
 - No other full restart besides the FINISH/FAILED panels and MENU → LEVELS → START.
 - `fell-off` → camera follows, failed panel after 1.6 s (`audio.jingle('fail')`, physics frozen).
 - Bridge collapse: truck 2.2 m under the deck = LEVEL FAILED 'THE BRIDGE COLLAPSED'; RESET/RETRY restart.
 
-## Storage (localStorage)
-- `o2d.bests` `{levelId: {time, vehicle, score, vs {vehicleId: score}}}`. Stars are PER TRUCK: the menu strip reads `vs[selected truck]` via `repaintStars()`, re-run on truck pick. Old entries without `vs` show their stars on every truck.
-- Menu cards: vertical 3-star strip at each level card's right edge (`.card-stars`, `starsOf(best score)`; old time-only bests = 1, unplayed = empty outlines). FINISH shows NEW BEST!; par = level `par` s.
-- `o2d.cam` camera mode, `o2d.ui` HUD settings, `o2d.gfx2` AUTO graphics memory, `o2d.unlocksDone` completed control-lock levels.
+## Storage
+- Everything is in ONE versioned save, `engine/save.js` (docs/save.md): per-level stars (3 goals per truck) + records (best time, lowest fuel burned, lowest damage, score), unlocks, kit uses, stats counters, settings (camera, HUD sizes, AUTO graphics, last level / truck). Old `o2d.*` keys are migrated once. Menu cards: vertical 3-star strip (`.card-stars`, `save.bests()` stars of the selected truck, `repaintStars()`); FINISH shows NEW BEST!.
 
 ## Builds
 - `playtest` branch = main + `tools/make-playtest.sh` (no DEBUG, no 2D camera, dev folders stripped).

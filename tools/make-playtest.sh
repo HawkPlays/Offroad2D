@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run in a checkout of main's files: strips DEBUG + 2D camera + dev folders (tests, tools, refs, docs) for the playtest branch.
 set -e
-rm -rf tests tools refs docs CLAUDE.md
+rm -rf tests tools refs docs CLAUDE.md   # all other dirs (engine/, strings/, levels/...) ship by default
 python3 - <<'PY'
 import re
 h='engine/hud.js'; s=open(h).read()

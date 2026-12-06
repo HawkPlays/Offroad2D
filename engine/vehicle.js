@@ -128,6 +128,17 @@ const freshDamage = () => ({
   off: true, stalled: false, lug: 0, bog: 0, trans: 0, transHot: false, crank: 0, body: 0, shock: [0, 0, 0, 0], rolled: false, misfire: false, fuel: 1, dry: false,
 });
 
+/** Drivable floor (respawn / tow): clears what blocks driving (snapped shafts, shaft / heat state, dry tank) and caps body + shock
+ *  damage at `floor.damage`; raises fuel to `floor.fuel` (never lowers). Plain hc values, no physics. Damage below the cap stays. */
+export function applyDriveFloor(hc, floor = {}) {
+  const cap = floor.damage ?? 0.5;
+  hc.axleBroken = [false, false]; hc.axle = [0, 0];
+  hc.xfer = 0; hc.xferHot = false; hc.engine = 0; hc.engineHot = false; hc.trans = 0; hc.transHot = false; hc.misfire = false; hc.bog = 0;
+  hc.body = Math.min(hc.body || 0, cap); hc.shock = (hc.shock || [0, 0, 0, 0]).map(v => Math.min(v, cap));
+  hc.fuel = Math.min(1, Math.max(hc.fuel ?? 1, floor.fuel ?? 0)); hc.dry = hc.fuel <= 0;
+  return hc;
+}
+
 // ---------------------------------------------------------------------------------------------
 // DrivelineJoint: engine motor + transfer case + axle differentials solved INSIDE the planck
 // velocity solver, so torque split reacts to tyre friction within the same step.
@@ -1014,10 +1025,12 @@ export class Vehicle {
 
   /** Respawn at x (default the snapshot's) with snapshot s restored exactly: on the ground, mid-lane (z 0), zero velocity, level
    *  with the local grade; impact damage / crash stalls suppressed for RECOVER.grace s (as recover()). The engine is always
-   *  running afterwards (startEngine: no crank, no hard-start rolls), unless the restored tank is dry. */
-  respawn(s, x = s.x) {
+   *  running afterwards (startEngine: no crank, no hard-start rolls), unless the restored tank is dry. `floor` {damage, fuel} =
+   *  drivable floor (applyDriveFloor) on top of the snapshot (runrules.js). */
+  respawn(s, x = s.x, floor = null) {
     const hc = this.hc;
     for (const k in s.hc) hc[k] = Array.isArray(s.hc[k]) ? s.hc[k].slice() : s.hc[k];
+    if (floor) applyDriveFloor(hc, floor);                            // drivable floor: fixed BEFORE the engine starts
     if (!this.startEngine() && !hc.off) this._stall('fuel');          // always respawns RUNNING (no key turn); a dry tank stays dead
     const c = this.controls;
     c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.range = s.range; if (s.gate != null) c.gate = s.gate;

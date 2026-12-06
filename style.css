@@ -69,10 +69,7 @@ html, body {
 .btn.on { background: var(--glass-on); border-color: #ffd65a; color: #fff; }
 .btn.menu.on { background: rgba(255, 170, 60, 0.35); }
 .btn.reset.on { background: rgba(90, 220, 130, 0.35); transform: scale(0.96); }
-/* field repair recharging: RESET border dims amber, a thin bar fills along the bottom (--rep 0..1) */
 .btn.reset { position: relative; overflow: hidden; }
-.btn.reset.charging { border-color: rgba(255, 190, 80, 0.6); }
-.btn.reset.charging::after { content: ''; position: absolute; left: 14%; bottom: 4px; height: 3px; width: calc(72% * var(--rep, 1)); border-radius: 2px; background: rgba(255, 200, 90, 0.85); }
 /* pedals: tall glass pads; analog vertical slide (bottom ~18 % -> top 100 %); .pedal-fill scaleY = applied level (touch or key) */
 /* GPU stale-tile artifacts (Brave/Android, no backdrop blur any more): every per-frame change is a compositor-only transform
    on its OWN layer (fill, knob, sync ring); nothing repaints the semi-transparent pads each frame (partial re-raster of a
@@ -819,7 +816,6 @@ body.menu-open #hud.paused { z-index: 11; }
 .btn.key.run { border-color: #c99a48; } .btn.key.run .ks-ring { stroke: rgba(110, 230, 150, 0.85); }
 .btn.tog.on { border-color: rgba(214, 172, 96, 0.85); }
 .btn.locks.on { border-color: rgba(214, 172, 96, 0.85); }
-.btn.small.reset.charging { border-color: rgba(255, 190, 80, 0.75); }
 .btn.steer { background: var(--metal); }
 
 /* ---- Part 1 drivetrain cues (compositor-only: opacity / transform animations, no per-frame repaints) ---- */
@@ -838,3 +834,10 @@ body.menu-open #hud.paused { z-index: 11; }
 .shifter.blocked .sh-pulse { animation: o2d-shblock 0.6s ease-out 1; }
 @keyframes o2d-shblock { 0% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .btn.locks.auto .lk-pad, .btn.locks.auto .lk-w, .btn.locks.auto .lk-ax, .btn.tog.pend::after { animation: none; opacity: 0.55; } }
+
+/* field-repair kit count on the RESET icon (small number, bottom-right); 0 = dimmed. TOW: same size, amber, only with a next checkpoint */
+.btn.reset .kit-n { position: absolute; right: 5px; bottom: 2px; font: 700 11px/1 sans-serif; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
+.btn.reset.empty { opacity: 0.4; border-color: rgba(160, 160, 160, 0.5); }
+.btn.small.tow { min-width: 0; width: clamp(44px, 11vmin, 56px); padding: 0; border-color: rgba(255, 190, 80, 0.75); }
+.btn.small.tow .ic { color: #ffd890; }
+.btn.small.tow.on { background: rgba(255, 190, 80, 0.35); transform: scale(0.96); }

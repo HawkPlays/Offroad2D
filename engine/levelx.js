@@ -174,16 +174,24 @@ export function buildProps(level) {
 }
 
 //   edges     [{x0, x1, side near|far|both (both), type lip|shoulder|barrier|cliff}]  trail edge profile + hold (trail.js, TUNING.edges)
-//   signs [{x, layer edgeFar | far, icon, text?}]  in-world signposts (visual only; separate from the STAGE n `stages` posts):
-//   wooden post + board, icon from the paintIcon set (engine/icons.js ICONS), optional text <= 12 uppercase characters
+//   signs [{x, layer edgeFar | far, icon, key?}]  in-world signposts (visual only; separate from the STAGE n `stages` posts):
+//   wooden post + board, icon from the paintIcon set (engine/icons.js ICONS), optional text = strings/en.json[key] (engine/strings.js),
+//   <= SIGN_TEXT_MAX uppercase characters. Literal `text` on a sign is not allowed (language pack).
 export const SIGN_LAYERS = ['edgeFar', 'far'];
-/** Content validator for level `signs`: [{x, ok, why[]}] (icons = the ICONS map). */
-export function checkSigns(level, icons) {
+export const SIGN_TEXT_MAX = 12;
+/** Content validator for level `signs`: [{x, ok, why[]}] (icons = the ICONS map; strings = the key -> text table, checked when given). */
+export function checkSigns(level, icons, strings = null) {
   return (level.signs || []).map(g => {
     const why = [];
     if (!Number.isFinite(g.x)) why.push('x');
     if (!icons || !icons[g.icon]) why.push(`icon ${g.icon}`);
-    if (g.text != null && (typeof g.text !== 'string' || g.text.length > 12 || g.text !== g.text.toUpperCase())) why.push(`text ${g.text}`);
+    if (g.text != null) why.push('literal text (use key)');
+    if (g.key != null) {
+      const t = strings ? strings[g.key] : undefined;
+      if (typeof g.key !== 'string') why.push(`key ${g.key}`);
+      else if (strings && typeof t !== 'string') why.push(`key ${g.key} missing`);
+      else if (strings && (t.length > SIGN_TEXT_MAX || t !== t.toUpperCase())) why.push(`text ${t}`);
+    }
     if (!SIGN_LAYERS.includes(g.layer)) why.push(`layer ${g.layer}`);
     return { x: g.x, ok: !why.length, why };
   });

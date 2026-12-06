@@ -868,7 +868,7 @@
    "x": 92,
    "layer": "edgeFar",
    "icon": "fourWD",
-   "text": "4WD"
+   "key": "sign.4wd"
   },
   {
    "x": 47,

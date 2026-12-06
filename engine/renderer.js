@@ -6,6 +6,7 @@ import { TRAIL, laneOffset, rutAt, laneZ, zoneAtZ, edgeTypeAt, edgeHasLip } from
 import { Spotter } from './spotter.js';
 import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
+import { str } from './strings.js';
 import { roughAt } from './rough.js';
 import { buildProps, PROP_KINDS } from './levelx.js';
 import { springStep, omegaForLag, lookAhead, squashTarget, createBodyFx, anchorLook, winchAnchor } from './fx.js';
@@ -338,7 +339,7 @@ export class Renderer {
     this.water = (level.water || []).map(q => ({ ...q }));          // spec-00 level water bands {x0, x1, y}
     this.props = buildProps(level);                                   // spec-00 decorative props (visual only), sorted by x
     for (const p of this.props) this._propInit(p);
-    this.signs = (level.signs || []).filter(g => Number.isFinite(g.x)).map(g => ({ x: g.x, layer: g.layer === 'far' ? 'far' : 'edgeFar', icon: g.icon, text: g.text ? String(g.text).slice(0, 12).toUpperCase() : '' }));
+    this.signs = (level.signs || []).filter(g => Number.isFinite(g.x)).map(g => ({ x: g.x, layer: g.layer === 'far' ? 'far' : 'edgeFar', icon: g.icon, text: str(g.key).slice(0, 12).toUpperCase() }));
     this.showroom = false; this._xfT = null;
     this.dirt = 0;                                                   // every run starts with a clean, glossy truck
     this._catch = null;                                              // headlight catch filter restarts

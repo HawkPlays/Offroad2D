@@ -8,6 +8,7 @@ import { createHaptics, hapticsSupported, HAPTIC_LEVELS } from './haptics.js';
 import { wheelSvg } from './wheels.js';
 import { TILT, TiltFilter, upFromEuler, tiltSteer } from './tilt.js';
 import { TUNING } from './tuning.js';
+import { createActions } from './actions.js';
 export { tiltRoll, screenRoll, tiltSteer } from './tilt.js';
 
 const MOMENTARY = [
@@ -67,7 +68,7 @@ export function overallDamage(h) {   // permanent damage only (axle STRESS comes
  *  (1 - fuel BURNED / fuelRef: refuelling or a repair refill never buys points back; fuelRef = levelx fuelRef, a tank per 245 m,
  *  default the starting tank) + CONDITION 300 (1 - overallDamage). Stars: >= 850 three, >= 650 two, else one. All inputs plain
  *  numbers (s, tank fractions). Legacy callers without `burned` score tank - fuel. */
-/** Stars for a score total (/1000): ≥850 3, ≥650 2, else 1 (a finished run always earns one). */
+/** Legacy stars for a score total (/1000): ≥850 3, ≥650 2, else 1. Real stars = three goals (runrules.js runGoals); the score is a record only. */
 export const starsOf = total => total >= 850 ? 3 : total >= 650 ? 2 : 1;
 
 export function scoreRun({ time, par, burned, fuel = 1, tank = 1, fuelRef, damage = 0 }) {
@@ -79,7 +80,7 @@ export function scoreRun({ time, par, burned, fuel = 1, tank = 1, fuelRef, damag
 
 /**
  * @param root     container element (positioned over the canvas)
- * @param handlers { onRecover(), onRestart(), onPlayAgain(), onMenu() (level select), onPause?(paused), active?() (false: keydowns ignored), cam? '2.5D'|'2D', onCam?(mode),
+ * @param handlers { onRecover() (RESET tap = field-repair kit), onRestart() (RESET hold), onTow() (TOW hold), onPlayAgain(), onMenu() (level select), onPause?(paused), active?() (false: keydowns ignored), cam? '2.5D'|'2D', onCam?(mode),
  *                   ui? {steer, wheel, gas, brake} (saved sizes), onUi?(ui), onVolume?(vols), onShift?(kind 'tick'|'drive'|'key', info) }   (onPlayAgain falls back to onRestart)
  * @returns { state, resetControls(), update(vehicleState), toast(text), hint(text, ms?), showFinish(run), hideFinish(),
  *            pause(open?), paused, ui, dodge {top, right} (left-cluster box, CSS px, for the debug overlay), destroy() }
@@ -155,17 +156,17 @@ export function createHud(root, handlers = {}) {
     tut.delete(id); for (const el of tutEl(id)) el?.classList.remove('tut');
   }
   // reset: tap = recover in place, hold 0.8 s = restart level
-  const reset = iconBtn(mk('btn small reset', '', zones.tl), 'reset', 'recover (tap) · restart (hold)');
-  let resetTimer = null, resetFired = false;
-  holdButton(reset, down => {
-    if (down) {
-      resetFired = false;
-      resetTimer = setTimeout(() => { resetFired = true; reset.classList.remove('on'); handlers.onRestart && handlers.onRestart(); }, 800);
-    } else {
-      clearTimeout(resetTimer);
-      if (!resetFired) handlers.onRecover && handlers.onRecover();
-    }
-  });
+  // input action layer (actions.js): buttons / keys -> named actions; the glue's handlers subscribe to the names
+  const act = createActions();
+  act.on('kit', () => handlers.onRecover?.());
+  act.on('restart', () => { reset.classList.remove('on'); handlers.onRestart?.(); });
+  act.on('tow', () => { tow.classList.remove('on'); handlers.onTow?.(); });
+  const reset = iconBtn(mk('btn small reset', '', zones.tl), 'reset', 'field repair (tap) · restart at checkpoint (hold)');
+  const kitN = mk('kit-n', '', reset, 'span');                    // uses left (small number on the icon); 0 = icon dimmed, tap does nothing
+  holdButton(reset, down => { if (down) act.press('reset'); else act.release('reset'); });
+  const tow = iconBtn(mk('btn small tow', '', zones.tl), 'tow', 'tow to the next checkpoint (hold)');   // shown only when a next checkpoint exists
+  tow.style.display = 'none';
+  holdButton(tow, down => { if (down) act.press('tow'); else act.release('tow'); });
 
   on(menuBtn, 'pointerup', e => { e.preventDefault(); setPause(!paused); });
   for (const t of TOGGLES) {
@@ -1021,7 +1022,7 @@ export function createHud(root, handlers = {}) {
     if (e.code === 'KeyQ') stepRange(-1);
     if (e.code === 'KeyZ') stepRange(1);
     if (e.code === 'KeyK' || e.code === 'KeyI') turnKey();
-    if (e.code === 'KeyR') (e.shiftKey ? handlers.onRestart : handlers.onRecover)?.();
+    if (e.code === 'KeyR' || e.code === 'KeyT') act.key(e.code, e.shiftKey, true);
     if (e.code === 'Enter' || e.code === 'NumpadEnter') playAgain();
     if (e.code === 'KeyN' && finishShown() && !finishEl.classList.contains('failed') && !fNext.classList.contains('dis')) { hideFinish(); handlers.onNext?.(); }
   });
@@ -1033,6 +1034,7 @@ export function createHud(root, handlers = {}) {
   });
   on(window, 'keyup', e => {
     if (e.code === 'KeyH') setHorn('key', false);
+    if (e.code === 'KeyT') act.key('KeyT', false, false);
     if (e.key === 'Meta' || e.key === 'OS') { releaseKeys(); return; }
     const mom = momOf(e.code);
     if (mom) keyHold(mom.id, e.code, false);
@@ -1173,10 +1175,14 @@ export function createHud(root, handlers = {}) {
     },
     toast,
     /** Top-centre run label (plain text; '' hides). */
-    /** RESET button field-repair charge 0..1 (1 = kit ready: green; recharging: a fill bar under the label). */
     /** Per-rig steering wheel art + badge tint (vehicle look.style, paint.body). */
     setRig(cfg = {}) { setRig(cfg.look?.style, cfg.paint?.body); },
-    setRepair(f = 1) { const q = Math.round(Math.max(0, Math.min(1, f)) * 50) / 50; if (q !== reset._rep) { reset._rep = q; reset.style.setProperty('--rep', q); reset.classList.toggle('charging', q < 1); } },
+    /** RESET field-repair kit: `left` of `max` uses (small count on the icon; 0 = dimmed, the tap does nothing). */
+    setKits(left, max = left) { const k = `${left}/${max}`; if (reset._k === k) return; reset._k = k; kitN.textContent = String(left); reset.classList.toggle('empty', left <= 0); reset.dataset.kits = String(left); },
+    /** TOW button: shown only while the level has a next checkpoint to tow to. */
+    setTow(offered) { const o = !!offered; if (tow._o === o) return; tow._o = o; tow.style.display = o ? '' : 'none'; },
+    /** Input action layer (actions.js): on('kit' | 'restart' | 'tow', fn), press / release / key. */
+    actions: act,
     setRunInfo(t = '') { if (runInfo.textContent !== t) runInfo.textContent = t; },
     /**
      * Finish screen. run = { time (s, refuel stops excluded), par? (s), level?, vehicle?, best? { isNew, prev (s) | null }, fuel, tank?,
@@ -1206,14 +1212,17 @@ export function createHud(root, handlers = {}) {
       fStats.style.setProperty('--n', cn[1] ? 4 : 3);
       set(tCans, 'can', `${cn[0]}/${cn[1]}`, cn[0] ? ['plus', `${Math.round((run.canFuel || 0) * 100)}%`] : null, cn[1] && cn[0] === cn[1] ? 3 : 0);
       setT = set;
+      const gl = run.goals, earned = gl ? [gl.finish, gl.fuel, gl.par] : null;     // stars = 3 own goals: finish, fuel target, under par (score = record only)
+      if (earned) sc.stars = earned.filter(Boolean).length;
       scV.textContent = String(sc.total);
       // stars pop in one at a time (CSS .pop, staggered); each earned star = one crisp haptic tick
       scStars.textContent = ''; scStars.dataset.n = sc.stars;
       starT.forEach(clearTimeout); starT.length = 0;
       for (let i = 0; i < 3; i++) {
-        const st = mk('st' + (i < sc.stars ? ' on' : ''), i < sc.stars ? '★' : '☆', scStars, 'span');
+        const got = earned ? !!earned[i] : i < sc.stars;
+        const st = mk('st' + (got ? ' on' : ''), got ? '★' : '☆', scStars, 'span');
         st.style.setProperty('--i', i);
-        if (!fail && i < sc.stars) starT.push(setTimeout(() => buzz('star'), 380 + 260 * i));
+        if (!fail && got) starT.push(setTimeout(() => buzz('star'), 380 + 260 * i));
       }
       scB.innerHTML = [['clock', sc.time], ['pump', sc.fuel], ['wrench', sc.condition]].map(([ic, n]) => `<span>${svg(ic)}${n}</span>`).join('');
       fNext.classList.toggle('dis', !run.hasNext);
@@ -1449,9 +1458,8 @@ export function createMenu(root, manifest, initial, onStart, onSelect, opts = {}
   let lastBests = {};
   function repaintStars() {
     const bests = lastBests;
-      for (const id in starEls) {                             // highest star count ever on that level (best score; old time-only bests = 1)
-        const b = bests[id], sc = b && b.vs ? b.vs[selection.vehicle] : undefined;   // stars belong to the selected truck only
-        const n = !b || !isFinite(b.time) ? 0 : b.vs ? (sc > 0 ? starsOf(sc) : 0) : isFinite(b.score) ? starsOf(b.score) : 1;
+      for (const id in starEls) {                             // stars of the selected truck (save.js bests(): stars {vehicleId | '*': count}; '*' = old best of any truck)
+        const b = bests[id], n = !b || !isFinite(b.time) ? 0 : Math.max(b.stars?.[selection.vehicle] || 0, b.stars?.['*'] || 0);
         starEls[id].forEach((e, i) => { e.textContent = i < n ? '★' : '☆'; e.classList.toggle('on', i < n); });
       }
   }

@@ -8,8 +8,8 @@
 - Toasts never repeat the gauge status; ~30 % smaller at top 12 %.
 
 ## API
-- `createHud(root, {onRecover, onRestart, onPlayAgain, onMenu, onPause?, ui?, onUi?, onVolume?, cam?, onCam?, onShift?(tick|drive|key)})` → `{state (+gate, range, reverse, ignition, horn), resetControls(), update(v, redline), toast(text | {icon, badge?, val?, tone?, label?}, ms), hint, glow(ids), haptic(kind, k), showFinish(run) → score, showFailed(run), hideFinish, pause(open?), paused, ui, setSteerMode, recenterTilt, dodge, destroy, setRig, setRunInfo, setRepair, setLocked, unlock, setDrive, shiftBlocked, lockEngaged, spot}`.
-- `scoreRun({time, par, burned, fuel?, tank?, fuelRef?, damage})` → {total /1000 = time 400·(par/time) + fuel 300·(1 − burned/fuelRef) + condition 300, stars ≥ 850 / ≥ 650}. `burned` = `vehicle.fuelUsed` (refuels / repair refills never buy points back; dry = 0); `fuelRef` = `LX.fuelRef(level)` (a tank per 245 m, ≥ 1 tank); no `burned` = legacy tank − fuel. Time = `phys.time − vehicle.refuelTime` (refuel stops pause the level timer); par = level `par` or length / 1.2. The finish FUEL tile still shows fuel left.
+- `createHud(root, {onRecover (RESET tap = kit), onRestart (RESET hold), onTow (TOW hold), onPlayAgain, onMenu, onPause?, ui?, onUi?, onVolume?, cam?, onCam?, onShift?(tick|drive|key)})` → `{state (+gate, range, reverse, ignition, horn), resetControls(), update(v, redline), toast(text | {icon, badge?, val?, tone?, label?}, ms), hint, glow(ids), haptic(kind, k), showFinish(run) → score, showFailed(run), hideFinish, pause(open?), paused, ui, setSteerMode, recenterTilt, dodge, destroy, setRig, setRunInfo, setKits(left, max), setTow(offered), actions, setLocked, unlock, setDrive, shiftBlocked, lockEngaged, spot}`.
+- `scoreRun({time, par, burned, fuel?, tank?, fuelRef?, damage})` → {total /1000 = time 400·(par/time) + fuel 300·(1 − burned/fuelRef) + condition 300, stars ≥ 850 / ≥ 650, legacy}. FINISH stars = three goals (`showFinish({goals: {finish, fuel, par}})`, save.md); the score is a record only. `burned` = `vehicle.fuelUsed` (refuels / repair refills never buy points back; dry = 0); `fuelRef` = `LX.fuelRef(level)` (a tank per 245 m, ≥ 1 tank); no `burned` = legacy tank − fuel. Time = `phys.time − vehicle.refuelTime` (refuel stops pause the level timer); par = level `par` or length / 1.2. The finish FUEL tile still shows fuel left.
 - `createMenu(root, manifest, initial, onStart, onSelect?, {onMenu, blocked?})` → `{…, stage(), setRigs}`.
 
 ## Panels
@@ -17,7 +17,7 @@
 - FAILED = same panel (`.finished.failed`): facepalm emblem, cause pictogram, PROGRESS tile, gold ↻ RETRY = onPlayAgain, recover pill = `onFailReset`.
 - MENU ☰ (Esc; `card.dataset.view`): ▶ resume (✕ on the start screen), LEVELS, STEERING › (btns|wheel|tilt + wheel sensitivity 50–200 % `ui.wheelSens` / tilt range ±12–40°), RESIZE › (wheel/gas/brake 70–140 %), GRAPHICS (AUTO→LOW→MED→HIGH, `ui.gfx`), SOUND › (mute, MASTER/ENGINE/WORLD/INTERFACE `ui.vol*`, vibration off/light/strong `ui.haptics`), CAM (2.5D/2D), SPOTTER, DEBUG. `UI_DEFAULTS`; glue saves `o2d.ui`; `paused` skips tick.
 - Tap on the pause backdrop (press + release both outside the card) closes the menu.
-- ↻ RESET pulses when both axles are snapped; hold = restart / checkpoint respawn.
+- ↻ RESET: tap = field-repair kit with a small count (2 per run; 0 = dimmed, tap does nothing); pulses when both axles are snapped; hold = checkpoint respawn / restart. 🚚 TOW (same size, amber, beside RESET, key T hold) appears only while a next checkpoint exists. Both go through the input action layer (save.md).
 - Tutorial glow (`glow(ids)`, level01 only): gold ring until the control is used (`tutUsed`) or 16 s.
 
 ## Start screen

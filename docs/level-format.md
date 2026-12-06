@@ -30,8 +30,9 @@ A level without them behaves exactly as before.
   - `update(x)` unlocks the first frame the truck CENTRE x ≥ unlock x; permanent for the run (`restore()` only unlocks).
   - `enforce(controls)` forces locked ones off (4WD/lockers false, winch 0, locked gate/range → H). `gateOk(slot)`.
   - HUD: `hud.setLocked(ids)` / `hud.unlock(ids)` (ui.md).
-  - Completed level → `o2d.unlocksDone {levelId: true}` (`UNLOCKS_KEY`); later plays ignore `controls`.
+  - Completed level → save `unlocks[levelId]` (save.md); later plays ignore `controls`.
 - `checkpoints [{x}]`: passing one (truck centre) snapshots `{car: Vehicle.checkpointState(), locked}` (x, every hc value except engine run/crank state, 4WD/lockers, gate/range).
+  - Respawn / tow apply the DRIVABLE FLOOR (fuel to the next refuel zone or finish, shafts mended, damage capped; save.md). `fuelTarget` (optional, tank fraction burned) = the fuel-star goal, default 0.3 × fuelRef; `par` = the par star.
   - HOLD RESET = `respawnCheckpoint()` (last passed, else spawn) → `Vehicle.respawn(snap, x)`: on the ground (grade-aligned, highest surface under the footprint), z 0, zero velocity, `RECOVER.grace`, engine ALWAYS running (`startEngine()`; dry stays dead), timer keeps running, unlocks survive, `hud.setDrive()` syncs.
   - Levels without checkpoints keep hold = `start()`. A collapsed bridge still restarts.
   - Renderer `setCheckpoints` / `checkpointPass(i)`: post + flag on the far edge (amber, green once passed).
@@ -48,7 +49,7 @@ A level without them behaves exactly as before.
 - `refuel [{x0, x1, rate?}]` (`LX.refuelAt` / `checkRefuel`; `TUNING.refuel` rate 0.08 tank/s, vStop 0.1 m/s): auto-fill, no HUD button. Fills only while the chassis centre is inside, speed < 0.1 m/s and the engine off (not cranking); turning the key stops it. The level timer pauses while filling (`vehicle.refuelTime`); the score counts fuel BURNED (`vehicle.fuelUsed`, ui.md), refills go to `fuelAdded`. Renderer: a fuel pump at the zone's far end (far edge), display green while filling. `cans` stay in the code, unused.
 - `marks [{x, z, kind dot | arrow | x | bar}]`: paint blazes on the rock top at (x, z) (drawn surface or boulder top), flat in the 2.5D ground plane; visual only.
 - `props [{x, layer, kind, s?, flip?}]`, `propFill [{x0, x1, layer, kinds, density, seed}]`, `propClear [{x0, x1, layers}]`: visual only (renderer.md).
-- `signs [{x, layer edgeFar | far, icon, text? ≤ 12 ch}]`: validator `checkSigns(level, ICONS)`.
+- `signs [{x, layer edgeFar | far, icon, key?}]`: `key` = `strings/en.json` entry (≤ 12 uppercase ch; no literal `text`); validator `checkSigns(level, ICONS, strings)`. `sections [{x}]` (optional) = section start points for the lint section rules (default: the stage posts). Static rules + limits: level-lint.md.
 - Dev level `levels/dev_prep.json` (~300 m, not in the manifest; `?level=dev_prep`): locked start, unlocks x 40 (L- L L+) / 95 (4WD + lockers; winch stays locked), checkpoints 118 / 236, 0.45 m ford x 52–64, rough lumps/wave/roots, prop fill/clear, 2 signs.
 
 ## Obstacle rules

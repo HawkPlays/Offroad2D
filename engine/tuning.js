@@ -89,6 +89,15 @@ export const TUNING = {
   //   (~+40 %) is not a multiplier: it comes from driving the front axle too (tests measure it).
   // refuel zones (level `refuel` [{x0, x1, rate}]): default rate = tank fraction per s; fills only below vStop m/s, engine off
   refuel: { rate: 0.08, vStop: 0.1 },
+  // run rules (engine/runrules.js): stars, field-repair kit, drivable floor, tow
+  //   kitMax: RESET-tap uses per level run (survive respawns); heal: body / shock / axle-stress fraction healed per use
+  //   fuelTargetK: fuel star = tank fractions BURNED <= level `fuelTarget` (default fuelTargetK x fuelRef)
+  //   floor: respawn / tow 'drivable floor': body + shocks capped at `damage`, shafts / heat / dry cleared; fuel >= distance to the next
+  //          refuel zone or finish x burn100 (design burn, tank fraction per 100 m of a stock tank = level-lint fuel.plan 9 %) / rig tank + reserve
+  //   tow: fee = min(cap, perM x distance); currency comes later, 0 for now. holdMs = HUD hold time
+  run: { kitMax: 2, heal: 0.6, fuelTargetK: 0.3,
+    floor: { damage: 0.3, burn100: 0.09, reserve: 0.1 },
+    tow: { perM: 0, cap: 0, holdMs: 1200 } },
   fourWD: { maxKmh: 72, airSpin: 6, drag: 0.05, fuel: 1.12, rack: 0.85, steerLoad: 0.2 },
 
   // -- diff lockers (F, R). Open = equal split, torque limited by the weaker side (≈ 2·min C); locked = wL = wR (the grippy
