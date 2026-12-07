@@ -124,7 +124,7 @@ const SHOW_PL = 3.6, SHOW_PW = 1.6;   // showroom glass stand half-length / half
 const BODY_ROLL = 0.85;   // sprung body share of the mean solid-axle tilt (render-only body roll)
 const LIP_DOTS = [['rgba(0,0,0,0.32)', -1], ['#8d8274', 0], ['rgba(255,245,225,0.35)', 1]];   // [colour, y nudge]: shadow, stone, highlight
 const GRAVEL_DOTS = [['rgba(0,0,0,0.24)', 0], ['rgba(255,250,235,0.24)', 50]];
-const SKY_LAYERS = [[0.03, 0.47, 0.12, 0], [0.07, 0.55, 0.09, 1], [0.13, 0.63, 0.07, 2], [0.22, 0.71, 0.05, 3]], SKY_BASES = SKY_LAYERS.map(l => l[1]);
+export const SKY_LAYERS = [[0.03, 0.47, 0.12, 0], [0.07, 0.55, 0.09, 1], [0.13, 0.63, 0.07, 2], [0.22, 0.71, 0.05, 3]], SKY_BASES = SKY_LAYERS.map(l => l[1]);
 const TRACK_LIFE = 30;              // s until a mark has faded out
 const K = { BLOB: 0, DUST: 1, CHIP: 2, DROP: 3, SMOKE: 4, SPARK: 5 };
 // level water fx (renderer _emit, state-only): tyre entry splash (m/s, count range), bow wave off the leading tyres
@@ -138,11 +138,11 @@ const ROOST = [
 ];
 const hexRgb = h => { if (!/^#[0-9a-f]{3,6}$/i.test(h)) return [120, 120, 120]; const n = parseInt(h.slice(1), 16); return h.length === 4
   ? [((n >> 8) & 15) * 17, ((n >> 4) & 15) * 17, (n & 15) * 17] : [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
-const mix = (h, to, t) => { const a = hexRgb(h), b = hexRgb(to);
+export const mix = (h, to, t) => { const a = hexRgb(h), b = hexRgb(to);
   return `rgb(${Math.round(lerp(a[0], b[0], t))},${Math.round(lerp(a[1], b[1], t))},${Math.round(lerp(a[2], b[2], t))})`; };
 /** Grounded colour grade for authored terrain colours: a little more saturation (capped, never neon) + contrast around
  *  mid-grey, earth tones nudged warmer, greens deeper + richer, near-greys a faint warm stone cast, water a touch bluer-teal. */
-function gradeHex(hex) {
+export function gradeHex(hex) {
   let [r, g, b] = hexRgb(hex).map(v => v / 255);
   const mx = Math.max(r, g, b), mn = Math.min(r, g, b); let h = 0, s = 0, l = (mx + mn) / 2;
   if (mx > mn) { const d = mx - mn; s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);

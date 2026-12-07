@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- GL vs 2.5D compare (phone, via CDP): ?level=level02&vehicle=crawler01&atmo=day&t=6&sr=0
+     Drives the same sim into both renderers (renderer.js 2.5D on top, renderer-gl.js below), then window.o2dCompare() returns
+     per-region mean luma (sRGB Y', 0-255) + mean RGB for both and the GL / 2.5D ratio. -->
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;background:#000}canvas{display:block;width:360px;height:162px}</style></head>
+<body><canvas id="a"></canvas><canvas id="b"></canvas>
+<script type="module">
+import { PhysicsWorld } from '../engine/physics.js';
+import { Vehicle } from '../engine/vehicle.js';
+import { Renderer } from '../engine/renderer.js';
+import { RendererGL } from '../engine/renderer-gl.js';
+import { FALLBACK_MANIFEST } from '../engine/manifest.js';
+const q = new URLSearchParams(location.search), get = (k, d) => q.get(k) ?? d;
+const ent = (list, id) => list.find(e => e.id === id);
+const SHOWROOM = { name: 'showroom', bottom: -20, spawn: { x: 0, y: 0 }, surfaces: { glass: { mu: 0.9, rr: 0.02, color: '#16181c' } }, ground: [{ surface: 'glass', points: [[-90, 0], [90, 0]] }] };
+let S = null;
+async function build() {
+  const sr = get('sr', '0') === '1', atmo = get('atmo', 'day'), T = +get('t', 6);
+  const level = sr ? SHOWROOM : await (await fetch('../' + ent(FALLBACK_MANIFEST.levels, get('level', 'level02')).file)).json();
+  const cfg = await (await fetch('../' + ent(FALLBACK_MANIFEST.vehicles, get('vehicle', 'crawler01')).file)).json();
+  const R = [new Renderer(document.getElementById('a'), { shake: 0 }), new RendererGL(document.getElementById('b'))];
+  const phys = new PhysicsWorld(level), car = new Vehicle(phys, cfg, sr ? { x: 0, y: 0.5 } : level.spawn);
+  for (const r of R) {
+    r.setQuality('high'); r.setAtmosphere(atmo);
+    r.setLevel({ ...phys.getStatic(), logDefs: level.logs || [], bridges: level.bridges || [] });
+    r.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    if (sr) r.setShowroom(true);
+  }
+  if (!sr) { car.startEngine(); Object.assign(car.controls, { range: 'L', throttle: +get('gas', 0.6), fourWD: true, steer: +get('steer', 0) }); }
+  else Object.assign(car.controls, { brake: 1 });
+  const St = { R, car, phys, sr, dyn: phys.getDynamic() };
+  St.frame = dt => ({ vehicle: car.getState(), dyn: St.dyn, dt, cam: '2.5D', info: {}, ...(sr ? { showroom: { x: 0, y: 0.8, ppm: R[0].dpr * 40 }, anchor: [0.5, 0.6] } : {}) });
+  const N = Math.round(T * 60);
+  for (let i = 0; i < N; i++) { phys.step(1 / 60); phys.events.length = 0; St.dyn = phys.getDynamic(St.dyn); if (i > N - 90) for (const r of R) r.draw(St.frame(1 / 60)); }
+  St.f = St.frame(0);
+  return St;
+}
+/** L: light overrides for the current GL atmosphere ({hi, si, ai, exp, ...}). */
+window.o2dCompare = async (L) => {
+  if (!S) S = await build();
+  const { R, sr, f } = S, A = RendererGL.ATMOS[sr ? 'showroom' : R[1].atmoName];
+  if (L) { Object.assign(A, L); R[1]._litBy = null; }
+  R[0].draw(f); R[1].draw(f);
+  const w = R[0].w, h = R[0].h;
+  const D = R[0].ctx.getImageData(0, 0, w, h).data;
+  const gl = R[1].gl.getContext(), B = new Uint8Array(R[1].w * R[1].h * 4);
+  gl.readPixels(0, 0, R[1].w, R[1].h, gl.RGBA, gl.UNSIGNED_BYTE, B);
+  const v = f.vehicle, P = R[0];
+  const sx = x => P._ox + x * P.ppm, sy = y => P._oy - y * P.ppm;
+  const regions = { all: [0, 0, w, h], sky: [0, 0, w, Math.round(h * 0.3)], ground: [0, Math.round(h * 0.75), w, h],
+    truck: [sx(v.x - 1.6), sy(v.y + 1.6), sx(v.x + 1.6), sy(v.y - 0.5)].map(Math.round) };
+  const stat = (X, flip, [x0, y0, x1, y1]) => {
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(w, x1); y1 = Math.min(h, y1);
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const i = 4 * ((flip ? h - 1 - y : y) * w + x); r += X[i]; g += X[i + 1]; b += X[i + 2]; n++; }
+    r /= n; g /= n; b /= n; return { Y: +(0.2126 * r + 0.7152 * g + 0.0722 * b).toFixed(1), rgb: [r, g, b].map(Math.round) };
+  };
+  const out = { atmo: R[1].atmoName };
+  for (const [k, rg] of Object.entries(regions)) { const a = stat(D, false, rg), b = stat(B, true, rg); out[k] = [a.Y, b.Y, +(b.Y / a.Y).toFixed(2), a.rgb.join(','), b.rgb.join(',')].join(' '); }
+  return out;
+};
+window.o2dReady = true;
+</script></body></html>

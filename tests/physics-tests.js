@@ -2886,7 +2886,7 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
 
 // ---- WebGL prototype (renderer-gl.js, headless scene graph): pose + contact + framing, no pixels --------------------------------
 const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, RM = await import('../engine/render-math.js');
-test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 cm of the drawn terrain mesh, chassis + hubs at the physics pose (< 1 mm), the truck plane frames on screen like the 2D view (< 0.5 px)', ['render', 'smoke'], check => {
+test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 cm of the drawn terrain mesh, chassis + hubs at the render pose (physics + pitchGain, < 1 mm), world points frame on screen like the 2.5D view (< 0.5 px)', ['render', 'smoke'], check => {
   const M1 = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : k === 'getTransform' ? () => M1 : P3.ctx[k], set: (t, k, v) => { t[k] = v; return true; } });   // stub + getTransform (2D side view)
   const lv = LEVELS.level02, cfg = VEHICLES.crawler01, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   const phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, lv.spawn);
@@ -2894,6 +2894,7 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
   const st = { ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }, sh = { ...car.getShape(), paint: cfg.paint, look: cfg.look };
   const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }), R2 = new (P3R.constructor)(cv, { shake: 0 });
   G.setLevel(st); G.setVehicle(sh); R2.setAtmosphere('day'); R2.setLevel(st); R2.setVehicle(sh);
+  R2._draw3d = R2._atmoPost = R2._feelDraw = P3.noop; R2.spotter = { draw: P3.noop };   // 2.5D path: real framing (zoom, follow, heave, origin), no painting (node time)
   shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', throttle: 0.75, fourWD: true });
   const V3 = new G.camera.position.constructor(), P = [0, 0, 0], H = [0, 0];
   let physErr = 0, penMax = 0, gapMax = 0, gapN = 0, poseErr = 0, hubErr = 0, pxErr = 0, frames = 0, worst = '', yawMax = 0, zMax = 0;
@@ -2902,15 +2903,15 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
     car.controls.steer = t < 3 ? 0 : t < 4.5 ? 0.5 : t < 7.5 ? -0.5 : t < 9 ? 0.5 : 0;
     if ((i + 1) % F60) return;                                        // a 60 Hz frame
     const v = car.getState(), dyn = phys.getDynamic();
-    G.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2D' }); R2.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2D', info: {} }); frames++;
+    G.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2.5D' }); R2.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2.5D', info: {} }); frames++;
     yawMax = Math.max(yawMax, Math.abs(v.yaw || 0)); zMax = Math.max(zMax, Math.abs(v.z || 0));
     // body pose: the chassis frame maps chassis-local points like render-math bodyPoint (the physics pose)
-    const root = G.truck.root;
+    const root = G.truck.root, vr = { ...v, angle: RM.camPitch(v) };   // render pose: body pitch x pitchGain (renderer.js draw)
     for (const [lx, ly, lz] of [[0, 0, 0], [2, 0.3, 0.8], [-2, 1.2, -0.8]]) {
-      V3.set(lx, ly, lz).applyMatrix4(root.matrixWorld); RM.bodyPoint(v, lx, ly, lz, P);
+      V3.set(lx, ly, lz).applyMatrix4(root.matrixWorld); RM.bodyPoint(vr, lx, ly, lz, P);
       poseErr = Math.max(poseErr, Math.hypot(V3.x - P[0], V3.y - P[1], V3.z - P[2]));
     }
-    poseErr = Math.max(poseErr, Math.abs(root.rotation.z - v.angle), Math.abs(root.rotation.y + (v.yaw || 0)), Math.abs(root.rotation.x - (v.roll || 0)));
+    poseErr = Math.max(poseErr, Math.abs(root.rotation.z - vr.angle), Math.abs(root.rotation.y + (v.yaw || 0)), Math.abs(root.rotation.x - (v.roll || 0)));
     v.wheels.forEach((o, k) => {
       const W = G.truck.wheels[k]; V3.setFromMatrixPosition(W.matrixWorld);
       hubErr = Math.max(hubErr, Math.hypot(V3.x - o.x, V3.y - o.y, V3.z - o.z));   // the physics wheel body (planar x, y + trail z)
@@ -2923,17 +2924,17 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
       const gap = d - (o.radius - W.userData.pen); gapN++; penMax = Math.max(penMax, W.userData.pen);   // drawn tread: radius - squash
       if (Math.abs(gap) > gapMax) { gapMax = Math.abs(gap); worst = `${o.name} x ${n2(V3.x)} z ${n2(V3.z)} gap ${n3(gap)} ${o.surface}`; }
     });
-    // framing: points on the truck plane (z = v.z) land on the same device px as the 2D view
-    for (const [x, y] of [[v.x, v.y], [v.x - 4, v.y - 2], [v.x + 6, v.y + 3]]) {
-      const a = G.project(x, y, v.z || 0);
-      pxErr = Math.max(pxErr, Math.hypot(a[0] - (R2._ox + x * R2.ppm), a[1] - (R2._oy - y * R2.ppm)));
+    // framing: world points at any depth land on the same device px as the 2.5D view (oblique: x + z·cos30, y − z·sin30)
+    for (const [x, y, z] of [[v.x, v.y, v.z || 0], [v.x - 4, v.y - 2, -2.5], [v.x + 6, v.y + 3, 2.5], [v.x + 1, v.y, 0]]) {
+      const a = G.project(x, y, z);
+      pxErr = Math.max(pxErr, Math.hypot(a[0] - (R2._ox + (x + z * RM.C30) * R2.ppm), a[1] - (R2._oy - (y - z * RM.S30) * R2.ppm)));
     }
   });
   const s = car.getState();
   check('drove: level02 rock section reached with yaw + lateral moves', s.x > 14 && yawMax > 0.05 && frames > 100, `x ${n2(s.x)}, yaw max ${n3(yawMax)}, |z| max ${n2(zMax)}, ${frames} frames`);
   check('grounded tyres (terrain contacts): drawn tread within 2 cm of the drawn terrain mesh', gapN > 100 && gapMax <= 0.02, `${gapN} samples, max |gap| ${n3(gapMax)} m (${worst}); drawn squash max ${n3(penMax)} m`);
   check('chassis frame = physics pose (render-math bodyPoint), wheel hubs = the physics wheel bodies (< 1 mm)', poseErr < 1e-3 && hubErr < 1e-3, `pose ${poseErr.toExponential(1)}, hubs ${hubErr.toExponential(1)} m (rigid-chassis stop-clamped hub differs by up to ${n3(physErr)} m: yaw shift on a pitch + body roll)`);
-  check('camera: the truck plane frames like the 2D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
+  check('camera: world points (truck plane + both trail sides) frame like the 2.5D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
 });
 test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dust / debug overlay draw without errors, pools stay in caps', ['render', 'smoke'], check => {
   const R = P3R, lv = LEVELS_P2.level01;

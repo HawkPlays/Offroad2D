@@ -2,27 +2,32 @@
 // Same interface as renderer.js (setLevel / setVehicle / draw / setAtmosphere / setQuality / resize / clearFx / impact …);
 // renderer.js stays the default + fallback. Consumes only plain data (getStatic / getDynamic / getShape / getState); shared
 // geometry + camera framing come from render-math.js (the 2D renderer and the node tests use the same functions).
-// Side camera: a perspective eye whose frustum is cut off-axis so the truck's depth plane maps EXACTLY like the 2D view
-// (screen = ox + x·ppm, oy − y·ppm), raised TUNING.render.gl.elev m (lens shift) so the trail top reads in depth.
+// Camera = the 2.5D view (renderer.js, the reference): oblique parallel projection, screen = ox + (x + z·cos30)·ppm,
+// oy − (y − z·sin30)·ppm, same framing (camFollow with the trail-depth follow). Background = the 2.5D screen-space sky +
+// parallax ridges + atmosphere tint (bg pass); the world is lit (sRGB out, ACES) per atmosphere to the 2.5D brightness.
 // headless (node tests: no WebGL): the scene graph is built and posed, nothing is drawn.
 import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { edgeDrop } from './trail.js';
-import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, hubLocal } from './render-math.js';
+import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, hubLocal, C30, S30 } from './render-math.js';
+import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|clay|slick|swamp/.test(n || ''), isWater = n => /ford|water|river/.test(n || '');
 const QMODES = { low: 1, med: 1.5, high: 2 };
 
-// atmospheres: sky top / horizon, fog (near, far m), hemisphere + sun, 4 background layers far -> near, lamp boost
+// world light per atmosphere (physical units, r170): hemisphere sky / ground + intensity, sun colour + intensity + direction, ambient,
+// tone-mapping exposure, lamp night share. Sky, ridges + tint = the 2.5D ATMOS (renderer.js). Tuned on the phone: average luminance
+// of the GL frame within ~10 % of the 2.5D frame per atmosphere (tools/gl-compare.html).
 const ATMOS = {
-  day:      { top: '#5f9fd6', hor: '#cfe2ec', fog: '#c6d8e0', fn: 30, ff: 260, hs: '#e4f0ff', hg: '#6e5b45', hi: 1.7, sun: '#fff3df', si: 2.4, sd: [-0.35, 1, 0.55], lay: ['#9db4bf', '#7f9a8c', '#5f7d5f', '#3f5a3c'], night: 0 },
-  dusk:     { top: '#33396a', hor: '#f2a56f', fog: '#c89074', fn: 25, ff: 220, hs: '#ffc9a0', hg: '#4a3a3a', hi: 1.0, sun: '#ffad73', si: 1.6, sd: [-0.8, 0.35, 0.4], lay: ['#a77e7f', '#7d6170', '#56485a', '#352f3d'], night: 0.4 },
-  overcast: { top: '#8f989d', hor: '#c3c8ca', fog: '#b6bcbe', fn: 15, ff: 160, hs: '#dfe3e6', hg: '#5d5a52', hi: 1.9, sun: '#eef0f2', si: 0.6, sd: [0, 1, 0.3], lay: ['#a6aeb0', '#8c9693', '#6d7a72', '#4e5b52'], night: 0.1 },
-  night:    { top: '#03060f', hor: '#16203a', fog: '#0c1222', fn: 10, ff: 130, hs: '#3a4a78', hg: '#0c0c10', hi: 0.25, sun: '#8ea6dc', si: 0.35, sd: [0.4, 1, 0.3], lay: ['#1a2238', '#141b2c', '#0f1522', '#0a0f18'], night: 1 },
+  day:      { hs: '#eef4ff', hg: '#c8b8a0', hi: 1.4, sun: '#fff6e6', si: 1.7, sd: [-0.35, 1, 0.55], amb: '#ffffff', ai: 2.6, exp: 1, night: 0 },
+  dusk:     { hs: '#ffe6d4', hg: '#d0b8a4', hi: 1.9, sun: '#ffb47a', si: 2.0, sd: [-0.8, 0.45, 0.4], amb: '#fff2e8', ai: 3.4, exp: 1, night: 0.4 },
+  overcast: { hs: '#e4e8ec', hg: '#b8b4aa', hi: 2.0, sun: '#eef0f2', si: 0.7, sd: [0, 1, 0.3], amb: '#f0f0ec', ai: 3.3, exp: 1, night: 0.1 },
+  night:    { hs: '#a8b4e8', hg: '#606488', hi: 2.2, sun: '#9fb4e6', si: 1.3, sd: [0.4, 1, 0.3], amb: '#98a4d8', ai: 3.3, exp: 1, night: 1 },
+  showroom: { hs: '#ffe6c8', hg: '#c0a888', hi: 2.0, sun: '#fff0dc', si: 2.5, sd: [0.1, 1, 0.5], amb: '#ffe0c0', ai: 3.0, exp: 1, night: 0 },
 };
-const ATMO_KEYS = Object.keys(ATMOS);
+const ATMO_KEYS = ['day', 'dusk', 'overcast', 'night'];
 const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e');
 
 let seed = 0x9e3779b9;                                                  // render-only noise (never touches the sim)
@@ -37,12 +42,12 @@ function noiseTex(n = 128) {
     const at = (a, b) => g[w(a) * 17 + w(b)], sm = t => t * t * (3 - 2 * t);
     return lerp(lerp(at(ix, iy), at(ix + 1, iy), sm(tx)), lerp(at(ix, iy + 1), at(ix + 1, iy + 1), sm(tx)), sm(ty)); };
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-    const k = 0.55 * v(x, y, 4) + 0.3 * v(x, y, 16) + 0.15 * rnd(), c = Math.round(150 + 105 * k), o = 4 * (y * n + x);
+    const k = 0.55 * v(x, y, 4) + 0.3 * v(x, y, 16) + 0.15 * rnd(), c = Math.round(204 + 51 * k), o = 4 * (y * n + x);
     d[o] = d[o + 1] = d[o + 2] = c; d[o + 3] = 255;
   }
   const t = new THREE.DataTexture(d, n, n, THREE.RGBAFormat);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
-  t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true;
+  t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;          // linear 0.8 .. 1 (detail, not a darkening)
   return t;
 }
 /** Soft round particle sprite (alpha falls off to the rim). */
@@ -97,7 +102,132 @@ class Pool {
   }
 }
 
+const h01r = (i, k = 0) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };   // renderer.js h01 (sky noise)
+/** CSS colour (hex / rgb / rgba) -> [linear Color, alpha]. */
+function cssCol(c) {
+  const m = /rgba?\(([^)]+)\)/.exec(c);
+  if (!m) return [new THREE.Color(c), 1];
+  const p = m[1].split(',').map(Number);
+  return [new THREE.Color().setRGB(p[0] / 255, p[1] / 255, p[2] / 255, THREE.SRGBColorSpace), p.length > 3 ? p[3] : 1];
+}
+
+/** Background pass (screen px, y down, drawn before the world, not tone mapped): the 2.5D sky (renderer.js _sky): gradient,
+ *  stars, sun / moon + halo, 4 parallax ridges + pine fringe + haze bands, then the atmosphere tint. Showroom: the 2.5D
+ *  showroom backdrop + lane + glass stand painted by renderer.js on a 2D canvas (static per framing) as one textured quad.
+ *  The world's tint share is matched by the GL lighting (ATMOS), not by an overlay. */
+class Backdrop {
+  constructor() {
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.OrthographicCamera(0, 1, 0, -1, -10, 10);
+    const mk = (n, alpha) => {
+      const g = new THREE.BufferGeometry(), P = new Float32Array(n * 3), C = new Float32Array(n * 4);
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3).setUsage(THREE.DynamicDrawUsage));
+      g.setAttribute('color', new THREE.BufferAttribute(C, 4).setUsage(THREE.DynamicDrawUsage));
+      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: alpha, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }));
+      m.frustumCulled = false; m.renderOrder = this.scene.children.length; this.scene.add(m);
+      return { m, g, P, C, n: 0, max: n };
+    };
+    this.sky = mk(1 << 15, true);                                   // everything of the sky pass in one triangle soup (painter order)
+    this.sr = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ toneMapped: false, depthTest: false, depthWrite: false }));
+    this.sr.frustumCulled = false; this.sr.visible = false; this.scene.add(this.sr);
+    this.srKey = ''; this.srCanvas = null; this.seed = Math.random() * 1000;
+  }
+  _tri(ax, ay, bx, by, cx, cy, ca, cb = ca, cc = ca) {
+    const S = this.sky; if (S.n + 3 > S.max) return;
+    const P = S.P, C = S.C, i = S.n;
+    P[3 * i] = ax; P[3 * i + 1] = -ay; P[3 * i + 3] = bx; P[3 * i + 4] = -by; P[3 * i + 6] = cx; P[3 * i + 7] = -cy;
+    P[3 * i + 2] = P[3 * i + 5] = P[3 * i + 8] = 0;
+    C.set(ca, 4 * i); C.set(cb, 4 * i + 4); C.set(cc, 4 * i + 8); S.n += 3;
+  }
+  _quad(x0, y0, x1, y1, ct, cb = ct) { this._tri(x0, y0, x1, y0, x1, y1, ct, ct, cb); this._tri(x0, y0, x1, y1, x0, y1, ct, cb, cb); }
+  _rgba(c, a = null) { const [col, al] = cssCol(c); return [col.r, col.g, col.b, a ?? al]; }
+  setAtmo(name) {
+    const A = this.A = ATMOS25[name] || ATMOS25.day, k = this.K = {};
+    k.sky = A.sky.map(c => this._rgba(c));
+    k.ridge = A.ridges.map(c => this._rgba(c));
+    k.haze0 = this._rgba(name === 'night' ? 'rgba(40,50,80,0)' : 'rgba(235,238,230,0)');
+    k.haze1 = this._rgba(name === 'night' ? 'rgba(40,50,80,0.18)' : 'rgba(235,238,230,0.16)');
+    k.star = this._rgba('rgba(235,240,255,0.8)');
+    k.tint = A.tint ? this._rgba(A.tint) : null;
+    if (A.sun) { const sc = this._rgba(A.sun[3]); k.sun = sc; k.halo0 = [sc[0], sc[1], sc[2], 0.35]; k.halo1 = [1, 1, 1, 0]; }
+  }
+  /** One frame of the 2.5D sky for the camera cam {x, y} at ppm, w x h device px. */
+  sky25(w, h, ppm, cam, dpr) {
+    const A = this.A, K = this.K; this.sky.n = 0; this.sky.m.visible = true; this.sr.visible = false;
+    this.camera.right = w; this.camera.bottom = -h; this.camera.updateProjectionMatrix();
+    const g0 = 0.62 * h;
+    this._quad(0, 0, w, g0, K.sky[0], K.sky[1]); this._quad(0, g0, w, h, K.sky[1], K.sky[2]);
+    if (A.stars) for (let i = 0; i < 90; i++) {
+      const sx = h01r(i, this.seed) * w, sy = h01r(i + 500, this.seed) * h * 0.5, r = (h01r(i + 900) < 0.15 ? 1.6 : 0.9) * dpr;
+      this._quad(sx, sy, sx + r, sy + r, K.star);
+    }
+    if (A.sun) {
+      const [sx, sy, sr] = A.sun, X = sx * w, Y = sy * h, R = sr * h, N = 40;
+      for (let i = 0; i < N; i++) {                                 // halo: radial 0.5 R (sun colour, 0.35) -> 5 R (clear)
+        const a0 = i / N * Math.PI * 2, a1 = (i + 1) / N * Math.PI * 2, c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+        const r0 = 0.5 * R, r1 = 5 * R;
+        this._tri(X, Y, X + c0 * r0, Y + s0 * r0, X + c1 * r0, Y + s1 * r0, K.halo0);
+        this._tri(X + c0 * r0, Y + s0 * r0, X + c0 * r1, Y + s0 * r1, X + c1 * r1, Y + s1 * r1, K.halo0, K.halo1, K.halo1);
+        this._tri(X + c0 * r0, Y + s0 * r0, X + c1 * r1, Y + s1 * r1, X + c1 * r0, Y + s1 * r0, K.halo0, K.halo1, K.halo0);
+      }
+      for (let i = 0; i < N; i++) {
+        const a0 = i / N * Math.PI * 2, a1 = (i + 1) / N * Math.PI * 2;
+        this._tri(X, Y, X + Math.cos(a0) * R, Y + Math.sin(a0) * R, X + Math.cos(a1) * R, Y + Math.sin(a1) * R, K.sun);
+      }
+    }
+    for (const [par, base, amp, li] of SKY_LAYERS) {
+      const off = cam.x * ppm * par, lift = -cam.y * ppm * par * 0.3 + h * 0.02, col = K.ridge[li];
+      const yAt = x => { const u = (x + off) / h;
+        return h * (base - amp * (Math.sin(u * (2.1 + li * 0.7) + li) * 0.55 + Math.sin(u * (5.3 + li) + 1.7) * 0.3 + Math.sin(u * 13.1 + li * 2) * 0.15)) + lift; };
+      const step = w / (48 + li * 24);
+      let px = 0, py = yAt(0);
+      for (let x = step; x <= w + step; x += step) { const y = yAt(x); this._tri(px, py, x, y, x, h, col); this._tri(px, py, x, h, px, h, col); px = x; py = y; }
+      if (li >= 2) {                                                // pine fringe (renderer.js: same index math)
+        const sp = (li === 2 ? 0.012 : 0.02) * h, th = (li === 2 ? 0.025 : 0.045) * h;
+        for (let k = Math.floor(-off / sp) - 1, n = 0; n < w / sp + 3; k++, n++) {
+          const X = ((k * sp - (off % sp)) + sp * 4) - sp * 4, r = h01r(k, li);
+          if (r < 0.25) continue;
+          const y = yAt(X), hh = th * (0.6 + r * 0.7);
+          this._tri(X - sp * 0.42, y + 2, X, y - hh, X + sp * 0.42, y + 2, col);
+        }
+      }
+      this._quad(0, h * base + lift, w, h * (base + 0.12) + lift, K.haze0, K.haze1);
+    }
+    if (K.tint) this._quad(0, 0, w, h, K.tint);
+    this._flush();
+  }
+  /** Showroom: renderer.js paints the backdrop, lane and glass stand (2.5D, static per framing) onto a 2D canvas -> texture. */
+  showroom(w, h, ppm, ox, oy, px, carX) {
+    this.sky.m.visible = false; this.sr.visible = true;
+    this.camera.right = w; this.camera.bottom = -h; this.camera.updateProjectionMatrix();
+    const key = [w, h, ppm.toFixed(2), Math.round(ox), Math.round(oy), px].join('|');
+    if (key !== this.srKey && typeof document !== 'undefined') {
+      this.srKey = key;
+      const cv = this.srCanvas || (this.srCanvas = document.createElement('canvas'));
+      cv.width = w; cv.height = h;
+      const ctx = cv.getContext('2d'), F = { ctx, w, h, _srG: null }, RP = Renderer.prototype, PL = 3.6, PW = 1.6, PT = 0.14;   // renderer.js SHOW_PL / SHOW_PW
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      RP._showroomBg.call(F, oy - (PW * S30 + 0.3) * ppm, ox + px * ppm, oy, PL * ppm);
+      ctx.setTransform(ppm, 0, 0, -ppm, ox, oy); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      RP._showroomTrack.call(F, -ox / ppm - 3, (w - ox) / ppm + 3, PT, px - PL, px + PL, PW);
+      RP._platform.call(F, px, PL, PW, PT, { x: carX, wheels: [{ y: 0.45, radius: 0.45 }] });
+      if (this.sr.material.map) this.sr.material.map.dispose();
+      const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.minFilter = t.magFilter = THREE.LinearFilter; t.generateMipmaps = false;
+      this.sr.material.map = t; this.sr.material.needsUpdate = true;
+    }
+    this.sr.scale.set(w, h, 1); this.sr.position.set(w / 2, -h / 2, 0);
+  }
+  _flush() {
+    const S = this.sky, g = S.g;
+    g.attributes.position.needsUpdate = true; g.attributes.color.needsUpdate = true;
+    g.attributes.position.updateRanges.length = 0; g.attributes.position.addUpdateRange(0, S.n * 3);
+    g.attributes.color.updateRanges.length = 0; g.attributes.color.addUpdateRange(0, S.n * 4);
+    g.setDrawRange(0, S.n);
+  }
+}
+
 export class RendererGL {
+  static ATMOS = ATMOS;                                                // tools/gl-compare.html light sweeps
   constructor(canvas, opts = {}) {
     this.canvas = canvas; this.kind = 'gl';
     this.headless = !!opts.headless || typeof document === 'undefined';
@@ -105,6 +235,9 @@ export class RendererGL {
     if (!this.headless) {
       this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance', stencil: false });
       this.gl.setPixelRatio(1);
+      this.gl.outputColorSpace = THREE.SRGBColorSpace;
+      this.gl.toneMapping = THREE.ACESFilmicToneMapping;               // world only (backdrop materials: toneMapped false)
+      this.gl.autoClear = false;
       canvas.addEventListener('webglcontextlost', e => e.preventDefault());
     }
     this.viewHeight = opts.viewHeight || TUNING.render.refViewPx / TUNING.render.PX_PER_M;
@@ -114,8 +247,8 @@ export class RendererGL {
     this.autoMemory = null; this.onAutoMemory = null; this.onKick = null;
     this.level = null; this.terrain = null; this.shape = null; this.showroom = false; this._lampK = 0;
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(TUNING.render.gl.fov, 16 / 9, TUNING.render.gl.near, TUNING.render.gl.far);
-    this.camera.matrixAutoUpdate = true;
+    this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 100);   // projection set per frame (_placeCamera: 2.5D oblique)
+    this.bg = new Backdrop();
     this.tex = noiseTex(); this.soft = softTex();
     const G = TUNING.render.gl;
     this.dust = new Pool(G.fx, G.dust, this.soft, -2.2, 1.6, 0);
@@ -123,10 +256,8 @@ export class RendererGL {
     this.world = new THREE.Group(); this.scene.add(this.world);
     this.scene.add(this.dust.obj, this.smoke.obj);
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); this.sun = new THREE.DirectionalLight(0xffffff, 1);
-    this.scene.add(this.hemi, this.sun, this.sun.target);
-    this.sky = this._skyMesh(); this.scene.add(this.sky);
-    this.platform = new THREE.Mesh(new THREE.BoxGeometry(9, 0.3, 4), new THREE.MeshLambertMaterial({ color: 0x24262b }));
-    this.platform.position.set(0, -0.15, 0); this.platform.visible = false; this.scene.add(this.platform);
+    this.amb = new THREE.AmbientLight(0xffffff, 0);
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.amb);
     this.truck = null;
     this.setAtmosphere(opts.atmo);
     this.resize();
@@ -152,13 +283,18 @@ export class RendererGL {
   }
   setAtmosphere(name) {
     this.atmoName = ATMO_KEYS.includes(name) ? name : ATMO_KEYS[Math.floor(Math.random() * ATMO_KEYS.length)];
-    const A = this.atmo = ATMOS[this.atmoName];
-    this.scene.fog = new THREE.Fog(lin(A.fog), A.fn, A.ff);
-    this.scene.background = lin(A.hor);
+    this.atmo = ATMOS[this.atmoName];
+    this.bg.setAtmo(this.atmoName);
+    this._light(this.atmo);
+    return this.atmoName;
+  }
+  _light(A) {
+    if (this._litBy === A) return;
+    this._litBy = A;
     this.hemi.color.set(A.hs); this.hemi.groundColor.set(A.hg); this.hemi.intensity = A.hi;
     this.sun.color.set(A.sun); this.sun.intensity = A.si;
-    this._paintSky(); if (this.layers) this._buildLayers();
-    return this.atmoName;
+    this.amb.color.set(A.amb); this.amb.intensity = A.ai;
+    if (this.gl) this.gl.toneMappingExposure = A.exp;
   }
   setShowroom(on = true) { this.showroom = !!on; }
   showroomSwap() {}
@@ -198,13 +334,13 @@ export class RendererGL {
       for (let i0 = 0; i0 < n - 1; i0 += G.chunk) this.chunks.push(this._chunk(g, i0, Math.min(n - 1, i0 + G.chunk)));
     }
     for (const c of this.chunks) this.world.add(c.mesh);
-    this.layers = []; this._buildLayers();
     this.planks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: lin('#7a5b3a'), map: this.tex }), 512);
     this.planks.count = 0; this.planks.frustumCulled = false; this.world.add(this.planks);
     this.logDefs = level.logDefs || [];
   }
 
-  _surfCol(name, out) { return lin((this.surfaces[name] && this.surfaces[name].color) || (isWater(name) ? '#4c6a6c' : '#7a6a55'), out); }
+  /** Surface colour as 2.5D paints it (renderer.js _surfColor: gradeHex of the authored colour). */
+  _surfCol(name, out) { return lin(gradeHex((this.surfaces[name] && this.surfaces[name].color) || (isWater(name) ? '#4c6a6c' : '#7a6a55')), out); }
 
   /** Terrain chunk: base columns i0..i1 of run g x the depth rows; y = Terrain.nodeY (+ the rim drop past the rim). */
   _chunk(g, i0, i1) {
@@ -215,7 +351,8 @@ export class RendererGL {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); geo.setIndex(idx);
     const c = { g, i0, i1, nz, geo, mesh: new THREE.Mesh(geo, this.terrainMat), x0: g.base[i0][0], x1: g.base[i1][0] };
-    const base = this._surfCol(g.surface), berm = base.clone().lerp(lin('#3b2e22'), 0.25), wall = base.clone().multiplyScalar(0.55), tmp = new THREE.Color();
+    const gc = gradeHex((this.surfaces[g.surface] && this.surfaces[g.surface].color) || (isWater(g.surface) ? '#4c6a6c' : '#7a6a55'));   // 2.5D shades: top / lane / riser
+    const base = lin(mix(gc, '#ffffff', 0.12)), berm = lin(mix(gc, '#000000', 0.1)), wall = lin(mix(gc, '#000000', 0.22)), tmp = new THREE.Color();
     const T = this.terrain.trail, rim = T.rim ?? 2.85;
     for (let i = 0; i < nc; i++) for (let j = 0; j < nz; j++) {
       const k = i * nz + j, z = zs[j], az = Math.abs(z);
@@ -259,43 +396,6 @@ export class RendererGL {
       }
     }
     return y;
-  }
-
-  /** Background: sky gradient quad (follows the camera, no fog) + 4 hill / tree-line layers at depth (fogged by distance). */
-  _skyMesh() {
-    const geo = new THREE.PlaneGeometry(4000, 1400, 1, 8);
-    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count * 3), 3));
-    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, depthWrite: false }));
-    m.renderOrder = -10; m.frustumCulled = false;
-    return m;
-  }
-  _paintSky() {
-    if (!this.sky) return;
-    const A = this.atmo, P = this.sky.geometry.attributes.position, C = this.sky.geometry.attributes.color, top = lin(A.top), hor = lin(A.hor), c = new THREE.Color();
-    for (let i = 0; i < P.count; i++) { const t = clamp((P.getY(i) + 40) / 520, 0, 1); c.copy(hor).lerp(top, Math.sqrt(t)); C.setXYZ(i, c.r, c.g, c.b); }
-    C.needsUpdate = true;
-  }
-  _buildLayers() {
-    for (const L of this.layers || []) { this.world.remove(L); L.geometry.dispose(); }
-    this.layers = [];
-    if (!this.terrain) return;
-    const TR = this.terrain, A = this.atmo, DEP = [-150, -85, -42, -16], AMP = [26, 14, 7, 3.2], LIFT = [30, 14, 5, 1.2], WAV = [0.012, 0.025, 0.05, 0.4];
-    for (let l = 0; l < 4; l++) {
-      const d = -DEP[l], x0 = TR.x0 - 80 - d * 1.2, x1 = TR.x1 + 80 + d * 1.2, step = l === 3 ? 0.7 : 3, n = Math.ceil((x1 - x0) / step) + 1;
-      const pos = new Float32Array(n * 2 * 3), col = new Float32Array(n * 2 * 3), idx = [], top = lin(A.lay[l]), bot = top.clone().multiplyScalar(0.55), ph = l * 17.3;
-      for (let i = 0; i < n; i++) {
-        const x = x0 + i * step, gx = clamp(x, TR.x0, TR.x1);
-        let gb = 0; for (let k = -2; k <= 2; k++) gb += TR.gy(gx + k * 8 * (l + 1)); gb /= 5;
-        let h = Math.sin(x * WAV[l] + ph) * 0.6 + Math.sin(x * WAV[l] * 2.3 + ph * 2) * 0.3 + Math.sin(x * WAV[l] * 5.1 + ph * 3) * 0.1;
-        if (l === 3) h = 0.4 + 0.6 * Math.abs(Math.sin(x * 1.7 + ph)) * Math.abs(Math.sin(x * 0.53 + 1.1));   // near tree line: spiky
-        const yt = gb + LIFT[l] + AMP[l] * h;
-        pos.set([x, yt, DEP[l], x, gb - 20 - d * 0.3, DEP[l]], 6 * i); col.set([top.r, top.g, top.b, bot.r, bot.g, bot.b], 6 * i);
-        if (i < n - 1) { const a = 2 * i; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
-      }
-      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setIndex(idx);
-      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true }));
-      m.renderOrder = -5 + l; this.layers.push(m); this.world.add(m);
-    }
   }
 
   // -- truck ------------------------------------------------------------------------------------------------------------------
@@ -410,30 +510,32 @@ export class RendererGL {
   }
 
   // -- frame ------------------------------------------------------------------------------------------------------------------
+  /** One frame like renderer.js 2.5D: render pitch (pitchGain), camFollow with the trail-depth follow (z3 = truck z), heave,
+   *  viewOrigin -> oblique camera; backdrop pass (2.5D sky / showroom) then the lit world. */
   draw(frame) {
-    const v = frame.vehicle, dt = clamp(frame.dt || 0, 0, 0.05), G = TUNING.render.gl;
-    this._v = v;
+    const v0 = frame.vehicle, dt = clamp(frame.dt || 0, 0, 0.05), G = TUNING.render.gl;
     const SR = this.showroom && frame.showroom;
-    this.world.visible = !SR; this.platform.visible = !!SR; this.dust.obj.visible = this.smoke.obj.visible = !SR;
-    let ox, oy, zRef = 0;
+    const v = v0 && !SR ? { ...v0, angle: camPitch(v0) } : v0;       // render-only body pitch (renderer.js draw: pitchGain on pitchDyn)
+    this._v = v;
+    this.world.visible = !SR; this.dust.obj.visible = this.smoke.obj.visible = !SR;
+    let ox, oy;
     if (SR) {
       this.ppm = SR.ppm > 0 ? SR.ppm : this.ppmBase;
       this.cam.x = SR.x; this.cam.y = SR.y; this.cam.ready = false;
       [ox, oy] = viewOrigin(this.w, this.h, this.ppm, this.cam, 0, frame.anchor || [0.5, 0.6]);
-      this.platform.position.x = SR.x;
     } else if (v) {
       zoomStep(this, v, frame.dt);
       this.ppm = this.ppmBase * this.zoom;
-      if (camFollow(this, v, camPitch(v), frame.dt, this.level && this.level.anchors, this.w / this.ppm, this.h / this.ppm, frame.anchor, 0)) this._heave = null;
+      if (camFollow(this, v, v.angle || 0, frame.dt, this.level && this.level.anchors, this.w / this.ppm, this.h / this.ppm, frame.anchor, v.z || 0)) this._heave = null;
       const hv = camHeave(this, v, dt, this.shakeScale);
       [ox, oy] = viewOrigin(this.w, this.h, this.ppm, this.cam, hv.y, frame.anchor);
-      zRef = v.z || 0;
     } else return;
     this._ox = ox; this._oy = oy;
-    this._placeCamera(ox, oy, zRef, SR ? 0.6 : G.elev);
+    this._placeCamera(ox, oy, v ? v.z || 0 : 0);
+    this._light(SR ? ATMOS.showroom : this.atmo);
     if (v && this.truck) {
       this._poseTruck(v);
-      const on = v.engineOn && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? 1 : 0;
+      const on = !SR && v.engineOn && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? 1 : 0;
       this._lampK += (on - this._lampK) * Math.min(1, dt * 15);
       const A = this.atmo, lk = this._lampK * (0.35 + 0.65 * A.night);
       this.truck.spot.intensity = this._lampK * lerp(G.lampI, G.lampNightI, A.night);
@@ -453,24 +555,33 @@ export class RendererGL {
       const floor = x => this.terrain.gy(x) - 0.3;
       this.dust.step(dt, floor); this.smoke.step(dt, () => -1e9);
     }
-    // sun follows the camera (directional: only its direction matters); sky quad behind everything
-    const A = this.atmo, c = this.camera.position;
-    this.sun.position.set(c.x + A.sd[0] * 50, c.y + A.sd[1] * 50, A.sd[2] * 50); this.sun.target.position.set(c.x, c.y, 0);
-    this.sky.position.set(c.x, c.y + 120, -700);
+    // sun (directional: only its direction matters) follows the truck
+    const A = SR ? ATMOS.showroom : this.atmo, cx = v ? v.x : 0, cy = v ? v.y : 0;
+    this.sun.position.set(cx + A.sd[0] * 50, cy + A.sd[1] * 50, A.sd[2] * 50); this.sun.target.position.set(cx, cy, 0);
+    if (SR) this.bg.showroom(this.w, this.h, this.ppm, ox, oy, SR.x, SR.x);
+    else this.bg.sky25(this.w, this.h, this.ppm, this.cam, this.dpr);
     this.t += dt;
-    if (this.gl) this.gl.render(this.scene, this.camera);
+    if (this.gl) {
+      this.gl.clear();
+      this.gl.render(this.bg.scene, this.bg.camera);
+      this.gl.clearDepth();
+      this.gl.render(this.scene, this.camera);
+    }
   }
 
-  /** Off-axis perspective: the screen window on the plane z = zRef is exactly the 2D view's (ox, oy, ppm); eye raised elev m. */
-  _placeCamera(ox, oy, zRef, elev) {
-    const { w, h, ppm } = this, G = TUNING.render.gl, cam = this.camera;
-    const xL = -ox / ppm, xR = (w - ox) / ppm, yT = oy / ppm, yB = (oy - h) / ppm;
-    const D = (h / ppm) / 2 / Math.tan(G.fov * Math.PI / 360), ex = (xL + xR) / 2, ey = (yT + yB) / 2 + elev, n = G.near, k = n / D;
-    cam.position.set(ex, ey, zRef + D); cam.quaternion.identity(); cam.updateMatrixWorld(true);
-    cam.projectionMatrix.makePerspective((xL - ex) * k, (xR - ex) * k, (yT - ey) * k, (yB - ey) * k, n, G.far);
+  /** 2.5D oblique parallel projection (renderer.js): device px = (ox + (x + z·C30)·ppm, oy − (y − z·S30)·ppm). View space =
+   *  world shifted to an eye at z = zRef + 40 looking down −z, so depth (= nearer along the projection ray) is −z_view. */
+  _placeCamera(ox, oy, zRef) {
+    const { w, h, ppm } = this, cam = this.camera, Zc = zRef + 40, n = 1, f = 100, sx = 2 * ppm / w, sy = 2 * ppm / h;
+    cam.position.set(0, 0, Zc); cam.quaternion.identity(); cam.updateMatrixWorld(true);
+    cam.projectionMatrix.set(
+      sx, 0, sx * C30, 2 * (ox + Zc * C30 * ppm) / w - 1,
+      0, sy, -sy * S30, 1 - 2 * (oy + Zc * S30 * ppm) / h,
+      0, 0, -2 / (f - n), -(f + n) / (f - n),
+      0, 0, 0, 1);
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
   }
-  /** World point -> device px (tests: framing vs the 2D view). */
+  /** World point -> device px (tests: framing vs the 2.5D view). */
   project(x, y, z) {
     const p = new THREE.Vector3(x, y, z).project(this.camera);
     return [(p.x + 1) / 2 * this.w, (1 - p.y) / 2 * this.h];
