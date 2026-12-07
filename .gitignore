@@ -5,3 +5,6 @@ tests/.cache/
 node_modules/
 android/
 www/
+
+# raw art (source for tools/process-assets.mjs); only assets/gl/ is committed
+assets/raw/

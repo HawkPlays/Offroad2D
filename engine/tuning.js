@@ -22,7 +22,13 @@ export const TUNING = {
     // WebGL prototype (renderer-gl.js, ?r=gl): perspective side camera whose truck plane maps exactly like the 2D view (off-axis
     // frustum); eye raised elev m above the view centre (lens shift) so the trail top reads; fov deg vertical
     gl: { fx: 600, dust: 0.42, smoke: 0.75, lampI: 40, lampNightI: 90, lampDist: 32, lampAngle: 0.5,
-      zStep: 0.2, chunk: 64, rutDt: 0.12 },
+      zStep: 0.2, chunk: 64, rutDt: 0.12,
+      // art (assets/gl, tools/process-assets.mjs): trail-top texture tile (m) per surface class; front face tile height (m,
+      // width = x its aspect) + depth (m) where it has faded to faceDark; parallax layers far -> near: [parallax, top, height
+      // (fractions of the view height), haze share]; wheel: segments around, rounded shoulder (fraction of the tyre width)
+      texM: { dirt: 2.4, gravel: 1.8, mud: 2.8, rock: 3.2 }, faceH: 2.4, faceFade: 4.5, faceDark: 0.18,
+      layers: [[0.03, 0.06, 0.40, 0.3], [0.07, 0.17, 0.34, 0.14], [0.14, 0.29, 0.24, 0.03]],
+      wheelSeg: 32, shoulder: 0.14 },
     pitchGain: 1.2,     // render only: body pitch relative to the axle line is drawn x this (physics angle unchanged)
     lockKickPx: 2,      // lock engage: camera kick (CSS px) ...
     lockKickS: 0.08,    // ... over this many seconds

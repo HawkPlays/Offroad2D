@@ -11,20 +11,29 @@ import { TUNING } from './tuning.js';
 import { edgeDrop } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, hubLocal, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
+import { makeTyre } from './gl-wheel.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|clay|slick|swamp/.test(n || ''), isWater = n => /ford|water|river/.test(n || '');
 const QMODES = { low: 1, med: 1.5, high: 2 };
+// art (assets/gl, built by tools/process-assets.mjs from the git-ignored assets/raw). Trail top texture per surface class (first
+// regex hit); `ref` = the class's own colour: a surface of another colour (clay, scree, ford ...) tints the texture by
+// graded colour / graded ref. Until every file has loaded (and headless) the untextured look is used.
+const ART = typeof document !== 'undefined' ? new URL('../assets/gl/', import.meta.url).href : null;
+const SURF_TEX = [['rock', /rock|stone|boulder|slab|ledge|granite|concrete/, '#6e7379'], ['mud', /mud|bog|swamp|slick/, '#463325'],
+  ['gravel', /gravel|scree|ford|water|river|shale/, '#8f846f'], ['dirt', /./, '#7b5d3c']];
+const surfClass = n => SURF_TEX.find(c => c[1].test(n || 'dirt'));
+const LAYER_ART = ['bg_mountains', 'bg_pines', 'bg_bushes'];
 
 // world light per atmosphere (physical units, r170): hemisphere sky / ground + intensity, sun colour + intensity + direction, ambient,
 // tone-mapping exposure, lamp night share. Sky, ridges + tint = the 2.5D ATMOS (renderer.js). Tuned on the phone: average luminance
 // of the GL frame within ~10 % of the 2.5D frame per atmosphere (tools/gl-compare.html).
 const ATMOS = {
-  day:      { hs: '#eef4ff', hg: '#c8b8a0', hi: 1.4, sun: '#fff6e6', si: 1.7, sd: [-0.35, 1, 0.55], amb: '#ffffff', ai: 2.6, exp: 1, night: 0 },
-  dusk:     { hs: '#ffe6d4', hg: '#d0b8a4', hi: 1.9, sun: '#ffb47a', si: 2.0, sd: [-0.8, 0.45, 0.4], amb: '#fff2e8', ai: 3.4, exp: 1, night: 0.4 },
-  overcast: { hs: '#e4e8ec', hg: '#b8b4aa', hi: 2.0, sun: '#eef0f2', si: 0.7, sd: [0, 1, 0.3], amb: '#f0f0ec', ai: 3.3, exp: 1, night: 0.1 },
-  night:    { hs: '#a8b4e8', hg: '#606488', hi: 2.2, sun: '#9fb4e6', si: 1.3, sd: [0.4, 1, 0.3], amb: '#98a4d8', ai: 3.3, exp: 1, night: 1 },
+  day:      { hs: '#eef4ff', hg: '#c8b8a0', hi: 1.4, sun: '#fff6e6', si: 1.7, sd: [-0.35, 1, 0.55], amb: '#ffffff', ai: 2.6, exp: 1, night: 0, lay: '#ffffff', haze: '#c4d0dc' },
+  dusk:     { hs: '#ffe6d4', hg: '#d0b8a4', hi: 1.9, sun: '#ffb47a', si: 2.0, sd: [-0.8, 0.45, 0.4], amb: '#fff2e8', ai: 3.4, exp: 1, night: 0.4, lay: '#c8a8a0', haze: '#d89a80' },
+  overcast: { hs: '#e4e8ec', hg: '#b8b4aa', hi: 2.0, sun: '#eef0f2', si: 0.7, sd: [0, 1, 0.3], amb: '#f0f0ec', ai: 3.3, exp: 1, night: 0.1, lay: '#d4d8da', haze: '#b4b8bc' },
+  night:    { hs: '#a8b4e8', hg: '#606488', hi: 2.2, sun: '#9fb4e6', si: 1.3, sd: [0.4, 1, 0.3], amb: '#98a4d8', ai: 3.3, exp: 1, night: 1, lay: '#3c4866', haze: '#1c2438' },
   showroom: { hs: '#ffe6c8', hg: '#c0a888', hi: 2.0, sun: '#fff0dc', si: 2.5, sd: [0.1, 1, 0.5], amb: '#ffe0c0', ai: 3.0, exp: 1, night: 0 },
 };
 const ATMO_KEYS = ['day', 'dusk', 'overcast', 'night'];
@@ -142,6 +151,7 @@ class Backdrop {
   _quad(x0, y0, x1, y1, ct, cb = ct) { this._tri(x0, y0, x1, y0, x1, y1, ct, ct, cb); this._tri(x0, y0, x1, y1, x0, y1, ct, cb, cb); }
   _rgba(c, a = null) { const [col, al] = cssCol(c); return [col.r, col.g, col.b, a ?? al]; }
   setAtmo(name) {
+    this.name = name;
     const A = this.A = ATMOS25[name] || ATMOS25.day, k = this.K = {};
     k.sky = A.sky.map(c => this._rgba(c));
     k.ridge = A.ridges.map(c => this._rgba(c));
@@ -152,9 +162,47 @@ class Backdrop {
     if (A.sun) { const sc = this._rgba(A.sun[3]); k.sun = sc; k.halo0 = [sc[0], sc[1], sc[2], 0.35]; k.halo1 = [1, 1, 1, 0]; }
   }
   /** One frame of the 2.5D sky for the camera cam {x, y} at ppm, w x h device px. */
+  /** Art backdrop (assets/gl): the sky picture of the atmosphere (cover, top-anchored, never tiled) + the parallax layers far ->
+   *  near (repeat in x, offset by camera x · parallax, lifted by camera y like the 2.5D ridges, tinted + hazed per atmosphere,
+   *  each reaching the view bottom: the last texel row repeats under it). */
+  initArt(art) {
+    const plane = () => new THREE.PlaneGeometry(1, 1);
+    this.art = art;
+    this.artSky = new THREE.Mesh(plane(), new THREE.MeshBasicMaterial({ toneMapped: false, depthTest: false, depthWrite: false }));
+    this.artSky.frustumCulled = false; this.artSky.renderOrder = -10; this.artSky.visible = false; this.scene.add(this.artSky);
+    this.artLayers = art.layers.map((t, i) => {
+      const m = new THREE.Mesh(plane(), new THREE.ShaderMaterial({
+        uniforms: { map: { value: t }, uRep: { value: 1 }, uOff: { value: 0 }, uVs: { value: 1 }, mul: { value: new THREE.Color() }, fogC: { value: new THREE.Color() }, fog: { value: 0 } },
+        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: `uniform sampler2D map; uniform float uRep, uOff, uVs, fog; uniform vec3 mul, fogC; varying vec2 vUv;
+          void main() { vec4 t = texture2D(map, vec2(vUv.x * uRep + uOff, 1.0 - (1.0 - vUv.y) * uVs));
+            gl_FragColor = vec4(mix(t.rgb * mul, fogC, fog), t.a);
+            #include <colorspace_fragment>
+          }`,
+        transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+      m.frustumCulled = false; m.renderOrder = -9 + i; m.visible = false; this.scene.add(m);
+      return m;
+    });
+  }
+  _artSky(w, h, ppm, cam) {
+    const T = this.art.sky[this.name] || this.art.sky.day, A = ATMOS[this.name] || ATMOS.day, G = TUNING.render.gl;
+    this.sky.m.visible = false;
+    const iw = T.image.width, ih = T.image.height, k = Math.max(w / iw, h / ih), sw = iw * k, sh = ih * k;
+    const S = this.artSky; S.visible = true; S.material.map !== T && (S.material.map = T, S.material.needsUpdate = true);
+    S.position.set(w / 2, -sh / 2, 0); S.scale.set(sw, sh, 1);
+    this.artLayers.forEach((m, i) => {
+      const [par, top, hf, haze] = G.layers[i] || G.layers[G.layers.length - 1], t = m.material.uniforms.map.value;
+      const Ht = h * hf, tw = Ht * t.image.width / t.image.height, lift = -cam.y * ppm * par * 0.3 + h * 0.02, y0 = h * top + lift, Hm = Math.max(1, h - y0);
+      const U = m.material.uniforms;
+      U.uRep.value = w / tw; U.uOff.value = ((cam.x * ppm * par) / tw + i * 0.37) % 1; U.uVs.value = Hm / Ht;
+      U.mul.value.set(A.lay || '#ffffff'); U.fogC.value.set(A.haze || '#c4d0dc'); U.fog.value = haze;
+      m.position.set(w / 2, -(y0 + Hm / 2), 0); m.scale.set(w, Hm, 1); m.visible = true;
+    });
+  }
   sky25(w, h, ppm, cam, dpr) {
     const A = this.A, K = this.K; this.sky.n = 0; this.sky.m.visible = true; this.sr.visible = false;
     this.camera.right = w; this.camera.bottom = -h; this.camera.updateProjectionMatrix();
+    if (this.art) return this._artSky(w, h, ppm, cam);
     const g0 = 0.62 * h;
     this._quad(0, 0, w, g0, K.sky[0], K.sky[1]); this._quad(0, g0, w, h, K.sky[1], K.sky[2]);
     if (A.stars) for (let i = 0; i < 90; i++) {
@@ -199,6 +247,7 @@ class Backdrop {
   /** Showroom: renderer.js paints the backdrop, lane and glass stand (2.5D, static per framing) onto a 2D canvas -> texture. */
   showroom(w, h, ppm, ox, oy, px, carX) {
     this.sky.m.visible = false; this.sr.visible = true;
+    if (this.art) { this.artSky.visible = false; for (const m of this.artLayers) m.visible = false; }
     this.camera.right = w; this.camera.bottom = -h; this.camera.updateProjectionMatrix();
     const key = [w, h, ppm.toFixed(2), Math.round(ox), Math.round(oy), px].join('|');
     if (key !== this.srKey && typeof document !== 'undefined') {
@@ -258,9 +307,28 @@ export class RendererGL {
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); this.sun = new THREE.DirectionalLight(0xffffff, 1);
     this.amb = new THREE.AmbientLight(0xffffff, 0);
     this.scene.add(this.hemi, this.sun, this.sun.target, this.amb);
-    this.truck = null;
+    this.truck = null; this.art = null;
     this.setAtmosphere(opts.atmo);
     this.resize();
+    if (this.gl && ART && opts.art !== false) this._loadArt();
+  }
+
+  /** Load assets/gl (all or nothing): then rebuild the level + truck with the art (the camera keeps its place). */
+  _loadArt() {
+    const L = new THREE.TextureLoader(), an = Math.min(4, this.gl.capabilities.getMaxAnisotropy());
+    const names = ['sky_day', 'sky_dusk', 'sky_overcast', 'sky_night', ...LAYER_ART, 'tex_dirt', 'tex_gravel', 'tex_mud', 'tex_rock', 'face_soil', 'wheel_face', 'wheel_tread'];
+    const get = n => L.loadAsync(ART + n + '.webp').then(t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = an; return t; });
+    this.artReady = Promise.all([fetch(ART + 'manifest.json').then(r => r.json()), ...names.map(get)]).then(([man, ...tx]) => {
+      const T = {}; names.forEach((n, i) => { T[n] = tx[i]; });
+      for (const n of LAYER_ART) T[n].wrapS = THREE.RepeatWrapping;
+      for (const n of ['tex_dirt', 'tex_gravel', 'tex_mud', 'tex_rock', 'wheel_tread']) T[n].wrapS = T[n].wrapT = THREE.RepeatWrapping;
+      T.face_soil.wrapS = THREE.RepeatWrapping;
+      this.art = { T, man };
+      this.bg.initArt({ sky: { day: T.sky_day, dusk: T.sky_dusk, overcast: T.sky_overcast, night: T.sky_night }, layers: LAYER_ART.map(n => T[n]) });
+      if (this.level) { const cam = { ...this.cam }, z = this.zoom; this.setLevel(this.level); Object.assign(this.cam, cam); this.zoom = z; }
+      if (this.shape) this.setVehicle(this.shape);
+      return true;
+    }).catch(e => { console.warn('GL art not loaded (untextured look):', e); return false; });
   }
 
   // -- interface (renderer.js parity) --------------------------------------------------------------------------------------
@@ -316,7 +384,10 @@ export class RendererGL {
     this.surfaces = level.surfaces || {};
     for (const c of [...this.world.children]) { this.world.remove(c); c.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
     this.chunks = []; this.logObjs = []; this._rutT = 0;
-    this.terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: this.tex });
+    const AT = this.art && this.art.T;
+    this.topMats = {}; for (const [cls] of SURF_TEX) this.topMats[cls] = new THREE.MeshLambertMaterial({ vertexColors: true, map: AT ? AT['tex_' + cls] : this.tex });
+    this.faceMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: AT ? AT.face_soil : this.tex });
+    this._arc = new Map();
     this.rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, map: this.tex });
     const T = TR.trail, rim = T.rim ?? 2.85, dW = T.dropW || 0.3;
     // depth rows (z): coarse in the lanes, fine over berm / lip / rim drop, then a valley floor out to rim + 3 m
@@ -327,13 +398,15 @@ export class RendererGL {
     for (let z = T.lipZ - T.lipW; z < rim - 1e-6; z += 0.04) push(z);
     for (let z = rim; z <= rim + dW + 1e-6; z += dW / 6) push(z);
     push(rim + dW + 3);
-    this.zs = [...half.slice(1).map(z => -z).reverse(), ...half];
+    const zAll = [...half.slice(1).map(z => -z).reverse(), ...half];
+    this.zs = zAll.filter(z => z <= rim + 1e-6);                         // trail top (+ the far drop / floor): surface texture
+    this.zf = zAll.filter(z => z >= rim - 1e-6);                         // near rim drop + floor: the front face (soil art)
     for (let r = 0; r < TR.ground.length; r++) {
       const g = TR.ground[r], n = g.base.length;
       if (n < 2) continue;
       for (let i0 = 0; i0 < n - 1; i0 += G.chunk) this.chunks.push(this._chunk(g, i0, Math.min(n - 1, i0 + G.chunk)));
     }
-    for (const c of this.chunks) this.world.add(c.mesh);
+    for (const c of this.chunks) this.world.add(c.mesh, c.fmesh);
     this.planks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: lin('#7a5b3a'), map: this.tex }), 512);
     this.planks.count = 0; this.planks.frustumCulled = false; this.world.add(this.planks);
     this.logDefs = level.logDefs || [];
@@ -342,40 +415,75 @@ export class RendererGL {
   /** Surface colour as 2.5D paints it (renderer.js _surfColor: gradeHex of the authored colour). */
   _surfCol(name, out) { return lin(gradeHex((this.surfaces[name] && this.surfaces[name].color) || (isWater(name) ? '#4c6a6c' : '#7a6a55')), out); }
 
-  /** Terrain chunk: base columns i0..i1 of run g x the depth rows; y = Terrain.nodeY (+ the rim drop past the rim). */
+  /** Terrain chunk: base columns i0..i1 of run g x the depth rows; y = Terrain.nodeY (+ the rim drop past the rim). Two meshes:
+   *  the trail top (surface texture, rows zs) and the near front face (soil art, rows zf: rim -> drop -> floor). */
   _chunk(g, i0, i1) {
-    const zs = this.zs, nz = zs.length, nc = i1 - i0 + 1, pos = new Float32Array(nc * nz * 3), col = new Float32Array(nc * nz * 3), uv = new Float32Array(nc * nz * 2);
-    const idx = [];
-    for (let i = 0; i < nc - 1; i++) for (let j = 0; j < nz - 1; j++) { const a = i * nz + j, b = a + nz; idx.push(a, b, a + 1, b, b + 1, a + 1); }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); geo.setIndex(idx);
-    const c = { g, i0, i1, nz, geo, mesh: new THREE.Mesh(geo, this.terrainMat), x0: g.base[i0][0], x1: g.base[i1][0] };
-    const gc = gradeHex((this.surfaces[g.surface] && this.surfaces[g.surface].color) || (isWater(g.surface) ? '#4c6a6c' : '#7a6a55'));   // 2.5D shades: top / lane / riser
-    const base = lin(mix(gc, '#ffffff', 0.12)), berm = lin(mix(gc, '#000000', 0.1)), wall = lin(mix(gc, '#000000', 0.22)), tmp = new THREE.Color();
-    const T = this.terrain.trail, rim = T.rim ?? 2.85;
+    const nc = i1 - i0 + 1, mk = (nz, ny) => {
+      const geo = new THREE.BufferGeometry(), idx = [];
+      // winding: counter-clockwise on screen in the oblique view (front faces), so the normals point up (top) / out (+z face);
+      // same split diagonal b..a+1 as meshY
+      for (let i = 0; i < nc - 1; i++) for (let j = 0; j < nz - 1; j++) { const a = i * nz + j, b = a + nz; idx.push(a, a + 1, b, b, a + 1, b + 1); }
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nc * nz * 3), 3).setUsage(THREE.DynamicDrawUsage));
+      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nc * nz * 3), 3)); geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nc * nz * 2), 2)); geo.setIndex(idx);
+      return geo;
+    };
+    const zs = this.zs, nz = zs.length, geo = mk(nz), fgeo = mk(this.zf.length), cls = surfClass(g.surface);
+    const c = { g, i0, i1, nz, geo, fgeo, nf: this.zf.length, mesh: new THREE.Mesh(geo, this.topMats[cls[0]]), fmesh: new THREE.Mesh(fgeo, this.faceMat), x0: g.base[i0][0], x1: g.base[i1][0] };
+    const col = geo.attributes.color.array, tmp = new THREE.Color(), T = this.terrain.trail, rim = T.rim ?? 2.85;
+    const gc = gradeHex((this.surfaces[g.surface] && this.surfaces[g.surface].color) || (isWater(g.surface) ? '#4c6a6c' : '#7a6a55'));
+    let base, berm;
+    if (this.art) {                                                     // texture x tint (this surface vs its class colour) x berm shade
+      const a = lin(gc), r = lin(gradeHex(cls[2])), tint = new THREE.Color(clamp(a.r / r.r, 0.5, 1.6), clamp(a.g / r.g, 0.5, 1.6), clamp(a.b / r.b, 0.5, 1.6));
+      base = tint.clone(); berm = tint.clone().multiplyScalar(0.86);
+    } else { base = lin(mix(gc, '#ffffff', 0.12)); berm = lin(mix(gc, '#000000', 0.1)); }   // 2.5D shades: top / lane
+    c.wall = lin(mix(gc, '#000000', 0.22));
     for (let i = 0; i < nc; i++) for (let j = 0; j < nz; j++) {
-      const k = i * nz + j, z = zs[j], az = Math.abs(z);
-      tmp.copy(az > rim + 0.02 ? wall : az > T.edge ? berm : base);
+      const az = Math.abs(zs[j]);
+      tmp.copy(az > rim + 0.02 ? c.wall : az > T.edge ? berm : base);
       if (isWater(g.surface) && az < T.edge) tmp.lerp(lin('#5aa0aa'), 0.5);
-      col.set([tmp.r, tmp.g, tmp.b], 3 * k);
+      col.set([tmp.r, tmp.g, tmp.b], 3 * (i * nz + j));
     }
     this._chunkY(c);
     return c;
   }
+  /** Arc length along run g's base profile at each column (trail-top u: world metres along the slope, no stretch on climbs). */
+  _arcOf(g) {
+    let s = this._arc.get(g);
+    if (!s) {
+      const B = g.base; s = new Float32Array(B.length);
+      for (let i = 1; i < B.length; i++) s[i] = s[i - 1] + Math.hypot(B[i][0] - B[i - 1][0], B[i][1] - B[i - 1][1]);
+      this._arc.set(g, s);
+    }
+    return s;
+  }
   _chunkY(c) {
-    const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, zs = this.zs, nz = c.nz, P = c.geo.attributes.position.array, U = c.geo.attributes.uv.array;
+    const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, zs = this.zs, zf = this.zf, nz = c.nz, nf = c.nf, G = TUNING.render.gl;
+    const P = c.geo.attributes.position.array, U = c.geo.attributes.uv.array, FP = c.fgeo.attributes.position.array, FU = c.fgeo.attributes.uv.array, FC = c.fgeo.attributes.color.array;
+    const art = this.art, arc = this._arcOf(c.g), tm = G.texM[surfClass(c.g.surface)[0]] || 2.5;
+    const fm = art && art.man.face_soil, fH = G.faceH, fW = fH * (fm ? fm.w / fm.h : 3.5);
     for (let i = c.i0; i <= c.i1; i++) {
-      const x = c.g.base[i][0];
+      const x = c.g.base[i][0], ii = i - c.i0;
       for (let j = 0; j < nz; j++) {
-        const z = zs[j], az = Math.abs(z), k = (i - c.i0) * nz + j;
+        const z = zs[j], az = Math.abs(z), k = ii * nz + j;
         const y = TR.nodeY(c.g, i, az > rim ? Math.sign(z) * rim : z) - (az > rim ? edgeDrop(T, z) : 0);
         P[3 * k] = x; P[3 * k + 1] = y; P[3 * k + 2] = z;
-        U[2 * k] = x * 0.45; U[2 * k + 1] = z * 0.45 + y * 0.45;
+        if (art) { U[2 * k] = arc[i] / tm; U[2 * k + 1] = z / tm; } else { U[2 * k] = x * 0.45; U[2 * k + 1] = z * 0.45 + y * 0.45; }
+      }
+      // front face: rim row = the trail top edge (art top row), then down the drop; world-space u = x, v = depth below the top
+      const yTop = TR.nodeY(c.g, i, rim);
+      for (let j = 0; j < nf; j++) {
+        const z = zf[j], k = ii * nf + j, y = yTop - edgeDrop(T, z), d = yTop - y;
+        FP[3 * k] = x; FP[3 * k + 1] = y; FP[3 * k + 2] = z;
+        if (art) {
+          FU[2 * k] = x / fW; FU[2 * k + 1] = 1 - d / fH;
+          const sh = lerp(0.9, G.faceDark, clamp(d / G.faceFade, 0, 1)); FC[3 * k] = FC[3 * k + 1] = FC[3 * k + 2] = sh;
+        } else { FU[2 * k] = x * 0.45; FU[2 * k + 1] = y * 0.45; FC[3 * k] = c.wall.r; FC[3 * k + 1] = c.wall.g; FC[3 * k + 2] = c.wall.b; }
       }
     }
-    c.geo.attributes.position.needsUpdate = true; c.geo.attributes.uv.needsUpdate = true;
-    c.geo.computeVertexNormals(); c.geo.computeBoundingSphere();
+    for (const g of [c.geo, c.fgeo]) {
+      g.attributes.position.needsUpdate = true; g.attributes.uv.needsUpdate = true; g.attributes.color.needsUpdate = true;
+      g.computeVertexNormals(); g.computeBoundingSphere();
+    }
   }
   /** Drawn mesh height at (x, z) (tests: the interpolated triangle surface, not the analytic one). */
   meshY(x, z) {
@@ -431,24 +539,47 @@ export class RendererGL {
     }
     const G = TUNING.render.gl, spot = new THREE.SpotLight(0xfff0d0, 0, G.lampDist, G.lampAngle, 0.55, 1.2);
     spot.position.set(front, ly, 0); spot.target.position.set(front + 10, ly - 1.6, 0); body.add(spot, spot.target);
-    // wheels: tyre (faceted: rotation reads), rim disc, a hub bar; children of the chassis frame (posed per frame)
-    const tyreM = new THREE.MeshLambertMaterial({ color: lin('#1d1d1f'), flatShading: true, map: this.tex }), rimM = new THREE.MeshLambertMaterial({ color: lin(lk.rim || '#b8bcc4'), flatShading: true });
-    const wheels = [];
+    // wheels (gl-wheel.js, parametric: physics tyre radius + width): tread art wrapped around, face art on both caps; untextured
+    // until the art has loaded (+ a hub bar so the rolling reads). Children of the chassis frame (posed per frame).
+    const AT = this.art && this.art.T, rimM = new THREE.MeshLambertMaterial({ color: lin(lk.rim || '#b8bcc4'), flatShading: true });
+    const tyreMats = AT ? { tread: new THREE.MeshLambertMaterial({ map: AT.wheel_tread }), face: new THREE.MeshLambertMaterial({ map: AT.wheel_face }) }
+      : { tread: new THREE.MeshLambertMaterial({ color: lin('#1d1d1f'), map: this.tex }), face: new THREE.MeshLambertMaterial({ color: lin('#3a3a3e'), map: this.tex }) };
+    const steelM = new THREE.MeshLambertMaterial({ color: lin(pt.frame || '#2a2d33') }), G0 = TUNING.render.gl;
+    const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, shoulder: G0.shoulder, bulge: 0, treadAspect: (this.art && this.art.man.wheel_tread && this.art.man.wheel_tread.aspect) || 4 };
+    const wheels = [], knuckleG = new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.12, 12, 1).rotateX(Math.PI / 2);
     for (let i = 0; i < 4; i++) {
       // w (hub, steer) -> sq (tyre squash along the contact normal: rotate, scale, rotate back) -> un -> spin (rolling) -> meshes
       const w = new THREE.Group(), sq = new THREE.Group(), un = new THREE.Group(), spin = new THREE.Group(); w.add(sq); sq.add(un); un.add(spin);
-      const ty = new THREE.Mesh(new THREE.CylinderGeometry(r, r, tw, 18, 1), tyreM); ty.rotation.x = Math.PI / 2; spin.add(ty);
-      const rm = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.58, r * 0.58, tw + 0.02, 10, 1), rimM); rm.rotation.x = Math.PI / 2; spin.add(rm);
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(r * 1.1, r * 0.16, tw + 0.04), rimM); spin.add(bar);
-      Object.assign(w.userData, { spin, sq, un, pen: 0 }); root.add(w); wheels.push(w);
+      spin.add(makeTyre(tyreP, tyreMats));
+      if (!AT) spin.add(new THREE.Mesh(new THREE.BoxGeometry(r * 1.1, r * 0.16, tw + 0.04), rimM));
+      const kn = new THREE.Mesh(knuckleG, steelM); w.add(kn);              // hub knuckle: inboard of the tyre, steers, no spin
+      Object.assign(w.userData, { spin, sq, un, kn, pen: 0 }); root.add(w); wheels.push(w);
     }
-    const shockM = new THREE.MeshLambertMaterial({ color: lin((lk.coil && lk.coil.spring) || '#f0c020') }), shocks = [];
-    for (let i = 0; i < 4; i++) { const s = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1, 6, 1), shockM); root.add(s); shocks.push(s); }
+    // suspension, posed from the physics each frame: per axle a solid axle tube (inboard hub -> hub) + diff, per wheel a link
+    // (frame pivot -> axle) and a coil-over (shock mount -> axle: coil spring around a damper)
+    const unitY = new THREE.CylinderGeometry(1, 1, 1, 8, 1), axles = [], links = [], shocks = [], coils = [];
+    for (let a = 0; a < 2; a++) {
+      const tube = new THREE.Mesh(unitY, steelM), diff = new THREE.Mesh(new THREE.SphereGeometry(Math.min(0.2, r * 0.36), 10, 8), steelM);
+      root.add(tube, diff); axles.push({ tube, diff });
+    }
+    const coilM = new THREE.MeshLambertMaterial({ color: lin((lk.coil && lk.coil.spring) || '#f0c020') }), damperM = new THREE.MeshLambertMaterial({ color: lin('#2b2b2e') });
+    const coilG = new THREE.TubeGeometry(new (class extends THREE.Curve { getPoint(t, o = new THREE.Vector3()) { const a = t * 7 * Math.PI * 2; return o.set(Math.cos(a) * 0.075, t - 0.5, Math.sin(a) * 0.075); } })(), 84, 0.014, 4, false);
+    for (let i = 0; i < 4; i++) {
+      const l = new THREE.Mesh(unitY, steelM), s = new THREE.Mesh(unitY, damperM), c = new THREE.Mesh(coilG, coilM);
+      root.add(l, s, c); links.push(l); shocks.push(s); coils.push(c);
+    }
     // exhaust outlet (chassis frame): behind the cab above the roof, or a hidden tail pipe for open styles
     let stack = { x: cb.x0 - 0.07, y: cb.y1 + 0.28, z: -B * 0.55 };
     if (lk.style && lk.style !== 'truck') stack = { x: fb.x0 + 0.1, y: fb.y0 + 0.08, z: B * 0.5 };
     this.scene.add(root);
-    this.truck = { root, body, wheels, shocks, spot, lampM, r, tw, B, stack, front };
+    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, front };
+  }
+  /** Swap the placeholder body (one group: panels, windows, lamps) for a model, e.g. a GLB scene. Model space = the chassis
+   *  frame (x forward, y up, z = truck right, metres, origin = the physics chassis origin). The headlight spot stays. */
+  swapBody(obj) {
+    const K = this.truck; if (!K) return;
+    for (const c of [...K.body.children]) if (c !== K.spot && c !== K.spot.target) K.body.remove(c);
+    K.body.add(obj);
   }
   _extrude(pts, hw) {
     const s = new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], p[1])));
@@ -477,12 +608,33 @@ export class RendererGL {
       w.userData.spin.rotation.z = o.angle - v.angle;
       this._squash(v, o, w.userData);
       hubLocal(v, { hx: o.mountX, hy: o.mountY }, ml);
+      const inb = -Math.sign(o.lz || 1), kz = inb * (K.tw / 2 + 0.06);
+      w.userData.kn.position.set(0, 0, kz);
       const s = K.shocks[i], dx = hl[0] - ml[0], dy = hl[1] - ml[1], L = Math.hypot(dx, dy) || 1e-3, lz = o.lz * 0.78;
-      s.position.set((hl[0] + ml[0]) / 2, (hl[1] + ml[1]) / 2, lz); s.scale.set(1, L, 1); s.rotation.set(0, 0, Math.atan2(-dx, dy));
+      s.position.set((hl[0] + ml[0]) / 2, (hl[1] + ml[1]) / 2, lz); s.scale.set(0.028, L, 0.028); s.rotation.set(0, 0, Math.atan2(-dx, dy));
+      K.coils[i].position.set((hl[0] * 0.7 + ml[0] * 1.3) / 2, (hl[1] * 0.7 + ml[1] * 1.3) / 2, lz); K.coils[i].scale.set(1, L * 0.62, 1); K.coils[i].rotation.copy(s.rotation);
+      // link: frame pivot (world -> chassis frame) to the axle just inboard of the hub
+      H.set(o.linkX ?? o.mountX, o.linkY ?? o.mountY, o.z).applyMatrix4(inv);
+      this._seg(K.links[i], H.x, H.y, o.lz * 0.7, w.position.x, w.position.y, w.position.z + kz, 0.035);
+    }
+    // solid axle per axle: inboard knuckle to inboard knuckle (the two physics hubs), diff at the middle
+    for (let a = 0; a < K.axles.length; a++) {
+      const L = K.wheels[2 * a], R = K.wheels[2 * a + 1], X = K.axles[a];
+      if (!L || !R) { X.tube.visible = X.diff.visible = false; continue; }
+      const pa = L.position, pb = R.position, za = pa.z + L.userData.kn.position.z, zb = pb.z + R.userData.kn.position.z;
+      this._seg(X.tube, pa.x, pa.y, za, pb.x, pb.y, zb, 0.06);
+      X.diff.position.set((pa.x + pb.x) / 2, (pa.y + pb.y) / 2 - 0.02, (za + zb) / 2);
     }
     root.updateMatrixWorld(true);
   }
 
+  /** Unit-Y cylinder mesh m stretched from a to b (chassis frame), radius rad. */
+  _seg(m, ax, ay, az, bx, by, bz, rad) {
+    const d = this._sd || (this._sd = new THREE.Vector3()), up = this._su || (this._su = new THREE.Vector3(0, 1, 0));
+    d.set(bx - ax, by - ay, bz - az); const L = d.length() || 1e-3;
+    m.position.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2); m.scale.set(rad, L, rad);
+    m.quaternion.setFromUnitVectors(up, d.multiplyScalar(1 / L));
+  }
   /** Drawn ground at (x, z): the shared surface (render-math) + the rim drop past the rim (as the mesh). */
   _groundAt(x, z) {
     const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, az = Math.abs(z);

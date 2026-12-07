@@ -1,0 +1,192 @@
+{
+ "sky_day": {
+  "src": "Day.jpg",
+  "kind": "sky",
+  "file": "sky_day.webp",
+  "w": 2048,
+  "h": 1143,
+  "alpha": false,
+  "bytes": 19638
+ },
+ "sky_dusk": {
+  "src": "Dusk.webp",
+  "kind": "sky",
+  "file": "sky_dusk.webp",
+  "w": 2048,
+  "h": 683,
+  "alpha": false,
+  "bytes": 39760
+ },
+ "sky_overcast": {
+  "src": "Overcast.jpg",
+  "kind": "sky",
+  "file": "sky_overcast.webp",
+  "w": 2048,
+  "h": 1143,
+  "alpha": false,
+  "bytes": 43750
+ },
+ "sky_night": {
+  "src": "Night.jpg",
+  "kind": "sky",
+  "file": "sky_night.webp",
+  "w": 2048,
+  "h": 1143,
+  "alpha": false,
+  "bytes": 16400
+ },
+ "bg_mountains": {
+  "src": "Far_mountain_bg.jpg",
+  "kind": "layer",
+  "bg": [
+   0.788,
+   0.788,
+   0.788
+  ],
+  "rawSeamX": 28.06,
+  "coverage": 0.82,
+  "file": "bg_mountains.webp",
+  "w": 2048,
+  "h": 689,
+  "alpha": true,
+  "bytes": 64292,
+  "seamX": 0.86
+ },
+ "bg_pines": {
+  "src": "Mid_forest_bg.jpg",
+  "kind": "layer",
+  "bg": [
+   0.816,
+   0.816,
+   0.816
+  ],
+  "rawSeamX": 11.12,
+  "coverage": 0.75,
+  "file": "bg_pines.webp",
+  "w": 2048,
+  "h": 775,
+  "alpha": true,
+  "bytes": 150538,
+  "seamX": 1.81
+ },
+ "bg_bushes": {
+  "src": "Treeline_bg.jpg",
+  "kind": "layer",
+  "bg": [
+   0.788,
+   0.788,
+   0.788
+  ],
+  "rawSeamX": 0.8,
+  "coverage": 0.75,
+  "file": "bg_bushes.webp",
+  "w": 2048,
+  "h": 654,
+  "alpha": true,
+  "bytes": 311534,
+  "seamX": 0.88
+ },
+ "tex_dirt": {
+  "src": "Dirt.jpg",
+  "kind": "tex",
+  "rawSeam": [
+   1.77,
+   2
+  ],
+  "file": "tex_dirt.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "bytes": 192150,
+  "seamX": 0.95,
+  "seamY": 0.94
+ },
+ "tex_gravel": {
+  "src": "Gravel.jpg",
+  "kind": "tex",
+  "rawSeam": [
+   1.67,
+   4.44
+  ],
+  "file": "tex_gravel.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "bytes": 275620,
+  "seamX": 0.58,
+  "seamY": 0.87
+ },
+ "tex_mud": {
+  "src": "Mud.jpg",
+  "kind": "tex",
+  "rawSeam": [
+   1.72,
+   3.27
+  ],
+  "file": "tex_mud.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "bytes": 108416,
+  "seamX": 0.83,
+  "seamY": 0.95
+ },
+ "tex_rock": {
+  "src": "Rocks.jpg",
+  "kind": "tex",
+  "rawSeam": [
+   1.61,
+   1.99
+  ],
+  "file": "tex_rock.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "bytes": 203664,
+  "seamX": 0.89,
+  "seamY": 0.87
+ },
+ "face_soil": {
+  "src": "Front_face.jpg",
+  "kind": "face",
+  "rawSeamX": 1.84,
+  "file": "face_soil.webp",
+  "w": 2048,
+  "h": 578,
+  "alpha": false,
+  "bytes": 238112,
+  "seamX": 0.83
+ },
+ "wheel_face": {
+  "src": "Jeep_tyre.jpg",
+  "kind": "wheel",
+  "circle": {
+   "cx": 857,
+   "cy": 904,
+   "r": 789
+  },
+  "file": "wheel_face.webp",
+  "w": 512,
+  "h": 512,
+  "alpha": false,
+  "bytes": 26084
+ },
+ "wheel_tread": {
+  "src": "Seamless_tyre_tread.jpg",
+  "kind": "tread",
+  "aspect": 3.304,
+  "rawSeamX": 3.35,
+  "file": "wheel_tread.webp",
+  "w": 1024,
+  "h": 256,
+  "alpha": false,
+  "bytes": 41788,
+  "seamX": 0.58
+ },
+ "skyMap": {
+  "day": "sky_day",
+  "dusk": "sky_dusk",
+  "overcast": "sky_overcast",
+  "night": "sky_night"
+ }
+}

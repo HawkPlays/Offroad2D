@@ -1,10 +1,12 @@
 <!doctype html>
-<!-- GL vs 2.5D compare (phone, via CDP): ?level=level02&vehicle=crawler01&atmo=day&t=6&sr=0
+<!-- GL vs 2.5D compare (phone, via CDP): ?level=level02&vehicle=crawler01&atmo=day&t=6&sr=0&cw=360
      Drives the same sim into both renderers (renderer.js 2.5D on top, renderer-gl.js below), then window.o2dCompare() returns
-     per-region mean luma (sRGB Y', 0-255) + mean RGB for both and the GL / 2.5D ratio. -->
+     per-region mean luma (sRGB Y', 0-255) + mean RGB for both and the GL / 2.5D ratio; window.o2dShot() = both frames stacked
+     (JPEG data URL). Both wait for the GL art (assets/gl) first. Synchronous sim + readback: works with the tab in background. -->
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;background:#000}canvas{display:block;width:360px;height:162px}</style></head>
 <body><canvas id="a"></canvas><canvas id="b"></canvas>
+<script>{ const w = +(new URLSearchParams(location.search).get('cw') || 360); document.head.insertAdjacentHTML('beforeend', `<style>canvas{width:${w}px;height:${Math.round(w * 0.45)}px}</style>`); }</script>
 <script type="module">
 import { PhysicsWorld } from '../engine/physics.js';
 import { Vehicle } from '../engine/vehicle.js';
@@ -37,8 +39,20 @@ async function build() {
   return St;
 }
 /** L: light overrides for the current GL atmosphere ({hi, si, ai, exp, ...}). */
-window.o2dCompare = async (L) => {
+async function ready() {                                              // no timers: a background tab throttles them to ~1/min
   if (!S) S = await build();
+  if (S.R[1].artReady) await S.R[1].artReady;
+  return S;
+}
+window.o2dShot = async (q = 0.85) => {
+  const { R, f } = await ready(), c = document.createElement('canvas'), x = c.getContext('2d');
+  c.width = R[0].w; c.height = R[0].h + R[1].h;
+  R[0].draw(f); R[1].draw(f);
+  x.drawImage(R[0].canvas, 0, 0); x.drawImage(R[1].canvas, 0, R[0].h);
+  return { art: !!R[1].art, w: c.width, h: c.height, url: c.toDataURL('image/jpeg', q) };
+};
+window.o2dCompare = async (L) => {
+  await ready();
   const { R, sr, f } = S, A = RendererGL.ATMOS[sr ? 'showroom' : R[1].atmoName];
   if (L) { Object.assign(A, L); R[1]._litBy = null; }
   R[0].draw(f); R[1].draw(f);
