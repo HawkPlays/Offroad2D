@@ -2936,7 +2936,7 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
   check('chassis frame = physics pose (render-math bodyPoint), wheel hubs = the physics wheel bodies (< 1 mm)', poseErr < 1e-3 && hubErr < 1e-3, `pose ${poseErr.toExponential(1)}, hubs ${hubErr.toExponential(1)} m (rigid-chassis stop-clamped hub differs by up to ${n3(physErr)} m: yaw shift on a pitch + body roll)`);
   check('camera: world points (truck plane + both trail sides) frame like the 2.5D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
 });
-test('webgl boulders (headless): every boulder (partial rock log) of every level is drawn from its physics shape -- mesh at the physics body pose, full-radius cross-section within the jitter of the circle (no floating / sinking), seated boulders reach the drawn ground', ['render', 'smoke'], check => {
+test('webgl boulders (headless): every boulder (partial rock log) of every level is drawn from its physics shape -- mesh at the physics body pose, contact zone (top, inside the ends) within the jitter of the circle (no floating / sinking), seated boulders reach the drawn ground', ['render', 'smoke'], check => {
   const GG = GLG, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, style: {}, getContext: () => null, addEventListener() {} };
   const jit = TUNING.render.gl.boulderJit;
   let n = 0, poseErr = 0, fitOut = 0, fitIn = 0, gapMax = 0, worst = '', worstG = '';
@@ -2952,14 +2952,15 @@ test('webgl boulders (headless): every boulder (partial rock log) of every level
       if (!isB(d)) return;
       n++;
       poseErr = Math.max(poseErr, Math.hypot(o.position.x - l.x, o.position.y - l.y), Math.abs(o.rotation.z - l.a));
-      const [z0, z1] = o.userData.span, f = GG.boulderFit(o.geometry, l.r, z0, z1, 0.32, o.userData.rest); o.updateMatrixWorld(true);
+      const [z0, z1] = o.userData.span, f = GG.boulderFit(o.geometry, l.r, o.userData.rest); o.updateMatrixWorld(true);
+      check(`${id} log ${i}: contact zone has vertices`, f.n > 50);
       if (f.out / l.r > fitOut) { fitOut = f.out / l.r; worst = `${id} log ${i}`; } fitIn = Math.min(fitIn, f.inn / l.r);
       // seated (no floating): every full-radius ring's lowest drawn vertex is at / under the drawn ground at its (x, z)
       const P = o.geometry.attributes.position, wv = new o.position.constructor(), ring = new Map();
-      for (let k = 0; k < P.count - 2; k++) {
-        const z = P.getZ(k); if (z < z0 + 0.32 || z > z1 - 0.32 || Math.abs(z) > 2.5) continue;
+      for (let k = 0; k < P.count; k++) {
+        const z = P.getZ(k); if (!o.geometry.attributes.zone.array[k] || Math.abs(z) > 2.5) continue;   // full-radius rings
         wv.set(P.getX(k), P.getY(k), z).applyMatrix4(o.matrixWorld);
-        const gy = G.meshY(wv.x, z), d = wv.y - gy, key = z.toFixed(3);
+        const gy = G.meshY(wv.x, z), d = wv.y - gy, key = o.geometry.attributes.ring.array[k];
         if (Number.isFinite(gy)) ring.set(key, Math.min(ring.get(key) ?? Infinity, d));
       }
       for (const d of ring.values()) if (d > gapMax) { gapMax = d; worstG = `${id} log ${i} (x ${l.x.toFixed(1)}, r ${l.r})`; }
@@ -2968,7 +2969,7 @@ test('webgl boulders (headless): every boulder (partial rock log) of every level
   console.log(`      ${n} boulders: pose err ${poseErr.toExponential(1)}, radial fit +${(fitOut * 100).toFixed(1)} / ${(fitIn * 100).toFixed(1)} % r (worst ${worst}), lowest ring vertex above the drawn ground max ${(gapMax * 100).toFixed(1)} cm (${worstG})`);
   check(`rock logs found (${n})`, n > 5);
   check('mesh at the physics pose', poseErr < 1e-6);
-  check(`cross-section within ${2 * jit} r of the circle`, fitOut <= 2 * jit + 1e-6 && fitIn >= -2 * jit - 1e-6);
+  check(`contact zone (top, inside the ends) within +${jit} / -${2 * jit} r of the circle`, fitOut <= jit + 1e-6 && fitIn >= -2 * jit - 1e-6);
   check(`no boulder floats above the drawn ground (${(gapMax * 100).toFixed(1)} cm, limit 3)`, gapMax < 0.03);
 });
 test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dust / debug overlay draw without errors, pools stay in caps', ['render', 'smoke'], check => {

@@ -52,6 +52,9 @@ const TRI_FRAG = `varying vec3 vOP; varying vec3 vON; varying vec3 vTX; varying 
 const TRI_MAP = `vec3 tN = normalize(vON), bw = pow(abs(tN), vec3(4.0)); bw /= bw.x + bw.y + bw.z;
   vec2 ux = vOP.zy * gScA, uy = vOP.xz * gScA, uz = vOP.xy * gScA, uA = uz; float gB = 0.0;
   vec3 tc = texture2D(gMapA, ux).rgb * bw.x + texture2D(gMapA, uy).rgb * bw.y + texture2D(gMapA, uz).rgb * bw.z;
+  vec3 td = texture2D(gMapA, ux * 2.7 + 0.31).rgb * bw.x + texture2D(gMapA, uy * 2.7 + 0.53).rgb * bw.y + texture2D(gMapA, uz * 2.7 + 0.17).rgb * bw.z;
+  // detail layer (2.7x, offset): 30 % brightness modulation, so a 2 m boulder never shows one tile's pattern
+  tc = mix(tc, tc * (0.6 + 0.8 * dot(td, vec3(0.2126, 0.7152, 0.0722)) / max(0.02, dot(tc, vec3(0.2126, 0.7152, 0.0722)))), 0.3);
   float macro = 1.0 + ((gNoise(vOP.xz * 0.9 + vOP.y) - 0.5) + (gNoise(vOP.zy * 2.3) - 0.5) * 0.5) * gMacro;
   diffuseColor.rgb *= tc * vGcA * macro;`;
 const TRI_ROUGH = `vec4 nX = texture2D(gNrmA, ux), nY = texture2D(gNrmA, uy), nZ = texture2D(gNrmA, uz);
@@ -91,56 +94,123 @@ export function groundAttrs(geo, n) {
   return geo;
 }
 
+// -- boulders -----------------------------------------------------------------------------------------------------------------
 const hash = (i, k) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };
-/** Boulder mesh from its physics shape: a circle of radius r (planck CircleShape, local x-y, centre = body origin) swept over
- *  z0..z1 (the log's z span). Seeded per boulder (no two alike): the cross-section stays ON the circle where it can touch the
- *  ground or a tyre (radial jitter ≤ jit·r, zero mean, low order: lumps, not spikes), the ends taper round over `end` m (physics:
- *  a shallow z overlap < LOG.glance only brushes it), a slight twist + per-ring wobble. guv = (arc metres, z metres). */
+const h3 = (x, y, z, s) => { const v = Math.sin(x * 127.1 + y * 311.7 + z * 74.7 + s * 19.19) * 43758.5453; return v - Math.floor(v); };
+/** Seeded 3D value noise (−1..1), smooth. */
+function noise3(x, y, z, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z), f = t => t * t * (3 - 2 * t);
+  const u = f(x - xi), v = f(y - yi), w = f(z - zi), L = (a, b, t) => a + (b - a) * t;
+  const c = (i, j, k) => h3(xi + i, yi + j, zi + k, s);
+  return 2 * L(L(L(c(0, 0, 0), c(1, 0, 0), u), L(c(0, 1, 0), c(1, 1, 0), u), v), L(L(c(0, 0, 1), c(1, 0, 1), u), L(c(0, 1, 1), c(1, 1, 1), u), v), w) - 1;
+}
+export const fbm = (x, y, z, s, oct = 3) => { let a = 0, m = 0.5, q = 1; for (let o = 0; o < oct; o++) { a += m * noise3(x * q, y * q, z * q, s + o * 7); m *= 0.5; q *= 2.13; } return a; };
+
+/** Boulder mesh from its physics shape: the planck circle (radius r, body origin, local x-y) over the log's z span z0..z1.
+ *  Contact zone (above centre − 0.35 r, inside the ends: what a tyre / chassis can touch) stays on the circle within
+ *  o.jit·r (low 3D noise lumps, shallow chips); the underside (buried / seated) and the ends (physics only brushes a shallow z
+ *  overlap, LOG.glance) are free: deeper lumps, blunt asymmetric broken ends (superellipse taper, power per end), flat chipped
+ *  facets (seeded plane cuts), creased normals (sharp edges between facets, smooth inside). Per-vertex `cav` (−1 hollow .. 1
+ *  bump) for the colour pass. Non-indexed. */
 export function boulderGeometry(r, z0, z1, seed, o = {}) {
-  const NA = o.seg || 22, span = Math.max(0.05, z1 - z0), E = Math.min(o.end ?? 0.32, span / 2), jit = o.jit ?? 0.035;
-  const zr = [];                                                      // ring z: dense over the rounded ends, coarse between
-  for (let k = 0; k <= 4; k++) zr.push(z0 + E * (1 - Math.cos(k / 4 * Math.PI / 2)));
-  const mid = Math.max(1, Math.round((span - 2 * E) / 0.35));
-  for (let k = 1; k < mid; k++) zr.push(z0 + E + (span - 2 * E) * k / mid);
-  for (let k = 4; k >= 0; k--) zr.push(z1 - E * (1 - Math.cos(k / 4 * Math.PI / 2)));
-  const Z = [...new Set(zr.map(z => +z.toFixed(5)))].sort((a, b) => a - b), NZ = Z.length;
-  const ph = [0, 1, 2, 3].map(k => hash(seed, k) * Math.PI * 2), am = [0, 1, 2, 3].map(k => (hash(seed, k + 9) - 0.5) * 2);
-  const nv = NZ * NA + 2, pos = new Float32Array(3 * nv), uv = new Float32Array(2 * nv), idx = [];
+  const NA = o.seg || 40, span = Math.max(0.1, z1 - z0), jit = o.jit ?? 0.035, S = seed % 1000 + 1;
+  const E0 = Math.min(span * 0.3, 0.45, r * (0.35 + 0.2 * hash(S, 1))), E1 = Math.min(span * 0.3, 0.45, r * (0.35 + 0.2 * hash(S, 2)));   // ends ≤ 0.45 m
+  const p0 = 3 + 2 * hash(S, 3), p1 = 3 + 2 * hash(S, 4);     // superellipse power: > 2 = blunter than a pill
+  const Z = [], NZm = Math.max(2, Math.round((span - E0 - E1) / 0.1));
+  for (let k = 0; k <= 7; k++) Z.push(z0 + E0 * (1 - Math.cos(k / 7 * Math.PI / 2)));
+  for (let k = 1; k < NZm; k++) Z.push(z0 + E0 + (span - E0 - E1) * k / NZm);
+  for (let k = 7; k >= 0; k--) Z.push(z1 - E1 * (1 - Math.cos(k / 7 * Math.PI / 2)));
+  const NZ = Z.length, nv = NZ * NA, P = new Float32Array(3 * nv), cav = new Float32Array(nv), zone = new Float32Array(nv), ring = new Float32Array(nv);
+  // plane cuts (facets): normal mostly radial at a random angle, tilted along z; depth by zone
+  const cuts = [];
+  const nc = 14 + Math.floor(hash(S, 5) * 8);
+  for (let c = 0; c < nc; c++) {
+    const a = hash(S, 10 + c) * Math.PI * 2, zc = z0 + span * hash(S, 30 + c), tilt = (hash(S, 50 + c) - 0.5) * 0.5;
+    const end = zc - z0 < E0 * 1.2 ? -1 : z1 - zc < E1 * 1.2 ? 1 : 0;
+    const nz = end ? end * (0.6 + 0.4 * hash(S, 70 + c)) : tilt, n = [Math.cos(a), Math.sin(a), nz], L = Math.hypot(...n);
+    const contact = !end && Math.sin(a) > -0.35;
+    const depth = r * (contact ? jit * (0.5 + 0.5 * hash(S, 90 + c)) : end ? 0.08 + 0.14 * hash(S, 90 + c) : 0.06 + 0.12 * hash(S, 90 + c));
+    cuts.push({ n: n.map(v => v / L), c: [Math.cos(a) * r, Math.sin(a) * r, end ? (end < 0 ? z0 : z1) : zc], depth, zc, w: end ? r : r * (0.6 + 0.8 * hash(S, 110 + c)) });
+  }
+  const fz = 1.6 / r;                                                  // noise frequency: a few lumps per diameter
   for (let j = 0; j < NZ; j++) {
-    const z = Z[j], e = Math.min(z - z0, z1 - z) / E, taper = e >= 1 ? 1 : 0.42 + 0.58 * Math.sqrt(Math.max(0, 1 - (1 - e) ** 2));
-    const tw = (hash(seed, 20 + j) - 0.5) * 0.25 + (z - z0) * 0.35 * am[3];
+    const z = Z[j], e0 = (z - z0) / E0, e1 = (z1 - z) / E1, e = Math.min(e0, e1), p = e0 < e1 ? p0 : p1;
+    const taper = e >= 1 ? 1 : Math.pow(Math.max(0, 1 - Math.pow(1 - Math.max(0, e), p)), 1 / p);
+    const rr = Math.max(0.5 + 0.15 * hash(S, e0 < e1 ? 6 : 7), taper);   // blunt broken end face, not a pill tip
     for (let i = 0; i < NA; i++) {
-      const a = i / NA * Math.PI * 2 + tw;
-      // low-order lumps (2nd-4th harmonics) + a small per-vertex chip; e < 1: the end cap is free to be rougher
-      let d = am[0] * Math.cos(2 * a + ph[0]) * 0.5 + am[1] * Math.cos(3 * a + ph[1]) * 0.35 + am[2] * Math.cos(4 * a + ph[2] + z * 3) * 0.25
-        + (hash(seed * 7 + j, i) - 0.5) * 0.5;
-      d *= jit * (e >= 1 ? 1 : 1.6);
-      const R = r * taper * (1 + d), k = j * NA + i;
-      pos[3 * k] = Math.cos(a) * R; pos[3 * k + 1] = Math.sin(a) * R; pos[3 * k + 2] = z;
-      uv[2 * k] = (a / (Math.PI * 2)) * 2 * Math.PI * r; uv[2 * k + 1] = z;
+      const a = i / NA * Math.PI * 2 + (hash(S, 200 + j) - 0.5) * 0.04, ca = Math.cos(a), sa = Math.sin(a), k = j * NA + i;
+      const contact = e >= 1 && sa > -0.35;
+      const amp = contact ? jit : sa < -0.35 ? 0.12 : 0.1 + 0.05 * (1 - Math.min(1, e));
+      let d = fbm(ca * r * fz, sa * r * fz, z * fz, S) * amp + fbm(ca * r * fz * 4, sa * r * fz * 4, z * fz * 4, S + 3, 2) * amp * 0.25;
+      if (contact) d = Math.max(-jit, Math.min(jit * 0.6, d));        // never above the circle by more than 0.6 jit
+      let R = r * rr * (1 + d), x = ca * R, y = sa * R, zz = z;
+      if (e < 1) zz = z + (e0 < e1 ? -1 : 1) * fbm(ca * 3, sa * 3, z, S + 9) * 0.06 * r * (1 - e);   // ragged end
+      // facets: push points beyond each plane back onto it (within the cut's width along z)
+      for (const C of cuts) {
+        if (Math.abs(zz - C.zc) > C.w && !(C.n[2] && Math.abs(C.n[2]) > 0.5)) continue;
+        const px = x - (C.c[0] - C.n[0] * C.depth), py = y - (C.c[1] - C.n[1] * C.depth), pz = zz - (C.c[2] - C.n[2] * C.depth);
+        const s = px * C.n[0] + py * C.n[1] + pz * C.n[2];
+        if (s > 0) { x -= C.n[0] * s; y -= C.n[1] * s; zz -= C.n[2] * s; }
+      }
+      if (contact) {                                                   // contact zone: facets stay shallow (≤ 2 jit in, 0.6 jit out)
+        const q = Math.hypot(x, y), qc = Math.max(r * (1 - 2 * jit), Math.min(r * (1 + 0.6 * jit), q)); x *= qc / q; y *= qc / q; zz = z;
+      }
+      P[3 * k] = x; P[3 * k + 1] = y; P[3 * k + 2] = zz;
+      cav[k] = Math.max(-1, Math.min(1, (Math.hypot(x, y) / (r * rr) - 1) / 0.08)); zone[k] = contact ? 1 : e >= 1 ? 2 : 0; ring[k] = j;
     }
   }
-  const c0 = NZ * NA, c1 = c0 + 1;                                   // end cap centres
-  pos.set([0, 0, Z[0] - 0.02], 3 * c0); pos.set([0, 0, Z[NZ - 1] + 0.02], 3 * c1); uv.set([0, Z[0]], 2 * c0); uv.set([0.5, Z[NZ - 1]], 2 * c1);
-  for (let j = 0; j < NZ - 1; j++) for (let i = 0; i < NA; i++) {
-    const i1 = (i + 1) % NA, a = j * NA + i, b = j * NA + i1, c = (j + 1) * NA + i1, d = (j + 1) * NA + i;
-    idx.push(a, b, c, a, c, d);
+  // triangles (non-indexed: creased normals); ends closed by a fan to a jittered centre
+  const tri = [], push = (a, b, c) => tri.push(a, b, c);
+  for (let j = 0; j < NZ - 1; j++) for (let i = 0; i < NA; i++) { const i1 = (i + 1) % NA, a = j * NA + i, b = j * NA + i1, c = (j + 1) * NA + i1, d = (j + 1) * NA + i; push(a, b, c); push(a, c, d); }
+  const ends = [[0, -1], [NZ - 1, 1]], extra = [];
+  for (const [j, sg] of ends) {
+    let cx = 0, cy = 0, cz = 0; for (let i = 0; i < NA; i++) { cx += P[3 * (j * NA + i)] / NA; cy += P[3 * (j * NA + i) + 1] / NA; cz += P[3 * (j * NA + i) + 2] / NA; }
+    extra.push([cx + (hash(S, 8 + j) - 0.5) * 0.2 * r, cy + (hash(S, 9 + j) - 0.3) * 0.2 * r, cz + sg * (0.04 + 0.1 * hash(S, 12 + j)) * r]);   // off-centre, slightly domed fracture face
+    const ci = nv + extra.length - 1;
+    for (let i = 0; i < NA; i++) { const i1 = (i + 1) % NA; if (sg < 0) push(ci, j * NA + i1, j * NA + i); else push(ci, j * NA + i, j * NA + i1); }
   }
-  for (let i = 0; i < NA; i++) { const i1 = (i + 1) % NA; idx.push(c0, i1, i); idx.push(c1, (NZ - 1) * NA + i, (NZ - 1) * NA + i1); }
+  const PP = new Float32Array(3 * (nv + 2)); PP.set(P); extra.forEach((e, q) => PP.set(e, 3 * (nv + q)));
+  const CV = new Float32Array(nv + 2), ZN = new Float32Array(nv + 2), RN = new Float32Array(nv + 2).fill(-1); CV.set(cav); ZN.set(zone); RN.set(ring);
+  const n = tri.length, pos = new Float32Array(3 * n), cv = new Float32Array(n), zn = new Float32Array(n), rn = new Float32Array(n);
+  for (let t = 0; t < n; t++) { pos.set(PP.subarray(3 * tri[t], 3 * tri[t] + 3), 3 * t); cv[t] = CV[tri[t]]; zn[t] = ZN[tri[t]]; rn[t] = RN[tri[t]]; }
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); groundAttrs(geo, nv);
-  geo.attributes.guv.array.set(uv); geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); groundAttrs(geo, n);
+  geo.setAttribute('cav', new THREE.BufferAttribute(cv, 1)); geo.setAttribute('zone', new THREE.BufferAttribute(zn, 1)); geo.setAttribute('ring', new THREE.BufferAttribute(rn, 1));   // zone 1 = contact, 2 = full-ring underside, 0 = end; ring = row
+  creaseNormals(geo, o.crease ?? 24); geo.computeBoundingSphere();
   return geo;
 }
-/** Radial distance of a boulder mesh's cross-section from its circle (tests: visual vs collision shape) over the full-radius rings
- *  (|z − end| ≥ end taper; rest = the unseated shape): { out: max outward, inn: max inward (≤ 0) } in m. */
-export function boulderFit(geo, r, z0, z1, end = 0.32, rest = null) {
-  const P = rest || geo.attributes.position.array, E = Math.min(end, (z1 - z0) / 2); let out = 0, inn = 0;
-  for (let k = 0; k < P.length / 3 - 2; k++) {
-    if (P[3 * k + 2] < z0 + E - 1e-4 || P[3 * k + 2] > z1 - E + 1e-4) continue;
-    const d = Math.hypot(P[3 * k], P[3 * k + 1]) - r; out = Math.max(out, d); inn = Math.min(inn, d);
+/** Normals of a non-indexed mesh: per vertex, the area-weighted mean of the faces at that position within `deg` of its own
+ *  face (smooth over a lump, sharp at a chipped facet edge). */
+export function creaseNormals(geo, deg = 24) {
+  const P = geo.attributes.position.array, n = P.length / 3, cosT = Math.cos(deg * Math.PI / 180);
+  const N = geo.attributes.normal ? geo.attributes.normal.array : new Float32Array(3 * n);
+  const fnA = new Float32Array(3 * (n / 3));
+  for (let t = 0; t < n / 3; t++) {
+    const a = 9 * t, ux = P[a + 3] - P[a], uy = P[a + 4] - P[a + 1], uz = P[a + 5] - P[a + 2], vx = P[a + 6] - P[a], vy = P[a + 7] - P[a + 1], vz = P[a + 8] - P[a + 2];
+    fnA[3 * t] = uy * vz - uz * vy; fnA[3 * t + 1] = uz * vx - ux * vz; fnA[3 * t + 2] = ux * vy - uy * vx;
   }
-  return { out, inn };
+  const key = k => `${Math.round(P[3 * k] * 1e4)},${Math.round(P[3 * k + 1] * 1e4)},${Math.round(P[3 * k + 2] * 1e4)}`, M = new Map();
+  for (let k = 0; k < n; k++) { const q = key(k); let L = M.get(q); if (!L) M.set(q, L = []); L.push(k); }
+  for (const L of M.values()) for (const k of L) {
+    const t = (k / 3) | 0, ax = fnA[3 * t], ay = fnA[3 * t + 1], az = fnA[3 * t + 2], al = Math.hypot(ax, ay, az) || 1;
+    let sx = 0, sy = 0, sz = 0;
+    for (const m of L) {
+      const u = (m / 3) | 0, bx = fnA[3 * u], by = fnA[3 * u + 1], bz = fnA[3 * u + 2], bl = Math.hypot(bx, by, bz) || 1;
+      if ((ax * bx + ay * by + az * bz) / (al * bl) >= cosT || u === t) { sx += bx; sy += by; sz += bz; }
+    }
+    const l = Math.hypot(sx, sy, sz) || 1; N[3 * k] = sx / l; N[3 * k + 1] = sy / l; N[3 * k + 2] = sz / l;
+  }
+  if (!geo.attributes.normal) geo.setAttribute('normal', new THREE.BufferAttribute(N, 3)); else geo.attributes.normal.needsUpdate = true;
+}
+/** Radial distance of a boulder's CONTACT zone (attribute zone = 1: above centre − 0.35 r, inside the rounded ends: what a tyre
+ *  or the chassis can touch) from its circle (tests: visual vs collision shape; rest = the unseated shape): { out, inn ≤ 0 } m. */
+export function boulderFit(geo, r, rest = null) {
+  const P = rest || geo.attributes.position.array, Z = geo.attributes.zone.array; let out = 0, inn = 0, n = 0;
+  for (let k = 0; k < P.length / 3; k++) {
+    if (Z[k] !== 1) continue;
+    const d = Math.hypot(P[3 * k], P[3 * k + 1]) - r; out = Math.max(out, d); inn = Math.min(inn, d); n++;
+  }
+  return { out, inn, n };
 }
 
 /** Soft blob (contact shadow): alpha = (1 − d²)² radial, white RGB; n² texels. */

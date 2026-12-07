@@ -12,7 +12,7 @@ import { edgeDrop } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, hubLocal, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre } from './gl-wheel.js';
-import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, blobTexture } from './gl-ground.js';
+import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, creaseNormals, blobTexture, fbm } from './gl-ground.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -475,7 +475,7 @@ export class RendererGL {
   /** Shared ground material for texture classes a -> b (gl-ground.js; one shader program for all). */
   _gmat(a, b, tri = false) {
     const key = a + '|' + b + (tri ? '|tri' : ''); let m = this._gmats.get(key);
-    if (!m) { const M = TUNING.render.gl.texM; m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: TUNING.render.gl.nrm, tri }); this._gmats.set(key, m); }
+    if (!m) { const M = TUNING.render.gl.texM; m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: TUNING.render.gl.nrm * (tri ? 1.4 : 1), tri }); this._gmats.set(key, m); }
     return m;
   }
 
@@ -889,10 +889,20 @@ export class RendererGL {
           const geo = boulderGeometry(l.r, z0, z1, i * 7919 + 13, { jit: G.boulderJit });
           let mat;
           if (this.art) {
-            const t = this._tint(d.surface, 'boulder'), n = geo.attributes.position.count, P = geo.attributes.position.array;
-            for (let k = 0; k < n; k++) {                              // underside darker (crevice under the rock)
-              const sh = lerp(0.62, 1, clamp(P[3 * k + 1] / l.r * 0.8 + 0.6, 0, 1));
-              geo.attributes.gcA.array.set([t.r * sh, t.g * sh, t.b * sh], 3 * k); geo.attributes.gw.array[2 * k + 1] = 1;
+            // colour pass: per-boulder tone (± brightness, warm / cool), hollows darker (cav < 0), bumps + up-facing tops a
+            // little lighter (weathered), underside darker, earthy soil stain within ~0.25 r of the ground line, rough varies
+            const t = this._tint(d.surface, 'boulder'), n = geo.attributes.position.count, P = geo.attributes.position.array, N = geo.attributes.normal.array;
+            const cav = geo.attributes.cav.array, h = (k) => { const v = Math.sin((i + 1) * 91.7 + k * 47.3) * 43758.5453; return v - Math.floor(v); };
+            const tone = 0.88 + 0.22 * h(1), warm = (h(2) - 0.5) * 0.12, soil = lin('#4a3624'), c = new THREE.Color();
+            for (let k = 0; k < n; k++) {
+              const y = P[3 * k + 1] / l.r, up = N[3 * k + 1];
+              let sh = tone * lerp(0.6, 1, clamp(y * 0.8 + 0.6, 0, 1)) * (1 + 0.28 * Math.min(0, cav[k]) + 0.08 * Math.max(0, cav[k])) * (1 + 0.1 * Math.max(0, up));
+              // mineral patches + streaks (3D noise on the rest shape): ± ~18 % brightness, slight warm shift in the dark ones
+              const px = P[3 * k] * 2.2, py = P[3 * k + 1] * 2.2, pz = P[3 * k + 2] * 2.2, f = fbm(px, py, pz, i + 5), st = fbm(px * 0.6, py * 5, pz * 0.6, i + 11, 2);
+              sh *= 1 + 0.18 * f - 0.1 * Math.max(0, st);
+              c.setRGB(t.r * sh * (1 + warm + 0.05 * Math.max(0, -f)), t.g * sh, t.b * sh * (1 - warm));
+              c.lerp(soil, 0.55 * clamp((-0.45 - y) / 0.35, 0, 1));
+              geo.attributes.gcA.array.set([c.r, c.g, c.b], 3 * k); geo.attributes.gw.array[2 * k + 1] = clamp(1 + 0.15 * cav[k], 0.8, 1.15);
             }
             geo.attributes.gcB.array.set(geo.attributes.gcA.array);
             mat = this._gmat('boulder', 'boulder', true);
@@ -932,7 +942,7 @@ export class RendererGL {
   }
   /** Seat a boulder on the drawn ground: the physics circle rests on the 2D ground profile, the 3D lanes can dip a few cm below
    *  it (camber, lanes, berm) -> underside vertices (below the centre − 0.3 r, never the top half a tyre climbs) that float above
-   *  the drawn ground at their (x, z) by < 0.2 m drop onto it (− seatIn m): a settled foot instead of a gap. Rest shape kept for re-seats. */
+   *  the drawn ground at their (x, z) by < 0.2 m + 0.4 r (lumps, chipped underside) drop onto it (− seatIn m): a settled foot instead of a gap. Rest shape kept for re-seats. */
   _seatBoulder(o, l) {
     const P = o.geometry.attributes.position, rest = o.userData.rest || (o.userData.rest = Float32Array.from(P.array)), A = P.array;
     const c = Math.cos(l.a), s = Math.sin(l.a), sink = TUNING.render.gl.seatIn;
@@ -941,10 +951,10 @@ export class RendererGL {
       A[3 * k] = px; A[3 * k + 1] = py;
       if (wy > l.y - 0.3 * l.r) continue;
       const g = this._groundAt(wx, z) - sink;
-      if (wy > g && wy - g < 0.2) { const dy = g - wy;   // ≤ 0.2 m: a real overhang (ledge, drop) stays round
+      if (wy > g && wy - g < 0.2 + 0.4 * l.r) { const dy = g - wy;   // beyond: a real overhang (ledge, drop) stays as built
         A[3 * k] = px + dy * s; A[3 * k + 1] = py + dy * c; }   // world −y in the local frame
     }
-    P.needsUpdate = true; o.geometry.computeVertexNormals(); o.geometry.computeBoundingSphere();
+    P.needsUpdate = true; creaseNormals(o.geometry); o.geometry.computeBoundingSphere();
   }
   /** Contact-shadow blob: a ground-hugging grid (nx x nz) with the soft blob texture, dark, drawn over the terrain. */
   _blob(nx, nz, op, parent = this.world) {
