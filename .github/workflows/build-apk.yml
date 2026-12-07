@@ -18,6 +18,7 @@ jobs:
       - name: Stage game files into www
         run: |
           mkdir -p www
+          mkdir -p www/assets && cp -r assets/gl www/assets/
           cp -r index.html style.css content.json manifest.webmanifest engine fonts levels sfx vehicles www/
 
       - name: Install Capacitor & configure landscape Android project
