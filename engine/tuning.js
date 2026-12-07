@@ -21,13 +21,22 @@ export const TUNING = {
     zoomTau: 0.6,       // s: zoom follows the (low-passed) speed — no pumping on bumps
     // WebGL prototype (renderer-gl.js, ?r=gl): perspective side camera whose truck plane maps exactly like the 2D view (off-axis
     // frustum); eye raised elev m above the view centre (lens shift) so the trail top reads; fov deg vertical
-    gl: { fx: 600, dust: 0.42, smoke: 0.75, lampI: 40, lampNightI: 90, lampDist: 32, lampAngle: 0.5,
+    gl: { fx: 600, dust: 0.42, smoke: 0.75, lampI: 6, lampNightI: 26, lampDist: 32, lampAngle: 0.5,
       zStep: 0.2, chunk: 64, rutDt: 0.12,
-      // art (assets/gl, tools/process-assets.mjs): trail-top texture tile (m) per surface class; front face tile height (m,
-      // width = x its aspect) + depth (m) where it has faded to faceDark; parallax layers far -> near: [parallax, top, height
-      // (fractions of the view height), haze share]; wheel: segments around, rounded shoulder (fraction of the tyre width)
-      texM: { dirt: 2.4, gravel: 1.8, mud: 2.8, rock: 3.2 }, faceH: 2.4, faceFade: 4.5, faceDark: 0.18,
-      layers: [[0.03, 0.06, 0.40, 0.3], [0.07, 0.17, 0.34, 0.14], [0.14, 0.29, 0.24, 0.03]],
+      // art (assets/gl, tools/process-assets.mjs; look: renderer-gl.md): texture tile (m, world metres) per class (gravel stones
+      // 1-3 cm, clay cracks ~15 cm, next to the 0.46 m tyre radius); anisotropy cap; class blend zone (m into each run at a
+      // surface change); normal strength; roughness scale per surface-name part (wet / slick shine); trail-top berm shade; front
+      // face: face shade (x the top), dark lip strip (shade, depth m), fade to faceDark by faceFade m; boulder radial jitter
+      // (fraction of r), underside seated this far into the drawn ground; contact-shadow blob opacity (rock / truck); sun shadow map (px, half span m, bias, normal bias)
+      texM: { dirt: 2.0, gravel: 1.6, mud: 2.4, rock: 3.0, clay: 2.4, grassdirt: 2.0, boulder: 1.6, log1: 1.2, log2: 1.2 },
+      aniso: 8, blendM: 1.2, nrm: 1.0,
+      logTex: 'both', logCap: 0.5,   // wood logs: bark 'log1' | 'log2' | 'both' (alternate per log); end-cap shade
+      wet: { slick: 0.42, ford: 0.5, mud: 0.78 }, berm: 0.86,
+      faceK: 0.64, lipK: 0.4, lipH: 0.07, faceFade: 4.5, faceDark: 0.3, boulderJit: 0.035, seatIn: 0.02, blobRock: 0.55, blobTruck: 0.62,
+      shadow: { map: 1024, span: 9, bias: -0.0004, normalBias: 0.025 },
+      // parallax layers far -> near: [parallax, top, height (fractions of the view height), haze at the top, haze at the foot,
+      // foot darkening]; near bushes: small for their depth (a ~1.5 m bush 40+ m back), foot sinks into shade
+      layers: [[0.03, 0.06, 0.40, 0.16, 0.5], [0.07, 0.17, 0.34, 0.1, 0.42], [0.14, 0.33, 0.16, 0.02, 0.12, 0.35]],
       wheelSeg: 32, shoulder: 0.14 },
     pitchGain: 1.2,     // render only: body pitch relative to the axle line is drawn x this (physics angle unchanged)
     lockKickPx: 2,      // lock engage: camera kick (CSS px) ...

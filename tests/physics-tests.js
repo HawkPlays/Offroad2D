@@ -2885,7 +2885,7 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
 });
 
 // ---- WebGL prototype (renderer-gl.js, headless scene graph): pose + contact + framing, no pixels --------------------------------
-const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, RM = await import('../engine/render-math.js');
+const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, GLG = isNode ? await import('../engine/gl-ground.js') : null, RM = await import('../engine/render-math.js');
 test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 cm of the drawn terrain mesh, chassis + hubs at the render pose (physics + pitchGain, < 1 mm), world points frame on screen like the 2.5D view (< 0.5 px)', ['render', 'smoke'], check => {
   const M1 = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : k === 'getTransform' ? () => M1 : P3.ctx[k], set: (t, k, v) => { t[k] = v; return true; } });   // stub + getTransform (2D side view)
   const lv = LEVELS.level02, cfg = VEHICLES.crawler01, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
@@ -2935,6 +2935,41 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
   check('grounded tyres (terrain contacts): drawn tread within 2 cm of the drawn terrain mesh', gapN > 100 && gapMax <= 0.02, `${gapN} samples, max |gap| ${n3(gapMax)} m (${worst}); drawn squash max ${n3(penMax)} m`);
   check('chassis frame = physics pose (render-math bodyPoint), wheel hubs = the physics wheel bodies (< 1 mm)', poseErr < 1e-3 && hubErr < 1e-3, `pose ${poseErr.toExponential(1)}, hubs ${hubErr.toExponential(1)} m (rigid-chassis stop-clamped hub differs by up to ${n3(physErr)} m: yaw shift on a pitch + body roll)`);
   check('camera: world points (truck plane + both trail sides) frame like the 2.5D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
+});
+test('webgl boulders (headless): every boulder (partial rock log) of every level is drawn from its physics shape -- mesh at the physics body pose, full-radius cross-section within the jitter of the circle (no floating / sinking), seated boulders reach the drawn ground', ['render', 'smoke'], check => {
+  const GG = GLG, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, style: {}, getContext: () => null, addEventListener() {} };
+  const jit = TUNING.render.gl.boulderJit;
+  let n = 0, poseErr = 0, fitOut = 0, fitIn = 0, gapMax = 0, worst = '', worstG = '';
+  for (const id of Object.keys(LEVELS)) {
+    const isB = d => /rock|stone|boulder/.test(d.surface || '') && (d.z0 != null || d.z1 != null);   // partial rock log = boulder (strips: 2.5D lumps)
+    const lv = LEVELS[id]; if (!(lv.logs || []).some(isB)) continue;
+    const phys = new PhysicsWorld(lv), st = { ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] };
+    const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }); G.setLevel(st);
+    run(phys, 1, () => {});                                           // settle 1 s
+    const logs = phys.getDynamic().logs; G._logs(logs);
+    logs.forEach((l, i) => {
+      const d = lv.logs[i] || {}, o = G.logObjs[i];
+      if (!isB(d)) return;
+      n++;
+      poseErr = Math.max(poseErr, Math.hypot(o.position.x - l.x, o.position.y - l.y), Math.abs(o.rotation.z - l.a));
+      const [z0, z1] = o.userData.span, f = GG.boulderFit(o.geometry, l.r, z0, z1, 0.32, o.userData.rest); o.updateMatrixWorld(true);
+      if (f.out / l.r > fitOut) { fitOut = f.out / l.r; worst = `${id} log ${i}`; } fitIn = Math.min(fitIn, f.inn / l.r);
+      // seated (no floating): every full-radius ring's lowest drawn vertex is at / under the drawn ground at its (x, z)
+      const P = o.geometry.attributes.position, wv = new o.position.constructor(), ring = new Map();
+      for (let k = 0; k < P.count - 2; k++) {
+        const z = P.getZ(k); if (z < z0 + 0.32 || z > z1 - 0.32 || Math.abs(z) > 2.5) continue;
+        wv.set(P.getX(k), P.getY(k), z).applyMatrix4(o.matrixWorld);
+        const gy = G.meshY(wv.x, z), d = wv.y - gy, key = z.toFixed(3);
+        if (Number.isFinite(gy)) ring.set(key, Math.min(ring.get(key) ?? Infinity, d));
+      }
+      for (const d of ring.values()) if (d > gapMax) { gapMax = d; worstG = `${id} log ${i} (x ${l.x.toFixed(1)}, r ${l.r})`; }
+    });
+  }
+  console.log(`      ${n} boulders: pose err ${poseErr.toExponential(1)}, radial fit +${(fitOut * 100).toFixed(1)} / ${(fitIn * 100).toFixed(1)} % r (worst ${worst}), lowest ring vertex above the drawn ground max ${(gapMax * 100).toFixed(1)} cm (${worstG})`);
+  check(`rock logs found (${n})`, n > 5);
+  check('mesh at the physics pose', poseErr < 1e-6);
+  check(`cross-section within ${2 * jit} r of the circle`, fitOut <= 2 * jit + 1e-6 && fitIn >= -2 * jit - 1e-6);
+  check(`no boulder floats above the drawn ground (${(gapMax * 100).toFixed(1)} cm, limit 3)`, gapMax < 0.03);
 });
 test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dust / debug overlay draw without errors, pools stay in caps', ['render', 'smoke'], check => {
   const R = P3R, lv = LEVELS_P2.level01;

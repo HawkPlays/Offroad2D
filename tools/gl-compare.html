@@ -29,6 +29,7 @@ async function build() {
     r.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     if (sr) r.setShowroom(true);
   }
+  if (!sr && get('x', null) != null) { const x = +get('x'); car.reset(x, phys.groundAt(x) + 0.5, 0, 0); }   // &x=<m>: start there
   if (!sr) { car.startEngine(); Object.assign(car.controls, { range: 'L', throttle: +get('gas', 0.6), fourWD: true, steer: +get('steer', 0) }); }
   else Object.assign(car.controls, { brake: 1 });
   const St = { R, car, phys, sr, dyn: phys.getDynamic() };

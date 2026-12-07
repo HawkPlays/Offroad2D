@@ -87,75 +87,112 @@
   "seamX": 0.88
  },
  "tex_dirt": {
-  "src": "Dirt.jpg",
-  "kind": "tex",
+  "src": "Dirt(frst_grnd_06).zip",
+  "kind": "pbr",
+  "lfRaw": 0.008,
   "rawSeam": [
-   1.77,
-   2
+   0.95,
+   0.92
   ],
   "file": "tex_dirt.webp",
+  "normal": "tex_dirt_n.webp",
   "w": 1024,
   "h": 1024,
   "alpha": false,
-  "bytes": 192150,
-  "seamX": 0.95,
-  "seamY": 0.94
+  "lf": 0.009,
+  "mean": [
+   0.36,
+   0.27,
+   0.19
+  ],
+  "rough": 0.93,
+  "bytes": 333768,
+  "bytesN": 1677490,
+  "seamX": 0.9,
+  "seamY": 0.96,
+  "seamNX": 1,
+  "seamNY": 0.96
  },
  "tex_gravel": {
-  "src": "Gravel.jpg",
-  "kind": "tex",
+  "src": "Gravel(rock_ground).zip",
+  "kind": "pbr",
+  "lfRaw": 0.03,
   "rawSeam": [
-   1.67,
-   4.44
+   1.3,
+   1.24
   ],
   "file": "tex_gravel.webp",
+  "normal": "tex_gravel_n.webp",
   "w": 1024,
   "h": 1024,
   "alpha": false,
-  "bytes": 275620,
-  "seamX": 0.58,
-  "seamY": 0.87
+  "lf": 0.014,
+  "mean": [
+   0.46,
+   0.43,
+   0.38
+  ],
+  "rough": 0.83,
+  "bytes": 520234,
+  "bytesN": 1638900,
+  "seamX": 0.95,
+  "seamY": 1.24,
+  "seamNX": 0.97,
+  "seamNY": 1.26
  },
  "tex_mud": {
-  "src": "Mud.jpg",
-  "kind": "tex",
+  "src": "Mud(brwn_mud_03).zip",
+  "kind": "pbr",
+  "lfRaw": 0.056,
   "rawSeam": [
-   1.72,
-   3.27
+   1.26,
+   1.13
   ],
   "file": "tex_mud.webp",
+  "normal": "tex_mud_n.webp",
   "w": 1024,
   "h": 1024,
   "alpha": false,
-  "bytes": 108416,
-  "seamX": 0.83,
-  "seamY": 0.95
+  "lf": 0.019,
+  "mean": [
+   0.27,
+   0.19,
+   0.13
+  ],
+  "rough": 0.52,
+  "bytes": 230180,
+  "bytesN": 1522378,
+  "seamX": 0.99,
+  "seamY": 1.14,
+  "seamNX": 1.14,
+  "seamNY": 0.92
  },
  "tex_rock": {
-  "src": "Rocks.jpg",
-  "kind": "tex",
+  "src": "Rock(Marble_cliff).zip",
+  "kind": "pbr",
+  "lfRaw": 0.015,
   "rawSeam": [
-   1.61,
-   1.99
+   0.97,
+   1.12
   ],
   "file": "tex_rock.webp",
+  "normal": "tex_rock_n.webp",
   "w": 1024,
   "h": 1024,
   "alpha": false,
-  "bytes": 203664,
-  "seamX": 0.89,
-  "seamY": 0.87
- },
- "face_soil": {
-  "src": "Front_face.jpg",
-  "kind": "face",
-  "rawSeamX": 1.84,
-  "file": "face_soil.webp",
-  "w": 2048,
-  "h": 578,
-  "alpha": false,
-  "bytes": 238112,
-  "seamX": 0.83
+  "lf": 0.007,
+  "mean": [
+   0.33,
+   0.315,
+   0.29
+  ],
+  "rough": 0.88,
+  "bytes": 214938,
+  "bytesN": 1149054,
+  "seamX": 0.98,
+  "seamY": 1.11,
+  "seamNX": 0.97,
+  "seamNY": 1.08
  },
  "wheel_face": {
   "src": "Jeep_tyre.jpg",
@@ -188,5 +225,140 @@
   "dusk": "sky_dusk",
   "overcast": "sky_overcast",
   "night": "sky_night"
+ },
+ "tex_clay": {
+  "src": "Clay(rock_b_crkd).zip",
+  "kind": "pbr",
+  "lfRaw": 0.015,
+  "rawSeam": [
+   1.11,
+   0.92
+  ],
+  "file": "tex_clay.webp",
+  "normal": "tex_clay_n.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "lf": 0.008,
+  "mean": [
+   0.48,
+   0.34,
+   0.24
+  ],
+  "rough": 0.8,
+  "bytes": 223250,
+  "bytesN": 1048390,
+  "seamX": 1.09,
+  "seamY": 0.92,
+  "seamNX": 1.09,
+  "seamNY": 0.93
+ },
+ "tex_grassdirt": {
+  "src": "Grass_dirt(brwn_mud_leaves).zip",
+  "kind": "pbr",
+  "lfRaw": 0.017,
+  "rawSeam": [
+   0.91,
+   0.95
+  ],
+  "file": "tex_grassdirt.webp",
+  "normal": "tex_grassdirt_n.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "lf": 0.008,
+  "mean": [
+   0.36,
+   0.3,
+   0.2
+  ],
+  "rough": 0.92,
+  "bytes": 478950,
+  "bytesN": 1659822,
+  "seamX": 0.92,
+  "seamY": 0.98,
+  "seamNX": 0.94,
+  "seamNY": 0.97
+ },
+ "tex_boulder": {
+  "src": "Boulder(rock_05).zip",
+  "kind": "pbr",
+  "lfRaw": 0.015,
+  "rawSeam": [
+   1.04,
+   1.04
+  ],
+  "file": "tex_boulder.webp",
+  "normal": "tex_boulder_n.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "lf": 0.008,
+  "mean": [
+   0.4,
+   0.38,
+   0.35
+  ],
+  "rough": 0.52,
+  "bytes": 378172,
+  "bytesN": 1065206,
+  "seamX": 1.07,
+  "seamY": 1.06,
+  "seamNX": 1.06,
+  "seamNY": 1.1
+ },
+ "tex_log1": {
+  "src": "Log_1(ch_cedar_bark).zip",
+  "kind": "pbr",
+  "lfRaw": 0.083,
+  "rawSeam": [
+   1.15,
+   0.97
+  ],
+  "file": "tex_log1.webp",
+  "normal": "tex_log1_n.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "lf": 0.03,
+  "mean": [
+   0.3,
+   0.23,
+   0.17
+  ],
+  "rough": 0.93,
+  "bytes": 188730,
+  "bytesN": 952890,
+  "seamX": 1.05,
+  "seamY": 0.96,
+  "seamNX": 1.09,
+  "seamNY": 0.95
+ },
+ "tex_log2": {
+  "src": "Log_2(jap_cedar_bark).zip",
+  "kind": "pbr",
+  "lfRaw": 0.018,
+  "rawSeam": [
+   0.96,
+   0.97
+  ],
+  "file": "tex_log2.webp",
+  "normal": "tex_log2_n.webp",
+  "w": 1024,
+  "h": 1024,
+  "alpha": false,
+  "lf": 0.007,
+  "mean": [
+   0.27,
+   0.2,
+   0.15
+  ],
+  "rough": 0.91,
+  "bytes": 199290,
+  "bytesN": 985508,
+  "seamX": 0.91,
+  "seamY": 0.99,
+  "seamNX": 0.98,
+  "seamNY": 1.08
  }
 }

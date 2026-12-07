@@ -26,11 +26,11 @@ const MAP = [
   ['Far_mountain_bg.jpg',        'bg_mountains', 'layer', 'far parallax layer (mountains)'],
   ['Mid_forest_bg.jpg',          'bg_pines',     'layer', 'mid parallax layer (pines + mist)'],
   ['Treeline_bg.jpg',            'bg_bushes',    'layer', 'near parallax layer (bushes)'],
-  ['Dirt.jpg',                   'tex_dirt',     'tex',   'trail top: dirt, clay (tinted)'],
-  ['Gravel.jpg',                 'tex_gravel',   'tex',   'trail top: gravel, scree, ford bed (tinted)'],
-  ['Mud.jpg',                    'tex_mud',      'tex',   'trail top: mud, slickmud, slickclay (tinted)'],
-  ['Rocks.jpg',                  'tex_rock',     'tex',   'trail top: rock'],
-  ['Front_face.jpg',             'face_soil',    'face',  'trail front face (soil cross-section)'],
+  ['Dirt.jpg',                   null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
+  ['Gravel.jpg',                 null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
+  ['Mud.jpg',                    null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
+  ['Rocks.jpg',                  null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
+  ['Front_face.jpg',             null,           'skip',  'old painted soil face (the face reuses the trail textures)'],
   ['Jeep_tyre.jpg',              'wheel_face',   'wheel', 'wheel cap (both sides)'],
   ['Seamless_tyre_tread.jpg',    'wheel_tread',  'tread', 'tyre tread wrap'],
   ['Jeep_with_wheels_ref.jpg',   null,           'ref',   'reference: wheel size / position vs physics (not shipped)'],
@@ -225,13 +225,120 @@ function processOne(file, name, kind) {
   return meta;
 }
 
+// -- PBR ground textures (assets/raw/textures/<Name>(<source>).zip: diffuse, normalGL, packed ARM = R AO, G rough, B metal) --------
+// Output per class: tex_<c>.webp (colour, lossy; AO baked in, low-frequency brightness flattened, mean scaled to `mean`) and
+// tex_<c>_n.webp (near-lossless WebP 60, ~46 dB PSNR: R, G = tangent normal x, y (OpenGL, z rebuilt in the shader), B = roughness; metalness is 0 everywhere).
+// flat = share of the low-frequency luminance removed (blur radius = flatR x size, wrapped); ao = AO share baked into the colour.
+const PBR = [
+  ['Dirt',       'tex_dirt',      { mean: [0.36, 0.27, 0.19], flat: 0.9, ao: 0.6 }, 'trail top dirt (+ face under dirt / mud / clay)'],
+  ['Mud',        'tex_mud',       { mean: [0.27, 0.19, 0.13], flat: 0.95, ao: 0.6, sat: 1.25 }, 'trail top mud, slickmud (own tint), browner'],
+  ['Rock',       'tex_rock',      { mean: [0.33, 0.315, 0.29], flat: 0.9, ao: 0.7 }, 'trail top rock (+ face under rock / scree)'],
+  ['Gravel',     'tex_gravel',    { mean: [0.46, 0.43, 0.38], flat: 0.8, ao: 0.6 }, 'trail top gravel, scree, ford bed (+ face under gravel)'],
+  ['Clay',       'tex_clay',      { mean: [0.48, 0.34, 0.24], flat: 0.8, ao: 0.6 }, 'trail top clay, slickclay (own tint)'],
+  ['Grass_dirt', 'tex_grassdirt', { mean: [0.36, 0.30, 0.20], flat: 0.9, ao: 0.6 }, 'future "grassdirt" top surface (no level uses it yet)'],
+  ['Log_1',      'tex_log1',      { mean: [0.30, 0.23, 0.17], flat: 0.8, ao: 0.6 }, 'wood logs, variant 1 (cedar bark; grain along v = the log axis)'],
+  ['Log_2',      'tex_log2',      { mean: [0.27, 0.20, 0.15], flat: 0.8, ao: 0.6 }, 'wood logs, variant 2 (japanese cedar bark)'],
+  ['Boulder',    'tex_boulder',   { mean: [0.40, 0.38, 0.35], flat: 0.8, ao: 0.7 }, 'boulders (rock logs), mesh from the physics shape'],
+];
+const TEXS = 1024, FLAT_R = 1 / 10;
+const TMP = path.join(process.env.TMPDIR || '/tmp', 'o2d-pbr');
+/** 16-bit load (normal maps from 16-bit PNGs keep their precision until the final 8-bit write). */
+function load16(f) {
+  const { w, h } = probe(f), b = ff(['-i', f, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba64le', '-']);
+  const d = new Float32Array(w * h * 4); for (let i = 0; i < d.length; i++) d[i] = b.readUInt16LE(2 * i) / 65535;
+  return { w, h, d };
+}
+/** Wrapped box blur of one channel (3 passes ≈ gaussian), radius r px. */
+function blurWrap(src, w, h, r) {
+  let a = Float32Array.from(src), b = new Float32Array(src.length);
+  for (let pass = 0; pass < 3; pass++) for (const ax of [0, 1]) {
+    const n = ax ? h : w, m = ax ? w : h, at = (u, v) => ax ? v * w + u : u * w + v;   // ax 0: along x (u = row y); ax 1: along y
+    for (let u = 0; u < m; u++) {
+      const row = i => (ax ? a[((i % n + n) % n) * w + u] : a[u * w + ((i % n + n) % n)]);
+      let s = 0; for (let i = -r; i <= r; i++) s += row(i);
+      for (let i = 0; i < n; i++) { b[ax ? i * w + u : u * w + i] = s / (2 * r + 1); s += row(i + r + 1) - row(i - r); }
+    }
+    [a, b] = [b, a];
+  }
+  return a;
+}
+const lum = (d, i) => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+/** Low-frequency brightness spread: std / mean of the wrapped-blurred luminance (big patches, bands, corners). */
+function lowFreq(im) {
+  const L = new Float32Array(im.w * im.h); for (let i = 0; i < L.length; i++) L[i] = lum(im.d, 4 * i);
+  const B = blurWrap(L, im.w, im.h, Math.round(im.w * FLAT_R)); let m = 0, v = 0;
+  for (const x of B) m += x / B.length; for (const x of B) v += (x - m) ** 2 / B.length;
+  return Math.sqrt(v) / m;
+}
+function processPbr(zip, name, o) {
+  const dir = path.join(TMP, name); fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+  const r = spawnSync('unzip', ['-oqj', zip, '-d', dir]); if (r.status !== 0) throw new Error('unzip ' + zip);
+  const pick = re => { const f = fs.readdirSync(dir).find(f => re.test(f)); if (!f) throw new Error(`${zip}: no ${re}`); return path.join(dir, f); };
+  let D = load16(pick(/diff/)), N = load16(pick(/nor_gl/)), A = load16(pick(/arm/));
+  [D, N, A] = [D, N, A].map(im => resize16(im, TEXS));
+  const n = TEXS * TEXS, meta = { src: path.basename(zip), kind: 'pbr', lfRaw: +lowFreq(D).toFixed(3) };
+  meta.rawSeam = [seamRatio(D, 'x'), seamRatio(D, 'y')].map(v => +v.toFixed(2));
+  // seams: the same half-offset blend on every map (identical weights -> the maps stay registered)
+  for (const [k, ax] of [[0, 'x'], [1, 'y']]) if (meta.rawSeam[k] > 1.25) { D = seamless(D, ax); N = seamless(N, ax); A = seamless(A, ax); }
+  // flatten low-frequency brightness: colour x (mean / blurred luminance)^flat; AO the same; normals: remove the blurred tilt
+  const R = Math.round(TEXS * FLAT_R), L = new Float32Array(n), AO = new Float32Array(n);
+  for (let i = 0; i < n; i++) { L[i] = lum(D.d, 4 * i); AO[i] = A.d[4 * i]; }
+  const LB = blurWrap(L, TEXS, TEXS, R), AB = blurWrap(AO, TEXS, TEXS, R);
+  let lm = 0, am = 0; for (let i = 0; i < n; i++) { lm += LB[i] / n; am += AB[i] / n; }
+  const NX = new Float32Array(n), NY = new Float32Array(n); for (let i = 0; i < n; i++) { NX[i] = N.d[4 * i]; NY[i] = N.d[4 * i + 1]; }
+  const NXB = blurWrap(NX, TEXS, TEXS, R), NYB = blurWrap(NY, TEXS, TEXS, R);
+  for (let i = 0; i < n; i++) {
+    const f = clamp01x(Math.pow(lm / Math.max(1e-3, LB[i]), o.flat), 0.5, 2), fa = clamp01x(Math.pow(am / Math.max(1e-3, AB[i]), o.flat), 0.5, 2);
+    const ao = Math.min(1, A.d[4 * i] * fa), k = f * (1 - o.ao + o.ao * ao);
+    for (let c = 0; c < 3; c++) D.d[4 * i + c] *= k;
+    N.d[4 * i] = 0.5 + (NX[i] - NXB[i]); N.d[4 * i + 1] = 0.5 + (NY[i] - NYB[i]);
+  }
+  // colour: optional saturation, then scale each channel so the mean = o.mean (sRGB values)
+  const mean = [0, 0, 0]; for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) mean[c] += D.d[4 * i + c] / n;
+  const sat = o.sat || 1, ml = (mean[0] + mean[1] + mean[2]) / 3;
+  for (let i = 0; i < n; i++) {
+    const p = 4 * i, g = (D.d[p] + D.d[p + 1] + D.d[p + 2]) / 3;
+    for (let c = 0; c < 3; c++) D.d[p + c] = (g + (D.d[p + c] - g) * sat) * o.mean[c] / (ml + (mean[c] - ml) * sat);
+  }
+  const out = { w: TEXS, h: TEXS, d: new Float32Array(4 * n) };            // normal x, y + roughness, opaque
+  for (let i = 0; i < n; i++) { out.d[4 * i] = N.d[4 * i]; out.d[4 * i + 1] = N.d[4 * i + 1]; out.d[4 * i + 2] = A.d[4 * i + 1]; out.d[4 * i + 3] = 1; }
+  flatten(D);
+  const fc = path.join(OUT, name + '.webp'), fnrm = path.join(OUT, name + '_n.webp');
+  saveWebp(D, fc, 88, false);
+  // normals: near-lossless (cwebp -near_lossless 60: ~46 dB, 30 % smaller than lossless; lossy WebP = 4:2:0 chroma = 19-28 dB on
+  // x / y, unusable); ffmpeg lossless if cwebp is missing
+  const png = path.join(TMP, name + '_n.png'); savePng(out, png);
+  const cw = spawnSync('cwebp', ['-quiet', '-lossless', '-near_lossless', '60', '-z', '6', png, '-o', fnrm]);
+  if (cw.status !== 0) ff([...raw(out), '-frames:v', '1', '-c:v', 'libwebp', '-lossless', '1', '-compression_level', '6', '-pix_fmt', 'bgra', fnrm], bytes(out));
+  let rm = 0; for (let i = 0; i < n; i++) rm += A.d[4 * i + 1] / n;
+  Object.assign(meta, { file: name + '.webp', normal: name + '_n.webp', w: TEXS, h: TEXS, alpha: false, lf: +lowFreq(D).toFixed(3),
+    mean: o.mean, rough: +rm.toFixed(2), bytes: fs.statSync(fc).size, bytesN: fs.statSync(fnrm).size,
+    seamX: +seamRatio(D, 'x').toFixed(2), seamY: +seamRatio(D, 'y').toFixed(2), seamNX: +seamRatio(out, 'x').toFixed(2), seamNY: +seamRatio(out, 'y').toFixed(2) });
+  if (PREVIEW) { fs.mkdirSync(PREVIEW, { recursive: true }); savePng(resize(roll(D, TEXS >> 1, TEXS >> 1), 512, 512), path.join(PREVIEW, name + '.png')); }
+  fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(png, { force: true });
+  return meta;
+}
+const clamp01x = (v, a, b) => Math.min(b, Math.max(a, v));
+function resize16(im, S) {
+  if (im.w === S && im.h === S) return im;
+  const b = Buffer.alloc(im.w * im.h * 8); for (let i = 0; i < im.d.length; i++) b.writeUInt16LE(Math.round(Math.min(1, Math.max(0, im.d[i])) * 65535), 2 * i);
+  const o = ff(['-f', 'rawvideo', '-pix_fmt', 'rgba64le', '-s', `${im.w}x${im.h}`, '-i', '-', '-vf', `scale=${S}:${S}:flags=lanczos`, '-f', 'rawvideo', '-pix_fmt', 'rgba64le', '-'], b);
+  const d = new Float32Array(S * S * 4); for (let i = 0; i < d.length; i++) d[i] = o.readUInt16LE(2 * i) / 65535;
+  return { w: S, h: S, d };
+}
+
 // -- main ---------------------------------------------------------------------------------------------------------------------
-const files = fs.existsSync(RAW) ? fs.readdirSync(RAW).filter(f => !f.startsWith('.')).sort() : [];
+const files = fs.existsSync(RAW) ? fs.readdirSync(RAW).filter(f => !f.startsWith('.') && fs.statSync(path.join(RAW, f)).isFile()).sort() : [];
+const TDIR = fs.existsSync(RAW) ? fs.readdirSync(RAW).find(f => /^textures$/i.test(f)) : null;
+const zips = TDIR ? fs.readdirSync(path.join(RAW, TDIR)).filter(f => f.endsWith('.zip')).sort() : [];
 console.log(`assets/raw: ${files.length} files`);
 for (const f of files) {
   const m = MAP.find(e => e[0] === f);
   console.log(`  ${f.padEnd(28)} -> ${m ? (m[1] ? m[1] + '.webp' : '-').padEnd(18) + m[3] : 'UNMAPPED (add it to MAP)'}`);
 }
+console.log(`assets/raw/textures: ${zips.length} zips`);
+const zipOf = k => zips.find(z => z.split('(')[0].toLowerCase() === k.toLowerCase());
+for (const z of zips) { const m = PBR.find(e => zipOf(e[0]) === z); console.log(`  ${z.padEnd(34)} -> ${m ? (m[1] + '(_n).webp').padEnd(22) + m[3] : 'UNMAPPED (add it to PBR)'}`); }
 for (const m of MAP) if (!files.includes(m[0]) && m[1]) console.log(`  MISSING ${m[0]} (keeps the committed ${m[1]}.webp)`);
 if (args.includes('--list')) process.exit(0);
 fs.mkdirSync(OUT, { recursive: true });
@@ -243,11 +350,17 @@ for (const [f, name, kind] of MAP) {
   const seam = ['seamX', 'seamY'].filter(k => k in m).map(k => `${k} ${m[k]}`).join(' ');
   console.log(`${name.padEnd(13)} ${String(m.w + 'x' + m.h).padEnd(10)} ${(m.bytes / 1024).toFixed(0).padStart(4)} KB ${seam}${m.rawSeam ? ' (raw ' + m.rawSeam.join('/') + ')' : m.rawSeamX ? ' (raw ' + m.rawSeamX + ')' : ''}  ${Date.now() - t0} ms`);
 }
+for (const [k, name, o] of PBR) {
+  const z = zipOf(k); if (!z || (ONLY && !ONLY.has(name))) continue;
+  const t0 = Date.now(), m = processPbr(path.join(RAW, TDIR, z), name, o); man[name] = m;
+  console.log(`${name.padEnd(14)} ${(m.bytes / 1024).toFixed(0).padStart(4)} + ${(m.bytesN / 1024).toFixed(0).padStart(4)} KB seam ${m.seamX}/${m.seamY} n ${m.seamNX}/${m.seamNY} (raw ${m.rawSeam.join('/')}) lowfreq ${m.lfRaw} -> ${m.lf}  ${Date.now() - t0} ms`);
+}
+for (const k of Object.keys(man)) if (man[k] && man[k].file && !fs.existsSync(path.join(OUT, man[k].file))) delete man[k];   // removed outputs
 man.skyMap = { day: 'sky_day', dusk: 'sky_dusk', overcast: 'sky_overcast', night: 'sky_night' };
 fs.writeFileSync(manPath, JSON.stringify(man, null, 1) + '\n');
 let tot = 0; for (const f of fs.readdirSync(OUT)) if (f.endsWith('.webp')) tot += fs.statSync(path.join(OUT, f)).size;
 console.log('sky per atmosphere: ' + Object.entries(man.skyMap).map(([a, s]) => `${a} -> ${s}`).join(', '));
 console.log(`assets/gl total: ${(tot / 1024).toFixed(0)} KB (${fs.readdirSync(OUT).filter(f => f.endsWith('.webp')).length} WebP)`);
 // limit: 1.3; alpha layers 2.0 (the neighbour mean is tiny over smooth mist / clear sky, so the ratio overstates; check the preview)
-const bad = report.filter(([, m]) => Math.max(m.seamX || 0, m.seamY || 0) > (m.kind === 'layer' ? 2 : 1.3));
+const bad = [...report, ...PBR.filter(e => man[e[1]]).map(e => [e[1], man[e[1]]])].filter(([, m]) => Math.max(m.seamX || 0, m.seamY || 0, m.seamNX || 0, m.seamNY || 0) > (m.kind === 'layer' ? 2 : 1.3));
 if (bad.length) { console.log('SEAM FAIL: ' + bad.map(([n]) => n).join(', ')); process.exitCode = 1; }

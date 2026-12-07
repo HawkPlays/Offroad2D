@@ -12,28 +12,33 @@ import { edgeDrop } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, hubLocal, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre } from './gl-wheel.js';
+import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, blobTexture } from './gl-ground.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|clay|slick|swamp/.test(n || ''), isWater = n => /ford|water|river/.test(n || '');
 const QMODES = { low: 1, med: 1.5, high: 2 };
-// art (assets/gl, built by tools/process-assets.mjs from the git-ignored assets/raw). Trail top texture per surface class (first
-// regex hit); `ref` = the class's own colour: a surface of another colour (clay, scree, ford ...) tints the texture by
-// graded colour / graded ref. Until every file has loaded (and headless) the untextured look is used.
+// art (assets/gl, built by tools/process-assets.mjs from the git-ignored assets/raw): ground classes = gl-ground.js SURF_TEX
+// (colour + normal/roughness per class), skies, parallax layers, wheel. Until every file has loaded (and headless) the untextured look.
 const ART = typeof document !== 'undefined' ? new URL('../assets/gl/', import.meta.url).href : null;
-const SURF_TEX = [['rock', /rock|stone|boulder|slab|ledge|granite|concrete/, '#6e7379'], ['mud', /mud|bog|swamp|slick/, '#463325'],
-  ['gravel', /gravel|scree|ford|water|river|shale/, '#8f846f'], ['dirt', /./, '#7b5d3c']];
-const surfClass = n => SURF_TEX.find(c => c[1].test(n || 'dirt'));
 const LAYER_ART = ['bg_mountains', 'bg_pines', 'bg_bushes'];
 
 // world light per atmosphere (physical units, r170): hemisphere sky / ground + intensity, sun colour + intensity + direction, ambient,
 // tone-mapping exposure, lamp night share. Sky, ridges + tint = the 2.5D ATMOS (renderer.js). Tuned on the phone: average luminance
 // of the GL frame within ~10 % of the 2.5D frame per atmosphere (tools/gl-compare.html).
+// world light per atmosphere (physical units, r170; Standard/Lambert diffuse = albedo x irradiance / pi): hemisphere sky / ground +
+// intensity, sun colour + intensity + direction (also the shadow), ambient, rim (back light: colour, intensity, direction from the
+// truck), tone-mapping exposure, lamp night share, parallax layer colour / haze / grade (con = contrast about mid grey, sat).
+// Style: dark, earthy, deep shadows (low fill), warm low sun; night = moon + headlights, rock stays dark.
 const ATMOS = {
-  day:      { hs: '#eef4ff', hg: '#c8b8a0', hi: 1.4, sun: '#fff6e6', si: 1.7, sd: [-0.35, 1, 0.55], amb: '#ffffff', ai: 2.6, exp: 1, night: 0, lay: '#ffffff', haze: '#c4d0dc' },
-  dusk:     { hs: '#ffe6d4', hg: '#d0b8a4', hi: 1.9, sun: '#ffb47a', si: 2.0, sd: [-0.8, 0.45, 0.4], amb: '#fff2e8', ai: 3.4, exp: 1, night: 0.4, lay: '#c8a8a0', haze: '#d89a80' },
-  overcast: { hs: '#e4e8ec', hg: '#b8b4aa', hi: 2.0, sun: '#eef0f2', si: 0.7, sd: [0, 1, 0.3], amb: '#f0f0ec', ai: 3.3, exp: 1, night: 0.1, lay: '#d4d8da', haze: '#b4b8bc' },
-  night:    { hs: '#a8b4e8', hg: '#606488', hi: 2.2, sun: '#9fb4e6', si: 1.3, sd: [0.4, 1, 0.3], amb: '#98a4d8', ai: 3.3, exp: 1, night: 1, lay: '#3c4866', haze: '#1c2438' },
+  day:      { hs: '#c4d2e6', hg: '#5a4632', hi: 0.75, sun: '#ffe2bc', si: 4.4, sd: [-0.62, 0.62, 0.48], amb: '#e8ecf4', ai: 0.3,
+    rim: '#ffe4bc', ri: 1.4, rd: [0.75, 0.45, -0.85], exp: 1, night: 0, lay: '#f0f0f0', haze: '#b8c6d4', con: 1.3, sat: 1.12 },
+  dusk:     { hs: '#d8b0a0', hg: '#4a3226', hi: 0.6, sun: '#ffa868', si: 4.4, sd: [-0.88, 0.32, 0.42], amb: '#ffd8c4', ai: 0.25,
+    rim: '#ffb070', ri: 2.0, rd: [0.85, 0.3, -0.7], exp: 1.1, night: 0.4, lay: '#c49c94', haze: '#cc8c74', con: 1.25, sat: 1.05 },
+  overcast: { hs: '#c8d0d8', hg: '#4e4a44', hi: 1.8, sun: '#e8ecf0', si: 1.6, sd: [-0.2, 1, 0.35], amb: '#e6e8ea', ai: 0.45,
+    rim: '#dce4ea', ri: 0.5, rd: [0.6, 0.6, -0.8], exp: 1, night: 0.1, lay: '#d0d4d6', haze: '#a8aeb4', con: 1.2, sat: 0.95 },
+  night:    { hs: '#405078', hg: '#14161e', hi: 1.0, sun: '#8ea6dc', si: 1.3, sd: [0.45, 0.8, 0.35], amb: '#4c5888', ai: 0.25,
+    rim: '#9cb4ee', ri: 0.7, rd: [-0.6, 0.5, -0.8], exp: 1, night: 1, lay: '#3c4866', haze: '#1c2438', con: 1.15, sat: 0.9 },
   showroom: { hs: '#ffe6c8', hg: '#c0a888', hi: 2.0, sun: '#fff0dc', si: 2.5, sd: [0.1, 1, 0.5], amb: '#ffe0c0', ai: 3.0, exp: 1, night: 0 },
 };
 const ATMO_KEYS = ['day', 'dusk', 'overcast', 'night'];
@@ -172,11 +177,16 @@ class Backdrop {
     this.artSky.frustumCulled = false; this.artSky.renderOrder = -10; this.artSky.visible = false; this.scene.add(this.artSky);
     this.artLayers = art.layers.map((t, i) => {
       const m = new THREE.Mesh(plane(), new THREE.ShaderMaterial({
-        uniforms: { map: { value: t }, uRep: { value: 1 }, uOff: { value: 0 }, uVs: { value: 1 }, mul: { value: new THREE.Color() }, fogC: { value: new THREE.Color() }, fog: { value: 0 } },
+        uniforms: { map: { value: t }, uRep: { value: 1 }, uOff: { value: 0 }, uVs: { value: 1 }, mul: { value: new THREE.Color() }, fogC: { value: new THREE.Color() }, fog: { value: 0 }, fogB: { value: 0 }, con: { value: 1 }, sat: { value: 1 }, dark: { value: 0 } },
         vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-        fragmentShader: `uniform sampler2D map; uniform float uRep, uOff, uVs, fog; uniform vec3 mul, fogC; varying vec2 vUv;
-          void main() { vec4 t = texture2D(map, vec2(vUv.x * uRep + uOff, 1.0 - (1.0 - vUv.y) * uVs));
-            gl_FragColor = vec4(mix(t.rgb * mul, fogC, fog), t.a);
+        // grade (linear): saturation, contrast about mid grey 0.18; haze: fog at the layer top -> fogB at its foot (mist between
+        // the ridges: depth reads); dark = foot darkening (near bushes sink into the trail's shade instead of a hard line)
+        fragmentShader: `uniform sampler2D map; uniform float uRep, uOff, uVs, fog, fogB, con, sat, dark; uniform vec3 mul, fogC; varying vec2 vUv;
+          void main() { float tv = (1.0 - vUv.y) * uVs; vec4 t = texture2D(map, vec2(vUv.x * uRep + uOff, 1.0 - tv));
+            vec3 c = t.rgb * mul; float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+            c = max(mix(vec3(l), c, sat), 0.0); c = 0.18 * pow(c / 0.18 + 1e-4, vec3(con));
+            float f = mix(fog, fogB, smoothstep(0.2, 1.0, tv)); c *= 1.0 - dark * smoothstep(0.55, 1.0, tv);
+            gl_FragColor = vec4(mix(c, fogC, f), t.a);
             #include <colorspace_fragment>
           }`,
         transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
@@ -191,11 +201,12 @@ class Backdrop {
     const S = this.artSky; S.visible = true; S.material.map !== T && (S.material.map = T, S.material.needsUpdate = true);
     S.position.set(w / 2, -sh / 2, 0); S.scale.set(sw, sh, 1);
     this.artLayers.forEach((m, i) => {
-      const [par, top, hf, haze] = G.layers[i] || G.layers[G.layers.length - 1], t = m.material.uniforms.map.value;
+      const [par, top, hf, haze, hazeB, dark] = G.layers[i] || G.layers[G.layers.length - 1], t = m.material.uniforms.map.value;
       const Ht = h * hf, tw = Ht * t.image.width / t.image.height, lift = -cam.y * ppm * par * 0.3 + h * 0.02, y0 = h * top + lift, Hm = Math.max(1, h - y0);
       const U = m.material.uniforms;
       U.uRep.value = w / tw; U.uOff.value = ((cam.x * ppm * par) / tw + i * 0.37) % 1; U.uVs.value = Hm / Ht;
-      U.mul.value.set(A.lay || '#ffffff'); U.fogC.value.set(A.haze || '#c4d0dc'); U.fog.value = haze;
+      U.mul.value.set(A.lay || '#ffffff'); U.fogC.value.set(A.haze || '#c4d0dc'); U.fog.value = haze; U.fogB.value = hazeB ?? haze;
+      U.con.value = A.con || 1; U.sat.value = A.sat || 1; U.dark.value = dark || 0;
       m.position.set(w / 2, -(y0 + Hm / 2), 0); m.scale.set(w, Hm, 1); m.visible = true;
     });
   }
@@ -287,6 +298,7 @@ export class RendererGL {
       this.gl.outputColorSpace = THREE.SRGBColorSpace;
       this.gl.toneMapping = THREE.ACESFilmicToneMapping;               // world only (backdrop materials: toneMapped false)
       this.gl.autoClear = false;
+      this.gl.shadowMap.enabled = true; this.gl.shadowMap.type = THREE.PCFShadowMap;   // one sun shadow map (PCF 2x2: mobile-cheap)
       canvas.addEventListener('webglcontextlost', e => e.preventDefault());
     }
     this.viewHeight = opts.viewHeight || TUNING.render.refViewPx / TUNING.render.PX_PER_M;
@@ -305,8 +317,10 @@ export class RendererGL {
     this.world = new THREE.Group(); this.scene.add(this.world);
     this.scene.add(this.dust.obj, this.smoke.obj);
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); this.sun = new THREE.DirectionalLight(0xffffff, 1);
-    this.amb = new THREE.AmbientLight(0xffffff, 0);
-    this.scene.add(this.hemi, this.sun, this.sun.target, this.amb);
+    this.amb = new THREE.AmbientLight(0xffffff, 0); this.rim = new THREE.DirectionalLight(0xffffff, 0);
+    const SH = G.shadow; this.sun.castShadow = true; this.sun.shadow.mapSize.set(SH.map, SH.map);
+    this.sun.shadow.bias = SH.bias; this.sun.shadow.normalBias = SH.normalBias; Object.assign(this.sun.shadow.camera, { near: 1, far: 120 });
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.amb, this.rim, this.rim.target);
     this.truck = null; this.art = null;
     this.setAtmosphere(opts.atmo);
     this.resize();
@@ -315,15 +329,20 @@ export class RendererGL {
 
   /** Load assets/gl (all or nothing): then rebuild the level + truck with the art (the camera keeps its place). */
   _loadArt() {
-    const L = new THREE.TextureLoader(), an = Math.min(4, this.gl.capabilities.getMaxAnisotropy());
-    const names = ['sky_day', 'sky_dusk', 'sky_overcast', 'sky_night', ...LAYER_ART, 'tex_dirt', 'tex_gravel', 'tex_mud', 'tex_rock', 'face_soil', 'wheel_face', 'wheel_tread'];
-    const get = n => L.loadAsync(ART + n + '.webp').then(t => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = an; return t; });
+    const L = new THREE.TextureLoader(), an = this.gl.capabilities.getMaxAnisotropy(), G = TUNING.render.gl;
+    const names = ['sky_day', 'sky_dusk', 'sky_overcast', 'sky_night', ...LAYER_ART, 'wheel_face', 'wheel_tread', ...TEX_CLASSES.flatMap(c => ['tex_' + c, 'tex_' + c + '_n'])];
+    const get = n => L.loadAsync(ART + n + '.webp').then(t => {
+      const nrm = n.endsWith('_n');                                    // normal xy + roughness: data, no sRGB decode
+      t.colorSpace = nrm ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      t.anisotropy = n.startsWith('tex_') ? Math.min(G.aniso, an) : Math.min(4, an);   // trail top: grazing view
+      return t;
+    });
     this.artReady = Promise.all([fetch(ART + 'manifest.json').then(r => r.json()), ...names.map(get)]).then(([man, ...tx]) => {
       const T = {}; names.forEach((n, i) => { T[n] = tx[i]; });
       for (const n of LAYER_ART) T[n].wrapS = THREE.RepeatWrapping;
-      for (const n of ['tex_dirt', 'tex_gravel', 'tex_mud', 'tex_rock', 'wheel_tread']) T[n].wrapS = T[n].wrapT = THREE.RepeatWrapping;
-      T.face_soil.wrapS = THREE.RepeatWrapping;
-      this.art = { T, man };
+      for (const n of names) if (n.startsWith('tex_') || n === 'wheel_tread') T[n].wrapS = T[n].wrapT = THREE.RepeatWrapping;
+      const ground = {}; for (const c of TEX_CLASSES) ground[c] = { c: T['tex_' + c], n: T['tex_' + c + '_n'] };
+      this.art = { T, man, ground };
       this.bg.initArt({ sky: { day: T.sky_day, dusk: T.sky_dusk, overcast: T.sky_overcast, night: T.sky_night }, layers: LAYER_ART.map(n => T[n]) });
       if (this.level) { const cam = { ...this.cam }, z = this.zoom; this.setLevel(this.level); Object.assign(this.cam, cam); this.zoom = z; }
       if (this.shape) this.setVehicle(this.shape);
@@ -362,6 +381,7 @@ export class RendererGL {
     this.hemi.color.set(A.hs); this.hemi.groundColor.set(A.hg); this.hemi.intensity = A.hi;
     this.sun.color.set(A.sun); this.sun.intensity = A.si;
     this.amb.color.set(A.amb); this.amb.intensity = A.ai;
+    this.rim.color.set(A.rim || '#ffffff'); this.rim.intensity = A.ri || 0;
     if (this.gl) this.gl.toneMappingExposure = A.exp;
   }
   setShowroom(on = true) { this.showroom = !!on; }
@@ -383,59 +403,107 @@ export class RendererGL {
     const TR = this.terrain = new Terrain(level);
     this.surfaces = level.surfaces || {};
     for (const c of [...this.world.children]) { this.world.remove(c); c.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
-    this.chunks = []; this.logObjs = []; this._rutT = 0;
-    const AT = this.art && this.art.T;
-    this.topMats = {}; for (const [cls] of SURF_TEX) this.topMats[cls] = new THREE.MeshLambertMaterial({ vertexColors: true, map: AT ? AT['tex_' + cls] : this.tex });
-    this.faceMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: AT ? AT.face_soil : this.tex });
+    this.chunks = []; this.logObjs = []; this._rutT = 0; this._gmats = new Map(); this._tints = new Map();
+    this.topMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: this.tex });   // untextured look (no art / headless)
+    this.faceMat = this.topMat;
     this._arc = new Map();
-    this.rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, map: this.tex });
+    this.rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true, map: this.tex });   // rock strips (2.5D lumps)
     const T = TR.trail, rim = T.rim ?? 2.85, dW = T.dropW || 0.3;
-    // depth rows (z): coarse in the lanes, fine over berm / lip / rim drop, then a valley floor out to rim + 3 m
+    // depth rows (z): coarse in the lanes, fine over berm / lip / rim drop (+ 2 rows just under the rim: the face's lip strip),
+    // then a valley floor out to rim + 3 m
     const half = [], push = z => { if (!half.length || z > half[half.length - 1] + 1e-6) half.push(+z.toFixed(4)); };
     const G = TUNING.render.gl;
     for (let z = 0; z < T.edge - 1e-6; z += G.zStep) push(z);
     for (let z = T.edge; z < T.lipZ - T.lipW - 1e-6; z += 0.1) push(z);
     for (let z = T.lipZ - T.lipW; z < rim - 1e-6; z += 0.04) push(z);
-    for (let z = rim; z <= rim + dW + 1e-6; z += dW / 6) push(z);
+    push(rim); push(rim + 0.016); push(rim + 0.03);
+    for (let z = rim + dW / 6; z <= rim + dW + 1e-6; z += dW / 6) push(z);
     push(rim + dW + 3);
     const zAll = [...half.slice(1).map(z => -z).reverse(), ...half];
     this.zs = zAll.filter(z => z <= rim + 1e-6);                         // trail top (+ the far drop / floor): surface texture
-    this.zf = zAll.filter(z => z >= rim - 1e-6);                         // near rim drop + floor: the front face (soil art)
-    for (let r = 0; r < TR.ground.length; r++) {
-      const g = TR.ground[r], n = g.base.length;
-      if (n < 2) continue;
-      for (let i0 = 0; i0 < n - 1; i0 += G.chunk) this.chunks.push(this._chunk(g, i0, Math.min(n - 1, i0 + G.chunk)));
+    this.zf = zAll.filter(z => z >= rim - 1e-6);                         // near rim drop + floor: the front face
+    // surface transitions: a run's neighbour = the run that starts / ends at its first / last column (other surface); chunks
+    // break where the blend zone (G.blendM m along the arc, ≤ half the run) ends, so a chunk blends toward ONE neighbour
+    const runs = TR.ground.filter(g => g.base.length >= 2), near = (a, b) => Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.3;
+    for (const g of runs) {
+      const n = g.base.length, arc = this._arcOf(g), L = arc[n - 1];
+      const prev = runs.find(h => h !== g && h.surface !== g.surface && near(h.base[h.base.length - 1], g.base[0]));
+      const next = runs.find(h => h !== g && h.surface !== g.surface && near(h.base[0], g.base[n - 1]));
+      const bs = prev ? Math.min(G.blendM, L / 2) : 0, be = next ? Math.min(G.blendM, L / 2) : 0;
+      const cuts = new Set([0, n - 1]);
+      for (let i = 0; i < n - 1; i += G.chunk) cuts.add(i);
+      if (bs) cuts.add(arc.findIndex(s => s >= bs));
+      if (be) { let i = n - 1; while (i > 0 && arc[i] > L - be) i--; cuts.add(i); }
+      const cs = [...cuts].filter(i => i >= 0).sort((a, b) => a - b);
+      for (let k = 0; k < cs.length - 1; k++) {
+        const i0 = cs[k], i1 = cs[k + 1];
+        if (i1 <= i0) continue;
+        const blend = bs && arc[i0] < bs - 1e-6 ? { side: -1, h: prev, bw: bs } : be && arc[i1] > L - be + 1e-6 ? { side: 1, h: next, bw: be } : null;
+        this.chunks.push(this._chunk(g, i0, i1, blend));
+      }
     }
-    for (const c of this.chunks) this.world.add(c.mesh, c.fmesh);
+    for (const c of this.chunks) { this.world.add(c.mesh, c.fmesh); c.mesh.receiveShadow = c.fmesh.receiveShadow = true; }
     this.planks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: lin('#7a5b3a'), map: this.tex }), 512);
-    this.planks.count = 0; this.planks.frustumCulled = false; this.world.add(this.planks);
+    this.planks.count = 0; this.planks.frustumCulled = false; this.planks.castShadow = this.planks.receiveShadow = true; this.world.add(this.planks);
     this.logDefs = level.logDefs || [];
+    // no first-sight hitch: upload this level's ground textures + compile the programs now (a class entering the view mid-drive
+    // cost one ~80 ms frame on the phone); unused classes (e.g. grassdirt) are never uploaded
+    if (this.gl && this.art) {
+      if (this.logDefs.some(d => isRock(d.surface) && (d.z0 != null || d.z1 != null))) this._gmat('boulder', 'boulder', true);
+      const G2 = TUNING.render.gl, wood = this.logDefs.map((d, i) => isRock(d.surface) ? null : G2.logTex === 'log1' || G2.logTex === 'log2' ? G2.logTex : i % 2 ? 'log2' : 'log1');
+      for (const v of new Set(wood.filter(Boolean))) this._gmat(v, v);
+      for (const m of this._gmats.values()) for (const k of ['gMapA', 'gNrmA', 'gMapB', 'gNrmB']) this.gl.initTexture(m.userData.ground[k].value);
+      this.gl.compile(this.scene, this.camera);
+    }
   }
 
   /** Surface colour as 2.5D paints it (renderer.js _surfColor: gradeHex of the authored colour). */
   _surfCol(name, out) { return lin(gradeHex((this.surfaces[name] && this.surfaces[name].color) || (isWater(name) ? '#4c6a6c' : '#7a6a55')), out); }
+  /** Texture tint of surface `name` drawn with texture class cls: graded colour / graded class reference (per channel, 0.5-1.6). */
+  _tint(name, cls) {
+    const key = name + '|' + cls; let t = this._tints.get(key);
+    if (!t) {
+      const a = this._surfCol(name), ref = cls === 'boulder' ? '#6e7379' : SURF_TEX.find(c => c[0] === cls)[2], r = lin(gradeHex(ref));
+      t = new THREE.Color(clamp(a.r / r.r, 0.5, 1.6), clamp(a.g / r.g, 0.5, 1.6), clamp(a.b / r.b, 0.5, 1.6));
+      this._tints.set(key, t);
+    }
+    return t;
+  }
+  /** Roughness scale of a surface (wet / slick < 1: shinier under the sun). */
+  _rough(name) { const W = TUNING.render.gl.wet; for (const k in W) if ((name || '').includes(k)) return W[k]; return 1; }
+  /** Shared ground material for texture classes a -> b (gl-ground.js; one shader program for all). */
+  _gmat(a, b, tri = false) {
+    const key = a + '|' + b + (tri ? '|tri' : ''); let m = this._gmats.get(key);
+    if (!m) { const M = TUNING.render.gl.texM; m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: TUNING.render.gl.nrm, tri }); this._gmats.set(key, m); }
+    return m;
+  }
 
   /** Terrain chunk: base columns i0..i1 of run g x the depth rows; y = Terrain.nodeY (+ the rim drop past the rim). Two meshes:
-   *  the trail top (surface texture, rows zs) and the near front face (soil art, rows zf: rim -> drop -> floor). */
-  _chunk(g, i0, i1) {
-    const nc = i1 - i0 + 1, mk = (nz, ny) => {
+   *  the trail top (rows zs) and the near front face (rows zf: rim -> drop -> floor). With art: ground material of this run's
+   *  class (top) / face class (face); blend = {side −1 start / +1 end, h: the neighbour run, bw: zone m}: the chunk blends
+   *  toward that run's class (A = the left run, B = the right one, B weight 0.5 at the joint: both sides agree there). */
+  _chunk(g, i0, i1, blend) {
+    const nc = i1 - i0 + 1, mk = (nz) => {
       const geo = new THREE.BufferGeometry(), idx = [];
       // winding: counter-clockwise on screen in the oblique view (front faces), so the normals point up (top) / out (+z face);
       // same split diagonal b..a+1 as meshY
       for (let i = 0; i < nc - 1; i++) for (let j = 0; j < nz - 1; j++) { const a = i * nz + j, b = a + nz; idx.push(a, a + 1, b, b, a + 1, b + 1); }
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nc * nz * 3), 3).setUsage(THREE.DynamicDrawUsage));
-      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nc * nz * 3), 3)); geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nc * nz * 2), 2)); geo.setIndex(idx);
+      geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nc * nz * 3), 3)); geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nc * nz * 2), 2));
+      if (this.art) groundAttrs(geo, nc * nz);
+      geo.setIndex(idx);
       return geo;
     };
-    const zs = this.zs, nz = zs.length, geo = mk(nz), fgeo = mk(this.zf.length), cls = surfClass(g.surface);
-    const c = { g, i0, i1, nz, geo, fgeo, nf: this.zf.length, mesh: new THREE.Mesh(geo, this.topMats[cls[0]]), fmesh: new THREE.Mesh(fgeo, this.faceMat), x0: g.base[i0][0], x1: g.base[i1][0] };
+    const zs = this.zs, nz = zs.length, geo = mk(nz), fgeo = mk(this.zf.length);
+    const L = blend && blend.side < 0 ? blend.h.surface : g.surface, R = blend && blend.side > 0 ? blend.h.surface : g.surface;
+    const c = { g, i0, i1, nz, geo, fgeo, nf: this.zf.length, blend, sL: L, sR: R, x0: g.base[i0][0], x1: g.base[i1][0] };
+    if (this.art) {
+      c.mesh = new THREE.Mesh(geo, this._gmat(surfClass(L)[0], surfClass(R)[0]));
+      c.fmesh = new THREE.Mesh(fgeo, this._gmat(faceClass(L), faceClass(R)));
+    } else { c.mesh = new THREE.Mesh(geo, this.topMat); c.fmesh = new THREE.Mesh(fgeo, this.faceMat); }
     const col = geo.attributes.color.array, tmp = new THREE.Color(), T = this.terrain.trail, rim = T.rim ?? 2.85;
     const gc = gradeHex((this.surfaces[g.surface] && this.surfaces[g.surface].color) || (isWater(g.surface) ? '#4c6a6c' : '#7a6a55'));
-    let base, berm;
-    if (this.art) {                                                     // texture x tint (this surface vs its class colour) x berm shade
-      const a = lin(gc), r = lin(gradeHex(cls[2])), tint = new THREE.Color(clamp(a.r / r.r, 0.5, 1.6), clamp(a.g / r.g, 0.5, 1.6), clamp(a.b / r.b, 0.5, 1.6));
-      base = tint.clone(); berm = tint.clone().multiplyScalar(0.86);
-    } else { base = lin(mix(gc, '#ffffff', 0.12)); berm = lin(mix(gc, '#000000', 0.1)); }   // 2.5D shades: top / lane
+    const base = lin(mix(gc, '#ffffff', 0.12)), berm = lin(mix(gc, '#000000', 0.1));   // 2.5D shades: top / lane (untextured)
     c.wall = lin(mix(gc, '#000000', 0.22));
     for (let i = 0; i < nc; i++) for (let j = 0; j < nz; j++) {
       const az = Math.abs(zs[j]);
@@ -443,8 +511,35 @@ export class RendererGL {
       if (isWater(g.surface) && az < T.edge) tmp.lerp(lin('#5aa0aa'), 0.5);
       col.set([tmp.r, tmp.g, tmp.b], 3 * (i * nz + j));
     }
+    if (this.art) this._chunkArt(c);
     this._chunkY(c);
     return c;
+  }
+  /** Art attributes (static): tints x shades for both classes, B weight + roughness per vertex (top + face). */
+  _chunkArt(c) {
+    const G = TUNING.render.gl, T = this.terrain.trail, rim = T.rim ?? 2.85, zs = this.zs, nz = c.nz, nf = c.nf, B = c.blend;
+    const arc = this._arcOf(c.g), Ln = arc[c.g.base.length - 1], cl = [surfClass(c.sL)[0], surfClass(c.sR)[0]], fc = [faceClass(c.sL), faceClass(c.sR)];
+    const tA = this._tint(c.sL, cl[0]), tB = this._tint(c.sR, cl[1]), fA = this._tint(c.sL, fc[0]), fB = this._tint(c.sR, fc[1]);
+    const rA = this._rough(c.sL), rB = this._rough(c.sR), wa = new THREE.Color(), wb = new THREE.Color(), water = lin('#5aa0aa');
+    const g = c.geo.attributes, f = c.fgeo.attributes;
+    for (let i = c.i0; i <= c.i1; i++) {
+      const ii = i - c.i0, s = arc[i];
+      // B weight: 0.5 at the joint -> 1 (start side: own run = B) / 0 (end side: own run = A) bw metres into the run
+      const w = !B ? 0 : B.side < 0 ? 0.5 + 0.5 * clamp(s / B.bw, 0, 1) : 0.5 - 0.5 * clamp((Ln - s) / B.bw, 0, 1);
+      for (let j = 0; j < nz; j++) {
+        const az = Math.abs(zs[j]), k = ii * nz + j, sh = az > rim + 0.02 ? G.faceK : az > T.edge ? G.berm : 1;
+        wa.copy(tA).multiplyScalar(sh); wb.copy(tB).multiplyScalar(sh);
+        if (az < T.edge) { if (isWater(c.sL)) wa.lerp(water, 0.5); if (isWater(c.sR)) wb.lerp(water, 0.5); }
+        g.gcA.array.set([wa.r, wa.g, wa.b], 3 * k); g.gcB.array.set([wb.r, wb.g, wb.b], 3 * k);
+        g.gw.array[2 * k] = w; g.gw.array[2 * k + 1] = lerp(rA, rB, w);
+      }
+      for (let j = 0; j < nf; j++) {
+        const k = ii * nf + j;
+        f.gw.array[2 * k] = w; f.gw.array[2 * k + 1] = lerp(rA, rB, w);   // face shade: _chunkY (depth below the rim)
+        f.gcA.array.set([fA.r, fA.g, fA.b], 3 * k); f.gcB.array.set([fB.r, fB.g, fB.b], 3 * k);
+      }
+    }
+    c.fTint = [fA, fB];
   }
   /** Arc length along run g's base profile at each column (trail-top u: world metres along the slope, no stretch on climbs). */
   _arcOf(g) {
@@ -456,32 +551,43 @@ export class RendererGL {
     }
     return s;
   }
+  /** Face shade at depth d (m) below the trail top: dark lip strip (lipH) -> face (faceK of the top) -> faceDark by faceFade m. */
+  _faceShade(d) {
+    const G = TUNING.render.gl;
+    if (d <= G.lipH) return G.lipK;
+    if (d < G.lipH * 3) return lerp(G.lipK, G.faceK, (d - G.lipH) / (G.lipH * 2));
+    return lerp(G.faceK, G.faceDark, clamp((d - G.lipH * 3) / G.faceFade, 0, 1));
+  }
   _chunkY(c) {
-    const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, zs = this.zs, zf = this.zf, nz = c.nz, nf = c.nf, G = TUNING.render.gl;
+    const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, zs = this.zs, zf = this.zf, nz = c.nz, nf = c.nf;
     const P = c.geo.attributes.position.array, U = c.geo.attributes.uv.array, FP = c.fgeo.attributes.position.array, FU = c.fgeo.attributes.uv.array, FC = c.fgeo.attributes.color.array;
-    const art = this.art, arc = this._arcOf(c.g), tm = G.texM[surfClass(c.g.surface)[0]] || 2.5;
-    const fm = art && art.man.face_soil, fH = G.faceH, fW = fH * (fm ? fm.w / fm.h : 3.5);
+    const art = this.art, arc = this._arcOf(c.g), GU = art && c.geo.attributes.guv.array, FG = art && c.fgeo.attributes.guv.array;
+    const fA = art && c.fgeo.attributes.gcA.array, fB = art && c.fgeo.attributes.gcB.array;
     for (let i = c.i0; i <= c.i1; i++) {
       const x = c.g.base[i][0], ii = i - c.i0;
       for (let j = 0; j < nz; j++) {
         const z = zs[j], az = Math.abs(z), k = ii * nz + j;
         const y = TR.nodeY(c.g, i, az > rim ? Math.sign(z) * rim : z) - (az > rim ? edgeDrop(T, z) : 0);
         P[3 * k] = x; P[3 * k + 1] = y; P[3 * k + 2] = z;
-        if (art) { U[2 * k] = arc[i] / tm; U[2 * k + 1] = z / tm; } else { U[2 * k] = x * 0.45; U[2 * k + 1] = z * 0.45 + y * 0.45; }
+        U[2 * k] = x * 0.45; U[2 * k + 1] = z * 0.45 + y * 0.45;
+        if (art) { GU[2 * k] = arc[i]; GU[2 * k + 1] = z; }               // world metres (arc along the slope, depth)
       }
-      // front face: rim row = the trail top edge (art top row), then down the drop; world-space u = x, v = depth below the top
+      // front face: rim row = the trail top edge, then down the drop; world-space uv = (x, y) metres
       const yTop = TR.nodeY(c.g, i, rim);
       for (let j = 0; j < nf; j++) {
         const z = zf[j], k = ii * nf + j, y = yTop - edgeDrop(T, z), d = yTop - y;
         FP[3 * k] = x; FP[3 * k + 1] = y; FP[3 * k + 2] = z;
+        FU[2 * k] = x * 0.45; FU[2 * k + 1] = y * 0.45; FC[3 * k] = c.wall.r; FC[3 * k + 1] = c.wall.g; FC[3 * k + 2] = c.wall.b;
         if (art) {
-          FU[2 * k] = x / fW; FU[2 * k + 1] = 1 - d / fH;
-          const sh = lerp(0.9, G.faceDark, clamp(d / G.faceFade, 0, 1)); FC[3 * k] = FC[3 * k + 1] = FC[3 * k + 2] = sh;
-        } else { FU[2 * k] = x * 0.45; FU[2 * k + 1] = y * 0.45; FC[3 * k] = c.wall.r; FC[3 * k + 1] = c.wall.g; FC[3 * k + 2] = c.wall.b; }
+          FG[2 * k] = x; FG[2 * k + 1] = y;
+          const sh = this._faceShade(d), [a, b] = c.fTint;
+          fA[3 * k] = a.r * sh; fA[3 * k + 1] = a.g * sh; fA[3 * k + 2] = a.b * sh; fB[3 * k] = b.r * sh; fB[3 * k + 1] = b.g * sh; fB[3 * k + 2] = b.b * sh;
+        }
       }
     }
     for (const g of [c.geo, c.fgeo]) {
-      g.attributes.position.needsUpdate = true; g.attributes.uv.needsUpdate = true; g.attributes.color.needsUpdate = true;
+      for (const n of ['position', 'uv', 'color', 'guv', 'gcA']) if (g.attributes[n]) g.attributes[n].needsUpdate = true;
+      if (g.attributes.gcB) { g.attributes.gcB.needsUpdate = true; g.attributes.gw.needsUpdate = true; }
       g.computeVertexNormals(); g.computeBoundingSphere();
     }
   }
@@ -511,14 +617,16 @@ export class RendererGL {
     this.shape = shape;
     if (this.truck) { this.scene.remove(this.truck.root); this.truck.root.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
     const pt = shape.paint || {}, lk = shape.look || {}, tube = new Set(lk.tube || []);
-    const r = shape.wheelRadius, h = shape.halfTrack || 0.9, tw = shape.tyreWidth || 0.4, B = h - tw / 2 - 0.1;
+    // body panels reach the tyre outer faces (flush fenders): a narrower placeholder let the far tyre (lifted up the screen by the
+    // oblique depth) poke above the hood / bed; the ladder frame stays inside the tyres (F)
+    const r = shape.wheelRadius, h = shape.halfTrack || 0.9, tw = shape.tyreWidth || 0.4, B = h + tw / 2, F = (h - tw / 2 - 0.1) * 0.62;
     const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
     const mats = { frame: pt.frame || '#2a2d33', hood: pt.body || '#d4622b', cab: pt.body || '#d4622b', bed: pt.bed || pt.body || '#b9531f' };
     const box = {};
     for (const s of shape.shapes) {
       const b = box[s.kind] || (box[s.kind] = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity });
       for (const p of s.points) { b.x0 = Math.min(b.x0, p[0]); b.x1 = Math.max(b.x1, p[0]); b.y0 = Math.min(b.y0, p[1]); b.y1 = Math.max(b.y1, p[1]); }
-      const hw = s.kind === 'frame' ? B * 0.62 : B, geo = this._extrude(s.points, hw);
+      const hw = s.kind === 'frame' ? F : B, geo = this._extrude(s.points, hw);
       if (tube.has(s.kind)) {
         body.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: lin(mats[s.kind] || pt.body || '#888') })));
       } else body.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: lin(mats[s.kind] || pt.body || '#c06030'), flatShading: true })));
@@ -571,7 +679,9 @@ export class RendererGL {
     // exhaust outlet (chassis frame): behind the cab above the roof, or a hidden tail pipe for open styles
     let stack = { x: cb.x0 - 0.07, y: cb.y1 + 0.28, z: -B * 0.55 };
     if (lk.style && lk.style !== 'truck') stack = { x: fb.x0 + 0.1, y: fb.y0 + 0.08, z: B * 0.5 };
+    root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     this.scene.add(root);
+    if (!this.truckBlob) { this.truckBlob = this._blob(12, 6, TUNING.render.gl.blobTruck, this.scene); }
     this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, front };
   }
   /** Swap the placeholder body (one group: panels, windows, lamps) for a model, e.g. a GLB scene. Model space = the chassis
@@ -708,8 +818,23 @@ export class RendererGL {
       this.dust.step(dt, floor); this.smoke.step(dt, () => -1e9);
     }
     // sun (directional: only its direction matters) follows the truck
-    const A = SR ? ATMOS.showroom : this.atmo, cx = v ? v.x : 0, cy = v ? v.y : 0;
-    this.sun.position.set(cx + A.sd[0] * 50, cy + A.sd[1] * 50, A.sd[2] * 50); this.sun.target.position.set(cx, cy, 0);
+    // sun: direction per atmosphere, shadow box centred on the view (half span ≥ half the view width), rim light from behind
+    const A = SR ? ATMOS.showroom : this.atmo, cx = SR || !v ? (v ? v.x : 0) : this.cam.x, cy = SR || !v ? (v ? v.y : 0) : this.cam.y, cz = v ? v.z || 0 : 0;
+    const sd = this._sd3 || (this._sd3 = new THREE.Vector3()); sd.set(A.sd[0], A.sd[1], A.sd[2]).normalize();
+    this.sun.position.set(cx + sd.x * 60, cy + sd.y * 60, cz + sd.z * 60); this.sun.target.position.set(cx, cy, cz);
+    const sc = this.sun.shadow.camera, span = Math.max(G.shadow.span, 0.55 * this.w / this.ppm);
+    if (sc.right !== span) { sc.left = -span; sc.right = span; sc.top = span * 0.75; sc.bottom = -span * 0.75; sc.updateProjectionMatrix(); }
+    const rd = A.rd || [0.5, 0.4, -1]; this.rim.position.set(cx + rd[0] * 60, cy + rd[1] * 60, cz + rd[2] * 60); this.rim.target.position.set(cx, cy, cz);
+    if (this.truckBlob) {
+      const tb = this.truckBlob;
+      if (!this.terrain) tb.visible = false; else
+      if (v && !SR && v.wheels && v.wheels.length) {
+        let x0 = Infinity, x1 = -Infinity, zc = 0, ng = 0;
+        for (const o of v.wheels) { x0 = Math.min(x0, o.x); x1 = Math.max(x1, o.x); zc += (o.z ?? cz) / v.wheels.length; if (o.grounded) ng++; }
+        const r = this.truck.r, hz = (this.shape.halfTrack || 0.9) + this.truck.tw / 2 + 0.12;
+        this._blobPlace(tb, (x0 + x1) / 2, zc, (x1 - x0) / 2 + r * 1.1, hz, v.yaw || 0, G.blobTruck * (0.35 + 0.65 * ng / v.wheels.length));
+      } else tb.visible = false;
+    }
     if (SR) this.bg.showroom(this.w, this.h, this.ppm, ox, oy, SR.x, SR.x);
     else this.bg.sky25(this.w, this.h, this.ppm, this.cam, this.dpr);
     this.t += dt;
@@ -739,28 +864,102 @@ export class RendererGL {
     return [(p.x + 1) / 2 * this.w, (1 - p.y) / 2 * this.h];
   }
 
+  /** Logs (visual only; the physics circle is the shape): a full-width rock log (no z0 / z1: the rock strip) = the 2.5D lump
+   *  cluster across the trail (lumpLayout, unchanged); a partial rock log (z0 / z1: boulder) = boulderGeometry (the circle swept
+   *  over its z span, jittered, triplanar boulder texture) + a contact blob; anything else (no surface = physics 'wood') = a bark
+   *  cylinder (gl.logTex variant, darker end caps). */
   _logs(logs) {
-    const T = this.terrain.trail;
+    const T = this.terrain.trail, G = TUNING.render.gl;
     for (let i = 0; i < logs.length; i++) {
-      const l = logs[i], d = this.logDefs[i] || {};
-      if (isRock(d.surface) || !d.surface) {                          // rock: the 2.5D lump layout, one merged mesh per log (one draw call)
+      const l = logs[i], d = this.logDefs[i] || {}, rock = isRock(d.surface), strip = rock && d.z0 == null && d.z1 == null;
+      let o = this.logObjs[i];
+      if (strip) {                                                    // rock strip: the 2.5D lump layout, one merged mesh (one draw call)
         const L = this._lumpL || (this._lumpL = []); L.length = 0; let fresh = false;
         lumpLayout(T, d, i, l, (key, cz, rz, box) => { const q = this.terrain.lump(key, l, cz, l.r, rz, 0, box); L.push(q.m); fresh = fresh || q.fresh; });
-        let o = this.logObjs[i];
         if (o && !fresh) continue;
-        if (!o) { o = this.logObjs[i] = new THREE.Mesh(new THREE.BufferGeometry(), this.rockMat); this.world.add(o); }
+        if (!o) { o = this.logObjs[i] = new THREE.Mesh(new THREE.BufferGeometry(), this.rockMat); o.castShadow = o.receiveShadow = true; this.world.add(o); }
         else { o.geometry.dispose(); o.geometry = new THREE.BufferGeometry(); }   // moved: fresh buffers (no stale GPU copies)
         this._lumpGeo(o.geometry, L, d.surface || 'rock');
-      } else {
-        let o = this.logObjs[i];
-        if (!o) {
-          const LW = (d.length || 2 * (T.rim ?? 2.85)) / 2, z0 = d.z0 ?? -LW, z1 = d.z1 ?? LW;
-          o = new THREE.Mesh(new THREE.CylinderGeometry(l.r, l.r, z1 - z0, 12, 1), new THREE.MeshLambertMaterial({ color: lin('#6b4a2e'), map: this.tex }));
-          o.geometry.rotateX(Math.PI / 2); o.geometry.translate(0, 0, (z0 + z1) / 2); this.logObjs[i] = o; this.world.add(o);
+        continue;
+      }
+      if (!o) {
+        const LW = (d.length || 2 * (T.rim ?? 2.85)) / 2, z0 = d.z0 ?? -LW, z1 = d.z1 ?? LW;
+        if (rock) {
+          const geo = boulderGeometry(l.r, z0, z1, i * 7919 + 13, { jit: G.boulderJit });
+          let mat;
+          if (this.art) {
+            const t = this._tint(d.surface, 'boulder'), n = geo.attributes.position.count, P = geo.attributes.position.array;
+            for (let k = 0; k < n; k++) {                              // underside darker (crevice under the rock)
+              const sh = lerp(0.62, 1, clamp(P[3 * k + 1] / l.r * 0.8 + 0.6, 0, 1));
+              geo.attributes.gcA.array.set([t.r * sh, t.g * sh, t.b * sh], 3 * k); geo.attributes.gw.array[2 * k + 1] = 1;
+            }
+            geo.attributes.gcB.array.set(geo.attributes.gcA.array);
+            mat = this._gmat('boulder', 'boulder', true);
+          } else mat = this.rockMat;
+          o = new THREE.Mesh(geo, mat);
+          o.userData.blob = this._blob(10, 6, G.blobRock); o.userData.span = [z0, z1];
+        } else {
+          const geo = new THREE.CylinderGeometry(l.r, l.r, z1 - z0, 18, Math.max(1, Math.round((z1 - z0) / 0.5)));
+          geo.rotateX(Math.PI / 2); geo.translate(0, 0, (z0 + z1) / 2);
+          let mat;
+          if (this.art) {
+            // bark: guv = (around m, along the log m) (grain along the axis); caps: planar (x, y) m, darker tint
+            const v = G.logTex === 'log1' || G.logTex === 'log2' ? G.logTex : (i % 2 ? 'log2' : 'log1');
+            groundAttrs(geo, geo.attributes.position.count);
+            const P = geo.attributes.position, N = geo.attributes.normal, UV = geo.attributes.uv, A = geo.attributes;
+            for (let k = 0; k < P.count; k++) {
+              const cap = Math.abs(N.getZ(k)) > 0.5, sh = cap ? G.logCap : 1;
+              A.guv.setXY(k, cap ? P.getX(k) : UV.getX(k) * 2 * Math.PI * l.r, cap ? P.getY(k) : P.getZ(k));
+              A.gcA.setXYZ(k, sh, sh, sh); A.gcB.setXYZ(k, sh, sh, sh); A.gw.setXY(k, 0, 1);
+            }
+            mat = this._gmat(v, v);
+          } else mat = new THREE.MeshLambertMaterial({ color: lin('#6b4a2e'), map: this.tex });
+          o = new THREE.Mesh(geo, mat);
         }
-        o.position.set(l.x, l.y, 0); o.rotation.set(0, 0, l.a);
+        o.castShadow = o.receiveShadow = true;
+        this.logObjs[i] = o; this.world.add(o);
+      }
+      o.position.set(l.x, l.y, 0); o.rotation.set(0, 0, l.a);
+      const b = o.userData.blob;
+      if (b && (Math.abs(b.userData.x - l.x) > 0.01 || Math.abs(b.userData.y - l.y) > 0.01 || Math.abs(b.userData.a - l.a) > 0.01)) {   // moved: re-seat
+        b.userData.x = l.x; b.userData.y = l.y; b.userData.a = l.a;
+        this._seatBoulder(o, l);
+        const [z0, z1] = o.userData.span, gy = this.terrain.surfY(l.x, (z0 + z1) / 2), seat = clamp(1 - (l.y - l.r - gy) / (0.6 * l.r), 0, 1);
+        this._blobPlace(b, l.x, (z0 + z1) / 2, l.r * 1.35, (z1 - z0) / 2 + 0.3, 0, G.blobRock * seat);
       }
     }
+  }
+  /** Seat a boulder on the drawn ground: the physics circle rests on the 2D ground profile, the 3D lanes can dip a few cm below
+   *  it (camber, lanes, berm) -> underside vertices (below the centre − 0.3 r, never the top half a tyre climbs) that float above
+   *  the drawn ground at their (x, z) by < 0.2 m drop onto it (− seatIn m): a settled foot instead of a gap. Rest shape kept for re-seats. */
+  _seatBoulder(o, l) {
+    const P = o.geometry.attributes.position, rest = o.userData.rest || (o.userData.rest = Float32Array.from(P.array)), A = P.array;
+    const c = Math.cos(l.a), s = Math.sin(l.a), sink = TUNING.render.gl.seatIn;
+    for (let k = 0; k < P.count; k++) {
+      const px = rest[3 * k], py = rest[3 * k + 1], z = rest[3 * k + 2], wx = l.x + px * c - py * s, wy = l.y + px * s + py * c;
+      A[3 * k] = px; A[3 * k + 1] = py;
+      if (wy > l.y - 0.3 * l.r) continue;
+      const g = this._groundAt(wx, z) - sink;
+      if (wy > g && wy - g < 0.2) { const dy = g - wy;   // ≤ 0.2 m: a real overhang (ledge, drop) stays round
+        A[3 * k] = px + dy * s; A[3 * k + 1] = py + dy * c; }   // world −y in the local frame
+    }
+    P.needsUpdate = true; o.geometry.computeVertexNormals(); o.geometry.computeBoundingSphere();
+  }
+  /** Contact-shadow blob: a ground-hugging grid (nx x nz) with the soft blob texture, dark, drawn over the terrain. */
+  _blob(nx, nz, op, parent = this.world) {
+    const geo = new THREE.PlaneGeometry(1, 1, nx, nz), m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x000000, map: this.blobTex || (this.blobTex = blobTexture()),
+      transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, toneMapped: false }));
+    m.frustumCulled = false; m.renderOrder = 1; m.userData = { nx, nz, x: Infinity, y: Infinity, a: Infinity }; parent.add(m);
+    return m;
+  }
+  /** Lay blob b on the drawn ground: centre (x, z), half sizes hx (along x) / hz (z), yaw (rad), opacity. */
+  _blobPlace(b, x, z, hx, hz, yaw, op) {
+    const P = b.geometry.attributes.position, { nx, nz } = b.userData, c = Math.cos(yaw), s = Math.sin(yaw);
+    for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+      const u = (i / nx * 2 - 1) * hx, w = (j / nz * 2 - 1) * hz, X = x + u * c - w * s, Z = z + u * s + w * c, k = j * (nx + 1) + i;
+      P.setXYZ(k, X, this._groundAt(X, Z) + 0.015, Z);
+    }
+    P.needsUpdate = true; b.material.opacity = op; b.visible = op > 0.01;
   }
   _lumpGeo(geo, ms, surface) {
     const nv = ms.reduce((a, m) => a + (m.NR + 1) * m.NL, 0), pos = new Float32Array(nv * 3), col = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = [];
