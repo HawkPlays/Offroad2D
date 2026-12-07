@@ -12,6 +12,7 @@ Every STATIC content rule lives here (no physics, no DOM, ~0.3 s for all levels)
 - `section-kit` (tutorial levels only): every section has ≥ 1 `checkpoints` entry and ≥ 1 `signs` entry inside it.
 - `flats`: a bare flat (slope < 3 %) longer than `flat.maxBareM` (6 m) past the spawn pad needs `rough`; refuel zones, checkpoints (± 3 m) and bridge spans are exempt.
 - `rough`: x0 < x1, amp 0.02–0.30, wave 0.4–3, style wave | lumps | roots | potholes.
+- `wood`: a log's `wood` (GL bark variant, visual only) is 'a' or 'b' and only on wood logs (not rock).
 - `kit`: split lanes (zones side L and R), ≥ 3 embedded rocks, ≥ 2 off-camber zones. `line-choice` (non-tutorial): ≥ 3 walls in both lanes, ≥ 3 kinds of line choice.
 - `faces`: rising faces steeper than `face.deg` (45°) and taller than `face.wheelFrac` (0.9) × the smallest ALLOWED rig's wheel radius (ground runs + full-width zone steps, bridge gorges exempt): at most one, tagged in `obstacles` within 1.5 m (`winch-required` with its anchor | `truck-gated` | `mash-gate`); tutorial levels: exactly one `winch-required`. The detail lists every face: x range, height, tag.
 - `step-height`: a tagged face is no taller than `face.maxH[tag]`.

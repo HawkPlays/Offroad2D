@@ -30,7 +30,7 @@ export const TUNING = {
       // (fraction of r), underside seated this far into the drawn ground; contact-shadow blob opacity (rock / truck); sun shadow map (px, half span m, bias, normal bias)
       texM: { dirt: 2.0, gravel: 1.6, mud: 2.4, rock: 3.0, clay: 2.4, grassdirt: 2.0, boulder: 1.6, log1: 1.2, log2: 1.2 },
       aniso: 8, blendM: 1.2, nrm: 1.0,
-      logTex: 'both', logCap: 0.5,   // wood logs: bark 'log1' | 'log2' | 'both' (alternate per log); end-cap shade
+      logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)
       wet: { slick: 0.42, ford: 0.5, mud: 0.78 }, berm: 0.86,
       faceK: 0.64, lipK: 0.4, lipH: 0.07, faceFade: 4.5, faceDark: 0.3, boulderJit: 0.035, seatIn: 0.02, blobRock: 0.55, blobTruck: 0.62,
       shadow: { map: 1024, span: 9, bias: -0.0004, normalBias: 0.025 },

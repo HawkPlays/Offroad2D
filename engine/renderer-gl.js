@@ -42,6 +42,8 @@ const ATMOS = {
   showroom: { hs: '#ffe6c8', hg: '#c0a888', hi: 2.0, sun: '#fff0dc', si: 2.5, sd: [0.1, 1, 0.5], amb: '#ffe0c0', ai: 3.0, exp: 1, night: 0 },
 };
 const ATMO_KEYS = ['day', 'dusk', 'overcast', 'night'];
+/** Bark texture of a wood log = its level data (`wood: 'a' | 'b'`, visual only; missing = 'a'), never picked by the renderer. */
+const woodTex = d => (d.wood === 'b' ? 'log2' : 'log1');
 const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e');
 
 let seed = 0x9e3779b9;                                                  // render-only noise (never touches the sim)
@@ -450,8 +452,7 @@ export class RendererGL {
     // cost one ~80 ms frame on the phone); unused classes (e.g. grassdirt) are never uploaded
     if (this.gl && this.art) {
       if (this.logDefs.some(d => isRock(d.surface) && (d.z0 != null || d.z1 != null))) this._gmat('boulder', 'boulder', true);
-      const G2 = TUNING.render.gl, wood = this.logDefs.map((d, i) => isRock(d.surface) ? null : G2.logTex === 'log1' || G2.logTex === 'log2' ? G2.logTex : i % 2 ? 'log2' : 'log1');
-      for (const v of new Set(wood.filter(Boolean))) this._gmat(v, v);
+      for (const d of this.logDefs) if (!isRock(d.surface)) { const v = woodTex(d); this._gmat(v, v); }
       for (const m of this._gmats.values()) for (const k of ['gMapA', 'gNrmA', 'gMapB', 'gNrmB']) this.gl.initTexture(m.userData.ground[k].value);
       this.gl.compile(this.scene, this.camera);
     }
@@ -867,7 +868,7 @@ export class RendererGL {
   /** Logs (visual only; the physics circle is the shape): a full-width rock log (no z0 / z1: the rock strip) = the 2.5D lump
    *  cluster across the trail (lumpLayout, unchanged); a partial rock log (z0 / z1: boulder) = boulderGeometry (the circle swept
    *  over its z span, jittered, triplanar boulder texture) + a contact blob; anything else (no surface = physics 'wood') = a bark
-   *  cylinder (gl.logTex variant, darker end caps). */
+   *  cylinder (bark from the log's own `wood` key: woodTex, darker end caps). */
   _logs(logs) {
     const T = this.terrain.trail, G = TUNING.render.gl;
     for (let i = 0; i < logs.length; i++) {
@@ -904,7 +905,7 @@ export class RendererGL {
           let mat;
           if (this.art) {
             // bark: guv = (around m, along the log m) (grain along the axis); caps: planar (x, y) m, darker tint
-            const v = G.logTex === 'log1' || G.logTex === 'log2' ? G.logTex : (i % 2 ? 'log2' : 'log1');
+            const v = woodTex(d);
             groundAttrs(geo, geo.attributes.position.count);
             const P = geo.attributes.position, N = geo.attributes.normal, UV = geo.attributes.uv, A = geo.attributes;
             for (let k = 0; k < P.count; k++) {

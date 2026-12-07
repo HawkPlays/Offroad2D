@@ -109,6 +109,9 @@ export function lintLevel(id, lv, ctx) {
   add('flats', max <= F.maxBareM, `bare flat ${n2(max)} m${max > F.maxBareM ? ' from x ' + n2(at) : ''} (max ${F.maxBareM})`);
   const rb = (lv.rough || []).filter(q => !(q.x1 > q.x0) || (q.amp != null && (q.amp < L.rough.amp[0] || q.amp > L.rough.amp[1])) || (q.wave != null && (q.wave < L.rough.wave[0] || q.wave > L.rough.wave[1])) || (q.style != null && !L.rough.styles.includes(q.style)));
   add('rough', !rb.length, rb.map(q => `${q.x0}-${q.x1}`).join(', ') || `${(lv.rough || []).length} zones`);
+  // wood bark variant (visual only): `wood` is 'a' | 'b' and only on wood logs
+  const wb = (lv.logs || []).map((l, i) => [l, i]).filter(([l]) => l.wood != null && (!['a', 'b'].includes(l.wood) || /rock|stone|boulder/.test(l.surface || '')));
+  add('wood', !wb.length, wb.map(([l, i]) => `log ${i}: wood ${JSON.stringify(l.wood)}`).join(', ') || `${(lv.logs || []).filter(l => l.wood).length} set`);
   // ---- design kit
   const Z = lv.zones || [];
   const split = Z.some(z => z.side === 'L') && Z.some(z => z.side === 'R');

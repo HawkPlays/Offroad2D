@@ -12,7 +12,7 @@ New level = one JSON in `levels/` + a `content.json` entry mirrored in `engine/m
 - `surfaces {name: {mu, rr, color, dig?, tail?}}`.
 - `ground [{surface, points}]`: runs chain, x non-decreasing. `polygons` (rock: `lane` near|far|both).
 - `zones [{x0?,x1?,y0?,y1?, surface, side? L|R|both, z0?, z1?, dy?, climb?}]`: first match wins; dy sums.
-- `logs`: `surface: rock` + `density` = boulder; `embed?`, `free?`, `z0?/z1?` partial width → side wall; `formation: true` boulder + `climb: true` zone = rock formation. Renderer: rock = chunk cluster over its span.
+- `logs`: `surface: rock` + `density` = boulder; `embed?`, `free?`, `z0?/z1?` partial width → side wall; `formation: true` boulder + `climb: true` zone = rock formation. Renderer: rock = chunk cluster over its span. `wood?: 'a' | 'b'` (wood logs only, visual: GL bark variant, default 'a'; lint `wood`).
 - `bridges`, `anchors [{x, y, name?, kind? post | tree}]` (winch; `tree` draws a trunk + canopy with a strap ring at `y`, 2D + 2.5D), `laneOffset` [[x, h]] (two-lane cross slope), `scenery?` {pal forest|alpine|dry|canyon, pine/bush/fern shares, gap0/gapR, bright, auto}, `cans?` (unused in content).
 - `stages [{x, name, hint?, glow?, stuck?, stuckAfter?}]`: posts; crossing toast = flag pictogram + stage number.
   - level01 tutorial is visual only: level `glow` ['key'] at spawn + stage `glow` control ids, no hint text (test).
