@@ -44,6 +44,39 @@ const FRAG_ROUGH = `vec4 nA = texture2D(gNrmA, uA), nB = texture2D(gNrmB, uB);
 const FRAG_NORMAL = `{ vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
   normal = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy))))); }`;
 
+// steep variant (trail top, o.steep): the top uv (arc along the run, z) smears into streaks on the near-vertical sides of zone
+// steps / blocks (a side zone's walls face z, and its x-facing ends rise inside one arc step). Where the mesh normal is steep
+// (|n.y| < 0.8 -> fully at < 0.5) colour, roughness and normal come from world projections instead: x-facing (z, y), z-facing
+// (x, y), blended by |n|^4; the trail top itself (flat / sloped) keeps the top uv (no extra texture reads there: branch).
+const STEEP_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB;
+  vec3 cA = texture2D(gMapA, uA).rgb, cB = texture2D(gMapB, uB).rgb;
+  vec3 gN = normalize(vON); float gSt = 1.0 - smoothstep(0.5, 0.8, abs(gN.y));
+  vec2 wbw = pow(abs(gN.xz) + 1e-3, vec2(4.0)); wbw /= wbw.x + wbw.y;
+  vec2 uWX = vOP.zy, uWZ = vOP.xy;
+  if (gSt > 0.001) {
+    cA = mix(cA, texture2D(gMapA, uWX * gScA).rgb * wbw.x + texture2D(gMapA, uWZ * gScA).rgb * wbw.y, gSt);
+    cB = mix(cB, texture2D(gMapB, uWX * gScB).rgb * wbw.x + texture2D(gMapB, uWZ * gScB).rgb * wbw.y, gSt);
+  }
+  float gB = vGw.x;
+  if (gB > 0.001 && gB < 0.999) gB = clamp((gB - 0.5) * 1.3 + 0.5 + (dot(cB, vec3(0.3, 0.6, 0.1)) - dot(cA, vec3(0.3, 0.6, 0.1))) * 1.2
+    + (gNoise(vGuv * 1.3) - 0.5) * 0.5 + (gNoise(vGuv * 4.1) - 0.5) * 0.2, 0.0, 1.0);
+  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro;
+  diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
+const STEEP_ROUGH = `vec4 nA = texture2D(gNrmA, uA), nB = texture2D(gNrmB, uB), nWX = vec4(0.5, 0.5, 1.0, 1.0), nWZ = nWX;
+  if (gSt > 0.001) {
+    nWX = mix(texture2D(gNrmA, uWX * gScA), texture2D(gNrmB, uWX * gScB), gB);
+    nWZ = mix(texture2D(gNrmA, uWZ * gScA), texture2D(gNrmB, uWZ * gScB), gB);
+  }
+  float roughnessFactor = clamp(roughness * mix(mix(nA.b, nB.b, gB), nWX.b * wbw.x + nWZ.b * wbw.y, gSt) * vGw.y, 0.05, 1.0);`;
+const STEEP_NORMAL = `{ vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
+  vec3 nTop = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy)))));
+  if (gSt > 0.001) {
+    vec2 tx = (nWX.xy * 2.0 - 1.0) * gNrmS, tz = (nWZ.xy * 2.0 - 1.0) * gNrmS;
+    vec3 wx = vec3(tx.xy + gN.zy, gN.x).zyx, wz = vec3(tz.xy + gN.xy, gN.z);
+    nTop = normalize(mix(nTop, normalize(mat3(vTX, vTY, vTZ) * normalize(wx * wbw.x + wz * wbw.y)), gSt));
+  }
+  normal = nTop; }`;
+
 // triplanar variant for boulders, rock-strip stones and rock faces: object-space position / normal in metres (no swimming when a boulder moves,
 // no stretching on the rounded ends); colour + roughness blended by |n|^4; normals: UDN blend of the 3 projections, object ->
 // view through the object axes in view space (vertex varyings)
@@ -77,14 +110,14 @@ export function groundMaterial(T, a, b, sa, sb, o = {}) {
   m.userData.ground = U;
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
-    const T3 = !!o.tri;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + VERT_PARS + (T3 ? TRI_VERT : ''))
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGuv = guv; vGcA = gcA; vGcB = gcB; vGw = gw;' + (T3 ? TRI_VERT_MAIN : ''));
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + FRAG_PARS + (T3 ? TRI_FRAG : ''))
-      .replace('#include <map_fragment>', T3 ? TRI_MAP : FRAG_MAP).replace('#include <roughnessmap_fragment>', T3 ? TRI_ROUGH : FRAG_ROUGH)
-      .replace('#include <normal_fragment_maps>', T3 ? TRI_NORMAL : FRAG_NORMAL);
+    const T3 = !!o.tri, ST = !T3 && !!o.steep, OP = T3 || ST;          // OP: object-space position / normal varyings
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + VERT_PARS + (OP ? TRI_VERT : ''))
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGuv = guv; vGcA = gcA; vGcB = gcB; vGw = gw;' + (OP ? TRI_VERT_MAIN : ''));
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + FRAG_PARS + (OP ? TRI_FRAG : ''))
+      .replace('#include <map_fragment>', T3 ? TRI_MAP : ST ? STEEP_MAP : FRAG_MAP).replace('#include <roughnessmap_fragment>', T3 ? TRI_ROUGH : ST ? STEEP_ROUGH : FRAG_ROUGH)
+      .replace('#include <normal_fragment_maps>', T3 ? TRI_NORMAL : ST ? STEEP_NORMAL : FRAG_NORMAL);
   };
-  m.customProgramCacheKey = () => 'o2d-ground' + (o.flat ? '-flat' : '') + (o.tri ? '-tri' : '');
+  m.customProgramCacheKey = () => 'o2d-ground' + (o.flat ? '-flat' : '') + (o.tri ? '-tri' : o.steep ? '-steep' : '');
   return m;
 }
 
@@ -139,15 +172,17 @@ export function boulderGeometry(r, z0, z1, seed, o = {}) {
   for (let j = 0; j < NZ; j++) {
     const z = Z[j], e0 = (z - z0) / E0, e1 = (z1 - z) / E1, e = Math.min(e0, e1), p = e0 < e1 ? p0 : p1;
     const taper = e >= 1 ? 1 : Math.pow(Math.max(0, 1 - Math.pow(1 - Math.max(0, e), p)), 1 / p);
-    const rr = Math.max(0.5 + 0.15 * hash(S, e0 < e1 ? 6 : 7), taper);   // blunt broken end face, not a pill tip
+    const rr0 = Math.max(0.5 + 0.15 * hash(S, e0 < e1 ? 6 : 7), taper);   // blunt broken end face, not a pill tip
     for (let i = 0; i < NA; i++) {
       const a = i / NA * Math.PI * 2 + (hash(S, 200 + j) - 0.5) * 0.04, ca = Math.cos(a), sa = Math.sin(a), k = j * NA + i;
-      const contact = e >= 1 && sa > -0.35;
+      // contact zone = the whole top (sa > −0.35) over the WHOLE physics z span, ends included (a tyre or the chassis can touch
+      // it anywhere): no end taper there, it blends in below (sa −0.6..−0.35); the ends' breakage lives on the underside + caps
+      const contact = sa > -0.35, wt = Math.min(1, Math.max(0, (sa + 0.6) / 0.25)), rr = rr0 + (1 - rr0) * wt * wt * (3 - 2 * wt);
       const amp = contact ? jit : sa < -0.35 ? 0.12 : 0.1 + 0.05 * (1 - Math.min(1, e));
       let d = fbm(ca * r * fz, sa * r * fz, z * fz, S) * amp + fbm(ca * r * fz * 4, sa * r * fz * 4, z * fz * 4, S + 3, 2) * amp * 0.25;
       if (contact) d = Math.max(-jit, Math.min(jit * 0.6, d));        // never above the circle by more than 0.6 jit
       let R = r * rr * (1 + d), x = ca * R, y = sa * R, zz = z;
-      if (e < 1) zz = z + (e0 < e1 ? -1 : 1) * fbm(ca * 3, sa * 3, z, S + 9) * 0.06 * r * (1 - e);   // ragged end
+      if (e < 1 && !contact) zz = z + (e0 < e1 ? -1 : 1) * fbm(ca * 3, sa * 3, z, S + 9) * 0.06 * r * (1 - e) * (1 - wt);   // ragged end (below the top)
       // facets: push points beyond each plane back onto it (within the cut's width along z)
       for (const C of cuts) {
         if (Math.abs(zz - C.zc) > C.w && !(C.n[2] && Math.abs(C.n[2]) > 0.5)) continue;
@@ -164,7 +199,7 @@ export function boulderGeometry(r, z0, z1, seed, o = {}) {
         const q = Math.hypot(x, y), qc = Math.max(r * (1 - 2 * jit), Math.min(r * (1 + 0.6 * jit), q)); x *= qc / q; y *= qc / q; zz = z;
       }
       P[3 * k] = x; P[3 * k + 1] = y; P[3 * k + 2] = zz;
-      cav[k] = Math.max(-1, Math.min(1, (Math.hypot(x, y) / (r * rr) - 1) / 0.08)); zone[k] = contact ? 1 : e >= 1 ? 2 : 0; ring[k] = j;
+      cav[k] = Math.max(-1, Math.min(1, (Math.hypot(x, y) / (r * rr) - 1) / 0.08)); zone[k] = contact ? (e >= 1 ? 1 : 3) : e >= 1 ? 2 : 0; ring[k] = j;
     }
   }
   // triangles (non-indexed: creased normals); ends closed by a fan to a jittered centre
@@ -183,7 +218,7 @@ export function boulderGeometry(r, z0, z1, seed, o = {}) {
   for (let t = 0; t < n; t++) { pos.set(PP.subarray(3 * tri[t], 3 * tri[t] + 3), 3 * t); cv[t] = CV[tri[t]]; zn[t] = ZN[tri[t]]; rn[t] = RN[tri[t]]; }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); groundAttrs(geo, n);
-  geo.setAttribute('cav', new THREE.BufferAttribute(cv, 1)); geo.setAttribute('zone', new THREE.BufferAttribute(zn, 1)); geo.setAttribute('ring', new THREE.BufferAttribute(rn, 1));   // zone 1 = contact, 2 = full-ring underside, 0 = end; ring = row
+  geo.setAttribute('cav', new THREE.BufferAttribute(cv, 1)); geo.setAttribute('zone', new THREE.BufferAttribute(zn, 1)); geo.setAttribute('ring', new THREE.BufferAttribute(rn, 1));   // zone 1 = contact (top), 3 = top over an end, 2 = full-ring underside, 0 = end below the top; ring = row
   creaseNormals(geo, o.crease ?? 24); geo.computeBoundingSphere();
   return geo;
 }
@@ -215,7 +250,7 @@ export function creaseNormals(geo, deg = 24) {
 export function boulderFit(geo, r, rest = null) {
   const P = rest || geo.attributes.position.array, Z = geo.attributes.zone.array; let out = 0, inn = 0, n = 0;
   for (let k = 0; k < P.length / 3; k++) {
-    if (Z[k] !== 1) continue;
+    if (Z[k] !== 1 && Z[k] !== 3) continue;                           // the whole top: inside the ends (1) + over the ends (3)
     const d = Math.hypot(P[3 * k], P[3 * k + 1]) - r; out = Math.max(out, d); inn = Math.min(inn, d); n++;
   }
   return { out, inn, n };

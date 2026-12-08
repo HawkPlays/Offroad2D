@@ -201,36 +201,40 @@
   "seamNY": 1.08
  },
  "wheel_face": {
-  "src": "Jeep_tyre.jpg",
+  "src": "Jeep_tyre.png",
   "kind": "wheel",
+  "alphaKey": true,
+  "hollow": true,
+  "hole": 0.44,
   "circle": {
-   "cx": 857,
-   "cy": 904,
-   "r": 789
+   "cx": 511,
+   "cy": 512,
+   "r": 460
   },
   "file": "wheels/wheel_face.webp",
-  "w": 512,
-  "h": 512,
+  "w": 1024,
+  "h": 1024,
   "alpha": false,
-  "bytes": 26084,
-  "hollow": false,
-  "hole": 0.58,
+  "bytes": 56640,
   "normal": "wheels/wheel_face_n.webp",
-  "bytesN": 170032
+  "bytesN": 670392
  },
  "wheel_tread": {
-  "src": "Seamless_tyre_tread.jpg",
-  "kind": "tread",
-  "aspect": 3.481,
-  "rawSeamX": 3.35,
+  "src": "Jeep_tread.jpg",
+  "kind": "treadv",
+  "aspect": 1.962,
+  "rawSeamX": 8.91,
+  "period": 572,
+  "stretch": 3.4,
   "file": "wheels/wheel_tread.webp",
   "w": 1024,
-  "h": 256,
+  "h": 1024,
   "alpha": false,
-  "bytes": 38332,
-  "seamX": 0.8,
+  "bytes": 47832,
   "normal": "wheels/wheel_tread_n.webp",
-  "bytesN": 285234
+  "bytesN": 887484,
+  "seamX": 0.32,
+  "seamY": 1
  },
  "skyMap": {
   "day": "sky_day",

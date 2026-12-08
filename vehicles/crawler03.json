@@ -16,7 +16,7 @@
    "kind": "block",
    "depth": 0.06
   },
-  "rim": "#2a2b2f",
+  "rim": "#4a4e54", "rimFinish": "gunmetal",
   "beadlock": true,
   "coil": {
    "spring": "#3a7be0",

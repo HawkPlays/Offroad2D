@@ -91,9 +91,9 @@
     {"x":192.272,"r":0.84,"surface":"rock","density":2600,"length":1.6,"embed":0.1,"z0":0.75,"z1":2.5,"formation":true,"y":11.138}
   ],
   "bridges": [
-    {"from":[104.272,8.279],"to":[118.272,8.318],"thickness":0.14,"plankMass":150,"surface":"wetwood"},
-    {"from":[129.272,8.603],"to":[142.272,8.575],"thickness":0.14,"plankMass":150,"surface":"wetwood"},
-    {"from":[162.272,9.447],"to":[180.272,9.447],"thickness":0.14,"plankMass":150,"surface":"wetwood"}
+    {"from":[104.272,8.279],"to":[118.272,8.318],"thickness":0.14,"plankMass":150,"surface":"wetwood","wood":"brown"},
+    {"from":[129.272,8.603],"to":[142.272,8.575],"thickness":0.14,"plankMass":150,"surface":"wetwood","wood":"grey"},
+    {"from":[162.272,9.447],"to":[180.272,9.447],"thickness":0.14,"plankMass":150,"surface":"wetwood","wood":"brown"}
   ],
   "anchors": [
     {"x":98.272,"y":9.368,"name":"clay-bank oak"},

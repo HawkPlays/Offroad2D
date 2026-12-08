@@ -1141,6 +1141,8 @@ test('lint: every rule fires on a bad fixture (and the clean level passes)', ['c
   mut('gap', lv => { const r = lv.ground.find(g => g.points[0][0] < 150 && g.points.at(-1)[0] > 151); if (!r) throw new Error('fixture: no run at x 150'); const i = r.points.findIndex(q => q[0] > 150), y = LX.groundYOf(lv, 150); r.points.splice(i, 0, [150, y], [150.1, y - 1], [150.9, y - 1], [151, y]); });
   mut('anchors', lv => { lv.anchors = [0, 1, 2, 3].map(k => ({ x: 120 + k, y: 0 })); });
   mut('anchor-dist', lv => { lv.obstacles = [{ x: lv.anchors[0].x - 30, kind: 'wall', tag: 'winch-required', anchor: lv.anchors[0].x }]; });
+  mut('bridge-wood', lv => { lv.bridges[0].wood = 'oak'; });
+  mut('bridge-wood', lv => { delete lv.bridges[1].wood; });
   mut('signs', lv => { lv.signs = [{ x: 30, layer: 'far', icon: 'flag', text: 'LITERAL' }, { x: 40, layer: 'far', icon: 'flag', key: 'sign.nope' }]; });
   mut('checkpoints+edges', lv => { lv.checkpoints = [{ x: 60 }]; lv.edges = [{ x0: 5, x1: 2, type: 'lip' }]; });
   mut('fuel-plan', lv => { lv.finish.x = sp + 1500; });
@@ -2955,7 +2957,7 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
   check('chassis frame = physics pose (render-math bodyPoint), wheel hubs = the physics wheel bodies (< 1 mm)', poseErr < 1e-3 && hubErr < 1e-3, `pose ${poseErr.toExponential(1)}, hubs ${hubErr.toExponential(1)} m (rigid-chassis stop-clamped hub differs by up to ${n3(physErr)} m: yaw shift on a pitch + body roll)`);
   check('camera: world points (truck plane + both trail sides) frame like the 2.5D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
 });
-test('webgl boulders (headless): every boulder (partial rock log) of every level is drawn from its physics shape -- mesh at the physics body pose, contact zone (top, inside the ends) within the jitter of the circle (no floating / sinking), seated boulders reach the drawn ground', ['render', 'smoke'], check => {
+test('webgl boulders (headless): every boulder (partial rock log) of every level is drawn from its physics shape -- mesh at the physics body pose, contact zone (the whole top over the whole physics span, ends included) within the jitter of the circle (no floating / sinking), seated boulders reach the drawn ground', ['render', 'smoke'], check => {
   const GG = GLG, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, style: {}, getContext: () => null, addEventListener() {} };
   const jit = TUNING.render.gl.boulderJit;
   let n = 0, poseErr = 0, fitOut = 0, fitIn = 0, gapMax = 0, worst = '', worstG = '';
@@ -2973,11 +2975,14 @@ test('webgl boulders (headless): every boulder (partial rock log) of every level
       poseErr = Math.max(poseErr, Math.hypot(o.position.x - l.x, o.position.y - l.y), Math.abs(o.rotation.z - l.a));
       const [z0, z1] = o.userData.span, f = GG.boulderFit(o.geometry, l.r, o.userData.rest); o.updateMatrixWorld(true);
       check(`${id} log ${i}: contact zone has vertices`, f.n > 50);
+      { const P0 = o.userData.rest || o.geometry.attributes.position.array, Z = o.geometry.attributes.zone.array; let zl = Infinity, zh = -Infinity;   // the top reaches both physics ends
+        for (let k = 0; k < Z.length; k++) if (Z[k] === 1 || Z[k] === 3) { zl = Math.min(zl, P0[3 * k + 2]); zh = Math.max(zh, P0[3 * k + 2]); }
+        check(`${id} log ${i}: the top (-7 / +2 % zone) covers the whole physics span ${z0.toFixed(2)}..${z1.toFixed(2)}`, zl <= z0 + 0.01 && zh >= z1 - 0.01, `${zl.toFixed(3)}..${zh.toFixed(3)}`); }
       if (f.out / l.r > fitOut) { fitOut = f.out / l.r; worst = `${id} log ${i}`; } fitIn = Math.min(fitIn, f.inn / l.r);
       // seated (no floating): every full-radius ring's lowest drawn vertex is at / under the drawn ground at its (x, z)
       const P = o.geometry.attributes.position, wv = new o.position.constructor(), ring = new Map();
       for (let k = 0; k < P.count; k++) {
-        const z = P.getZ(k); if (!o.geometry.attributes.zone.array[k] || Math.abs(z) > 2.5) continue;   // full-radius rings
+        const zk = o.geometry.attributes.zone.array[k], z = P.getZ(k); if (zk !== 1 && zk !== 2 || Math.abs(z) > 2.5) continue;   // full-radius rings
         wv.set(P.getX(k), P.getY(k), z).applyMatrix4(o.matrixWorld);
         const gy = G.meshY(wv.x, z), d = wv.y - gy, key = o.geometry.attributes.ring.array[k];
         if (Number.isFinite(gy)) ring.set(key, Math.min(ring.get(key) ?? Infinity, d));
@@ -3097,6 +3102,28 @@ test('webgl ruts re-shape (headless, art): draw re-shapes the chunks near the tr
     check(`${id}: rut re-shape draws`, !err, err && String(err.stack || err).split('\n').slice(0, 2).join(' '));
   }
   check('some level has a dense rock-wall chunk (the case that threw)', dense > 0, dense);
+});
+test('webgl winch rope (headless): the drawn rope never passes through the drawn ground (taut: bends over crests / the trail edge; slack: sags and lies on the ground), ends at the drum + the anchor', ['render', 'smoke'], check => {
+  let n = 0;
+  for (const id of Object.keys(LEVELS)) {
+    const lv = LEVELS[id]; if (!(lv.anchors || []).length) continue;
+    const phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true });
+    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] });
+    for (const a of lv.anchors) for (const back of [6, 14]) for (const extra of [0, 3]) {
+      const mx = a.x - back, my = phys.groundAt(mx) + 0.6, chord = Math.hypot(a.x - mx, a.y - my);
+      const W = { attached: true, mx, my, ax: a.x, ay: a.y, length: chord + extra, tension: extra ? 0 : 1, maxPull: 1 };
+      const P = G.ropePath(W, 0.3); n++;
+      let under = 0, onG = 0, len = 0;
+      for (let i = 1; i < P.length; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]);
+      for (let i = 1; i < P.length - 1; i++) { const gy = G._groundAt(P[i][0], P[i][2]); under = Math.max(under, gy - P[i][1]); if (P[i][1] - gy < 0.03) onG++; }
+      const tag = `${id} anchor x ${a.x} from ${back} m back, ${extra ? 'slack +3 m' : 'taut'}`;
+      check(`${tag}: never under the ground`, under <= 0.002, `${(under * 100).toFixed(1)} cm under`);
+      check(`${tag}: ends at the drum + the anchor`, Math.hypot(P[0][0] - mx, P[0][1] - my) < 1e-6 && Math.hypot(P.at(-1)[0] - a.x, P.at(-1)[1] - a.y) < 1e-6);
+      if (extra) check(`${tag}: slack lies on the ground`, onG >= 3, `${onG} points on the ground`);
+      else check(`${tag}: taut = no sag (as long as the chord, longer only over a crest)`, len >= chord - 0.05 && onG <= P.length - 2, `len ${len.toFixed(2)} chord ${chord.toFixed(2)}`);
+    }
+  }
+  check('rope cases ran', n >= 8, n);
 });
 test('webgl physics coverage (headless): every physics body and every fixture of every level has a visual (terrain chunk, log mesh, bridge plank instance + posts, rock polygon, chassis + tyres), with and without art', ['render', 'smoke'], check => {
   for (const withArt of [false, true]) for (const id of Object.keys(LEVELS)) {

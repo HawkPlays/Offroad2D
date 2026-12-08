@@ -36,6 +36,7 @@ async function build() {
   St.frame = dt => ({ vehicle: car.getState(), dyn: St.dyn, dt, cam: '2.5D', info: {}, ...(sr ? { showroom: { x: 0, y: 0.8, ppm: R[0].dpr * 40 }, anchor: [0.5, 0.6] } : {}) });
   const N = Math.round(T * 60);
   for (let i = 0; i < N; i++) { phys.step(1 / 60); phys.events.length = 0; St.dyn = phys.getDynamic(St.dyn); if (i > N - 90) for (const r of R) r.draw(St.frame(1 / 60)); }
+  if (!sr && +get('slack', 0) && car.winch.attached) { car.winch.length += +get('slack'); car.controls.winch = 0; }   // &slack=<m>: pay out (rope sags)
   St.f = St.frame(0);
   return St;
 }
@@ -83,5 +84,6 @@ window.o2dCompare = async (L) => {
   for (const [k, rg] of Object.entries(regions)) { const a = stat(D, false, rg), b = stat(B, true, rg); out[k] = [a.Y, b.Y, +(b.Y / a.Y).toFixed(2), a.rgb.join(','), b.rgb.join(',')].join(' '); }
   return out;
 };
+window.o2dS = () => S;
 window.o2dReady = true;
 </script></body></html>

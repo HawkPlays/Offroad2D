@@ -90,7 +90,7 @@
     {"x":170.705,"r":0.8,"surface":"rock","density":2600,"length":1.6,"embed":0.1,"z0":0.75,"z1":2.5,"y":5.436}
   ],
   "bridges": [
-    {"from":[93.705,-0.995],"to":[100.705,-0.95],"planks":8,"thickness":0.14,"plankMass":150,"surface":"wetwood"}
+    {"from":[93.705,-0.995],"to":[100.705,-0.95],"planks":8,"thickness":0.14,"plankMass":150,"surface":"wetwood","wood":"grey"}
   ],
   "anchors": [
     {"x":78.5,"y":-0.354,"name":"silt-bank pine"},

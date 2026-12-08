@@ -216,12 +216,14 @@ export function plankGeometry(hw, hh, W, o = {}) {
   const D = o.disp, tile = o.tile || 2, groove = o.groove ?? 0.012, nx = Math.max(4, Math.round(hw * 2 / 0.05)), nz = Math.max(8, Math.round(W * 2 / 0.12));
   const pos = [], guv = [], gw = [], sh = [], idx = [];
   const lod = D ? D.lodFor(0.05, tile) : 0;
-  // top grid (x, z); u = z (board length across the trail), v = x (boards side by side along the deck)
+  // top grid (x, z); boards across the trail: u = z (board length), v = x (boards side by side along the deck); o.vert = a pack
+  // whose boards run along v in the art (grey planks): u = x, v = z
+  const V = !!o.vert, at = (x, z) => (V ? D.at((x + 50) / tile, z / tile, lod) : D.at(z / tile, (x + 50) / tile, lod));
   for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
     const x = -hw + 2 * hw * i / nx, z = -W + 2 * W * j / nz;
     let y = hh;
-    if (D) y -= groove * clamp(0.5 - D.at(z / tile, (x + 50) / tile, lod) * 2.2, 0, 1);   // light = board top, dark = gap (down only)
-    pos.push(x, y, z); guv.push(z, x); gw.push(0, 1); sh.push(1);
+    if (D) y -= groove * clamp(0.5 - at(x, z) * 2.2, 0, 1);   // light = board top, dark = gap (down only)
+    pos.push(x, y, z); if (V) guv.push(x, z); else guv.push(z, x); gw.push(0, 1); sh.push(1);
   }
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
   // sides + bottom: a plain box shell (shade darker), uv planar (z, y) / (x, y)

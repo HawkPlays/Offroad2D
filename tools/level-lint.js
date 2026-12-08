@@ -112,6 +112,9 @@ export function lintLevel(id, lv, ctx) {
   // wood bark variant (visual only): `wood` is 'a' | 'b' and only on wood logs
   const wb = (lv.logs || []).map((l, i) => [l, i]).filter(([l]) => l.wood != null && (!['a', 'b'].includes(l.wood) || /rock|stone|boulder/.test(l.surface || '')));
   add('wood', !wb.length, wb.map(([l, i]) => `log ${i}: wood ${JSON.stringify(l.wood)}`).join(', ') || `${(lv.logs || []).filter(l => l.wood).length} set`);
+  // bridge plank pack (visual only, GL deck + approach slabs): every bridge names its `wood`, 'brown' | 'grey' (never picked by the renderer)
+  const bw = (lv.bridges || []).map((b, i) => [b, i]).filter(([b]) => !['brown', 'grey'].includes(b.wood));
+  add('bridge-wood', !bw.length, bw.map(([b, i]) => `bridge ${i}: wood ${JSON.stringify(b.wood)}`).join(', ') || `${(lv.bridges || []).length} bridges`);
   // ---- design kit
   const Z = lv.zones || [];
   const split = Z.some(z => z.side === 'L') && Z.some(z => z.side === 'R');

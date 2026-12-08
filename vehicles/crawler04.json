@@ -1,7 +1,7 @@
 {
   "name": "V8 Truggy",
   "paint": { "body": "#c3262a", "bed": "#a51f23", "frame": "#1c1d21", "trim": "#c9cdd3", "accent": "#16171a" },
-  "look": { "style": "truggy", "tyreArt": "truggy", "tube": ["bed"], "links": 4, "tread": { "lugs": 14, "kind": "block" }, "rim": "#c3c7cd",
+  "look": { "style": "truggy", "tyreArt": "truggy", "tube": ["bed"], "links": 4, "tread": { "lugs": 14, "kind": "block" }, "rim": "#a9844f", "rimFinish": "bronze",
             "coil": { "spring": "#c9ccd2", "body": "#202226" } },
   "sound": { "profile": "barracuda" },
   "chassis": {

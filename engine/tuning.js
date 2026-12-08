@@ -42,6 +42,11 @@ export const TUNING = {
       // night: light floor (x albedo: never pure black), fresnel rim light, headlight spill on the front tyres (x night share)
       wheelSeg: 96, shoulder: 0.16, bulge: 0.022, lugDepth: 0.05, rimInset: 0.075, blobTyre: 0.35, blobTyreNight: 0.7,
       tyreNight: { floor: 0.06, rim: '#6f86a8', rimI: 0.5, lamp: '#ffe9c0', lampI: 0.55 },
+      // rims (truck look.rimFinish, colour look.rim): metalness / roughness per finish; reflections from a small per-atmosphere
+      // environment map built from its sky (renderer-gl _env: PMREM, rims only, the ground is not lit by it), x envI
+      rimFinish: { paint: { metal: 0.15, rough: 0.36 }, matte: { metal: 0, rough: 0.74 }, gunmetal: { metal: 0.85, rough: 0.4 },
+        bronze: { metal: 1, rough: 0.34 }, alloy: { metal: 1, rough: 0.26 } },
+      rimEnv: { day: 1, dusk: 1, overcast: 1, night: 1.4, showroom: 1 },
       // log variety: second-bark patch weight cap (mixed barks)
       barkMix: 0.75,
       logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)

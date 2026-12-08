@@ -1,7 +1,7 @@
 {
   "name": "Crawler 01",
   "paint": { "body": "#5f6e3d", "bed": "#56653a", "frame": "#26282a", "trim": "#34372f" },
-  "look": { "style": "jeep", "links": 4, "tread": { "lugs": 14, "kind": "lug", "depth": 0.05 }, "rim": "#566438",
+  "look": { "style": "jeep", "links": 4, "tread": { "lugs": 14, "kind": "lug", "depth": 0.05 }, "rim": "#d6d9dc", "rimFinish": "paint",
             "coil": { "spring": "#3d4232", "body": "#22252a" } },
   "chassis": {
     "mass": 1400,
