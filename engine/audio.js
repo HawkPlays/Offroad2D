@@ -12,7 +12,7 @@
 //            clinks while running hot at low rev / light gas (faded out once revved). Synth fallbacks.
 //   tyres  : per-surface loops (stones / gravel / squelch / wood / shallow + deep wading) whose rate, filter, gain follow
 //            wheel tread speed + slip; synth pink/brown slip scrub stays underneath (full level as fallback)
-//   impacts: synth tyreThud (suspension spike; impact_thud.mp3 unused: sub + click = tinny), metal_thud_1/2 (chassis bottom-out), heavy_boulder_thud (boulder / hard
+//   impacts: synth tyreThud (suspension spike; the old impact_thud.mp3 was removed: sub + click = tinny), metal_thud_1/2 (chassis bottom-out), heavy_boulder_thud (boulder / hard
 //            rock strike), water splash 1/2 (wheel / chassis entering water), metal_scrape loop (chassis sliding)
 //   winch  : synth ratchet click per CLICK_M reeled + stick-slip cable creak (always synth); winch_snap on break
 //   failure: engine_misfire on overheat / stall / misfire coughs, axle_break on axle snap, metal crunch when
@@ -710,7 +710,7 @@ export function createAudio(opts = {}) {
     noiseBurst(g.brown, t, 0.45 * len, (body ? 0.8 : 0.45) * hitGain(k, 0.2, 1), [['lowpass', (body ? 260 : 160) + 260 * k, 0.6]]);
   }
   /** Tyre landing on dirt: sine body + 2nd harmonic + brown-noise thump, all < ~1 kHz (no click, audible on small
-   *  speakers). Replaces impact_thud.mp3 (sub boom + 5 kHz click = hollow tin can on phones). gain = busy duck. */
+   *  speakers). Replaced impact_thud.mp3 (removed; sub boom + 5 kHz click = hollow tin can on phones). gain = busy duck. */
   function tyreThud(k, gain = 1) {
     const t = ctx.currentTime, len = (0.16 + 0.22 * k) * jitter(0.1), f0 = (75 + 40 * k) * jitter(0.1);
     const peak = hitGain(k, 0.16, 0.85) * gain, att = 0.014 - 0.008 * k;

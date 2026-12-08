@@ -1,7 +1,7 @@
 # Audio (`engine/audio.js`, imports only tuning.js)
 
 ## Files
-- `sfx/engine` (engine takes, crank, cooldown; per-truck overrides `sfx/engine/<id>/`), `sfx/vehicle` (gears, suspension, metal, axle, winch), `sfx/terrain` (tyre rolls, mud, water, boulder, pebbles), `sfx/ambient` (birds, wind; unused yet), `sfx/ui` (fail / finish jingles). `SFX` / `ENGINE_PROFILES` paths are relative to `sfx/`. New mp3 / ogg go into the right subfolder.
+- `sfx/engine` (engine takes, crank, cooldown; per-truck overrides `sfx/engine/<id>/`), `sfx/vehicle` (gears, suspension, metal, axle, winch), `sfx/terrain` (tyre rolls, mud, water, boulder), `sfx/ambient` (birds, wind; unused yet), `sfx/ui` (fail / finish jingles). `SFX` / `ENGINE_PROFILES` paths are relative to `sfx/`. New mp3 / ogg go into the right subfolder.
 
 ## API
 - `createAudio({context?})` → `{preload(id, cfg), unlock(), update(v, dt, cfg.engine), setVehicle(id, cfg), reset(), setMuted, setVolumes({master, engine, world, ui}), jingle('fail'|'finish', userMute), stageFade(k), handoff(s), horn(on, cut?), impact(f), shift(kind, e), steerClick, setEngineOpts, samples, voices, destroy}`.
