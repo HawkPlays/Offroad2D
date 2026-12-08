@@ -16,7 +16,7 @@
 - `engine/vehicle.js` truck, drivetrain, hardcore rules, steering (drivetrain.md, steering-trail.md).
 - `engine/tuning.js` `TUNING` = the single tuning object (physics-tuning.md).
 - `engine/renderer.js`, `fx.js`, `lights.js`, `spotter.js`, `rough.js` (renderer.md).
-- `engine/render-math.js` shared render geometry + camera framing (both renderers + tests); `engine/renderer-gl.js` WebGL prototype, `?r=gl` (renderer-gl.md).
+- `engine/render-math.js` shared render geometry + camera framing (both renderers + tests); `engine/renderer-gl.js` WebGL renderer, the default (`?r=canvas` = 2D fallback; renderer-gl.md).
 - `engine/save.js`, `runrules.js`, `actions.js` (no DOM; save.md).
 - `engine/hud.js`, `icons.js`, `haptics.js`, `tilt.js`, `wheels.js` (ui.md).
 - `engine/audio.js` (audio.md).
@@ -35,7 +35,7 @@
 - Draws ≤ 60 fps (`frameCap || 60`, −6 ms slack: 120 Hz = every 2nd vsync). No render interpolation, so faster only judders.
 - Vsync snap: dt within ±2.5 ms·n of n/60 → exactly 2n base steps; accumulator clamped (no hitches at speed).
 - Frame dt ≤ `TUNING.sim.maxFrameDt` 0.05. Tab visible again = clock restart (no catch-up).
-- `frame` wraps `frameBody`: with `?fps=1` the stutter log (`engine/stutter.js`) gets begin / end per drawn frame (steps, physics ms, draw ms, contacts); level load (`start`) pre-warms the renderer + audio (renderer-gl.md).
+- `frame` wraps `frameBody`: while the FPS overlay is on (DEBUG / `?fps=1`) the stutter log (`engine/stutter.js`) gets begin / end per drawn frame (steps, physics ms, draw ms, contacts); level load (`start`) pre-warms the renderer + audio (renderer-gl.md).
 
 ## Run flow
 - Finish = `x > level.finish.x` (+ `audio.jingle('finish')`). FINISH panel NEXT › = same truck, next manifest level (greyed on the last; key N).

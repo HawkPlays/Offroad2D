@@ -1,5 +1,8 @@
 # Audio (`engine/audio.js`, imports only tuning.js)
 
+## Files
+- `sfx/engine` (engine takes, crank, cooldown; per-truck overrides `sfx/engine/<id>/`), `sfx/vehicle` (gears, suspension, metal, axle, winch), `sfx/terrain` (tyre rolls, mud, water, boulder, pebbles), `sfx/ambient` (birds, wind; unused yet), `sfx/ui` (fail / finish jingles). `SFX` / `ENGINE_PROFILES` paths are relative to `sfx/`. New mp3 / ogg go into the right subfolder.
+
 ## API
 - `createAudio({context?})` → `{preload(id, cfg), unlock(), update(v, dt, cfg.engine), setVehicle(id, cfg), reset(), setMuted, setVolumes({master, engine, world, ui}), jingle('fail'|'finish', userMute), stageFade(k), handoff(s), horn(on, cut?), impact(f), shift(kind, e), steerClick, setEngineOpts, samples, voices, destroy}`.
 - `preload` runs at page load without a gesture: suspended context + samples + that truck's engine files decoded. `unlock()` on the first gesture (`window.OffroadNativeAudio.createContext()` if present).
@@ -7,7 +10,7 @@
 - Showroom: `stageFade(k)` parade gain (floor 0.04); `handoff(1.8)` crossfades old engine loops via a ghost gain.
 
 ## Engine
-- `ENGINE_PROFILES` + `VEHICLE_PROFILE`: 01 jeep thar_jeep_driving; 02 charger v8 idle + brcuda rev loop; 03 rally = rpm-indexed LOOP BANK from new_rev.mp3; 04 barracuda idle/rev + roar; 05 Fango = rally bank at `sound.rate` 1.12. JSON `sound {profile}`. `sfx/<id>/engine_*.mp3` overrides, `VOICES[id]`.
+- `ENGINE_PROFILES` + `VEHICLE_PROFILE`: 01 jeep thar_jeep_driving; 02 charger v8 idle + brcuda rev loop; 03 rally = rpm-indexed LOOP BANK from new_rev.mp3; 04 barracuda idle/rev + roar; 05 Fango = rally bank at `sound.rate` 1.12. JSON `sound {profile}`. `sfx/engine/<id>/engine_*.mp3` overrides, `VOICES[id]`.
 - Sections `[file, a, b]` looped in place (`sliceLoop`). Rev rate = idle rate / `revPitch`.
 - Loop bank: note F = f_idle·rate·(rpm/idle)^pitchExp picks two entries, equal-power log-pitch crossfade; entries = 3 s `textureLoop`s grain-stitched at load (random phase-aligned grains, avoids audible repeats).
 - `profile.roar` [file,a,b] + `roarRate`: held-gas loop, equal-power handoff from idle when gas > .7 & rpm share > .3.

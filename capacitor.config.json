@@ -1,5 +1,8 @@
 {
   "appId": "com.lockthediff.game",
   "appName": "LOCK THE DIFF",
-  "webDir": "www"
+  "webDir": "www",
+  "android": {
+    "webContentsDebuggingEnabled": true
+  }
 }

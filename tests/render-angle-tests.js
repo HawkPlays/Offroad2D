@@ -77,7 +77,7 @@ try {
     const rig = rigs[0], scoopRig = /"style":\s*"(truggy|buggy)"/.test(fs.readFileSync(path.join(ROOT, 'vehicles', rig + '.json'), 'utf8'));
     const LP = `const L = await import('/tests/render-live-page.js');`;
     const boot = async level => {
-      await send('Page.navigate', { url: `${base}/index.html?vehicle=${rig}&cam=2.5d&atmo=day${level ? '&level=' + level : ''}` }); await sleep(3000);
+      await send('Page.navigate', { url: `${base}/index.html?r=canvas&vehicle=${rig}&cam=2.5d&atmo=day${level ? '&level=' + level : ''}` }); await sleep(3000);
       for (let k = 0; k < 600; k++) { let ok = false; try { ok = await evalJs('!!(window.offroad && window.offroad.renderer && window.offroad.car)'); } catch (_) {} if (ok) break; await sleep(300); }
       return evalJs(`(async()=>{ ${LP} L.install(); return L.setDpr(${LIVE_DPR}); })()`, 120000);
     };
@@ -126,7 +126,7 @@ try {
     if (!globalThis.__hooked) await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__O2D_TEST = { pitch: 0, roll: 0, atmo: "night", lamps: true, masks: true };' });
     globalThis.__hooked = true;
     const load = async level => {
-      await send('Page.navigate', { url: `${base}/index.html?vehicle=${rig}&cam=${cam}&atmo=night${level ? '&level=' + level : ''}` });
+      await send('Page.navigate', { url: `${base}/index.html?r=canvas&vehicle=${rig}&cam=${cam}&atmo=night${level ? '&level=' + level : ''}` });
       dbg('navigated', rig, cam); await sleep(2500);
       // no START: the start-screen build is enough; freeze the game loop as soon as it exists (physics headless ~700 ms/frame would starve us)
       for (let k = 0; k < 600; k++) { let ok = false; try { ok = await evalJs('!!(window.offroad && window.offroad.renderer && window.offroad.car)'); } catch (_) {} if (ok) { dbg('ready after', k); break; } await sleep(200); }

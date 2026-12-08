@@ -1105,6 +1105,25 @@ const LINT_DATA = { manifest: MANIFEST, fallback: FALLBACK_MANIFEST, levels: LEV
 test('lint: manifest mirror, trucks, strings, every MANIFEST level (tools/level-lint.js)', ['content', 'lint'], check => {
   for (const r of LINT.lintAll(LINT_DATA)) check(`${r.scope}: ${r.rule}`, r.ok, r.detail);
 });
+const FS_ = await import('node:fs');
+test('lint: every sfx file named in engine/audio.js exists (sfx/<category>/...)', ['content', 'lint'], check => {
+  const src = FS_.readFileSync(new URL('../engine/audio.js', import.meta.url), 'utf8');
+  const refs = [...new Set([...src.matchAll(/'([a-z]+\/[\w.-]+\.(?:mp3|ogg))'/g)].map(m => m[1]))];
+  check('audio.js names >= 30 sample paths', refs.length >= 30, refs.length);
+  for (const f of refs) check(`sfx/${f}`, FS_.existsSync(new URL('../sfx/' + f, import.meta.url)));
+  const loose = FS_.readdirSync(new URL('../sfx/', import.meta.url)).filter(f => /\.(mp3|ogg|wav)$/.test(f));
+  check('no loose samples in sfx/ root', loose.length === 0, loose.join(','));
+});
+test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels)', ['content', 'lint'], check => {
+  const base = new URL('../assets/gl/', import.meta.url), man = JSON.parse(FS_.readFileSync(new URL('manifest.json', base), 'utf8'));
+  let n = 0;
+  for (const [k, e] of Object.entries(man)) for (const key of ['file', 'normal', 'disp']) if (e && e[key]) {
+    n++; check(`${k}.${key} ${e[key]}`, /^(sky|layers|ground|rock|wood|wheels)\/[\w.-]+$/.test(e[key]) && FS_.existsSync(new URL(e[key], base)));
+  }
+  check('manifest lists >= 50 files', n >= 50, n);
+  const loose = FS_.readdirSync(base).filter(f => /\.(webp|bin|png)$/.test(f));
+  check('no loose files in assets/gl root', loose.length === 0, loose.join(','));
+});
 test('lint: every rule fires on a bad fixture (and the clean level passes)', ['content', 'lint'], check => {
   const ctx = { vehicles: VEHICLES, strings: STRINGS, icons: ICONS_C, vehicleIds: Object.keys(VEHICLES) }, base = LEVELS.level02;
   const rows = lv => LINT.lintLevel('fx', lv, ctx), fails = (lv, rule) => rows(lv).filter(r => !r.ok).map(r => r.rule).includes(rule);
@@ -3054,6 +3073,30 @@ test('webgl detail (headless, art + displacement): boulders, wood logs, rock-str
   check('dense rock faces exist; their rim strip (faceTop) is undisplaced', W.f[0] > 50 && W.f[1] === 0);
   check('bridge deck top: never above the physics plank, grooves ≤ disp.groove', W.d[0] > 100 && W.d[1] <= 1e-6 && W.d[2] >= -TUNING.render.gl.disp.groove - 1e-6);
   check('tyre tread: never past the physics radius, crown within −7 %', W.ty[0] > 500 && W.ty[1] <= 1e-6 && W.ty[2] >= TOL.lo - 1e-6);
+});
+// regression: "Cannot read properties of undefined (reading 'array') at _chunkY" (draw): with art, a rock-wall chunk's dense face
+// geometry (_rockFace) has no uv / colour; the rut re-shape in draw (ruts dug near the truck, or reset on respawn / tow) re-ran
+// _chunkY on it. Each level: drive a moment, then the same rut re-shape on every chunk (dense ones included) + a respawn-style rut reset.
+test('webgl ruts re-shape (headless, art): draw re-shapes the chunks near the truck after ruts change (driving, respawn / tow reset) without throwing, rock-wall chunks included', ['render', 'smoke'], check => {
+  let dense = 0;
+  for (const id of Object.keys(LEVELS)) {
+    const lv = LEVELS[id], phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
+    const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
+    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    dense += G.chunks.filter(c => c.dense).length;
+    let err = null;
+    try {
+      run(phys, 0.3, () => {});
+      const dyn = phys.getDynamic(), v = car.getState();
+      for (const c of G.chunks) {                                          // the truck beside each chunk, ruts just changed
+        G._rutDirty = true; G._rutT = 1;
+        G.draw({ vehicle: { ...v, x: (c.x0 + c.x1) / 2 }, dyn, dt: 1 / 60, cam: '2.5D' });
+      }
+      G._rutDirty = true; G._rutT = 1; G.draw({ vehicle: v, dyn: { ...dyn, ruts: { ...dyn.ruts, ver: dyn.ruts.ver + 1 } }, dt: 1 / 60, cam: '2.5D' });   // respawn / tow: new rut version
+    } catch (e) { err = e; }
+    check(`${id}: rut re-shape draws`, !err, err && String(err.stack || err).split('\n').slice(0, 2).join(' '));
+  }
+  check('some level has a dense rock-wall chunk (the case that threw)', dense > 0, dense);
 });
 test('webgl physics coverage (headless): every physics body and every fixture of every level has a visual (terrain chunk, log mesh, bridge plank instance + posts, rock polygon, chassis + tyres), with and without art', ['render', 'smoke'], check => {
   for (const withArt of [false, true]) for (const id of Object.keys(LEVELS)) {

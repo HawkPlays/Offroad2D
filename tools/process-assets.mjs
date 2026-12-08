@@ -13,6 +13,10 @@ import path from 'node:path';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const RAW = path.join(ROOT, 'assets/raw'), OUT = path.join(ROOT, 'assets/gl');
+// assets/gl subfolder by type (manifest file / normal / disp paths are relative to assets/gl and include it)
+const SUB = n => /^sky_/.test(n) ? 'sky' : /^bg_/.test(n) ? 'layers' : /^wheel_/.test(n) ? 'wheels'
+  : /^tex_(log|plank)/.test(n) ? 'wood' : /^tex_(boulder)/.test(n) ? 'rock' : 'ground';
+const rel = (n, suf) => `${SUB(n)}/${n}${suf}`, outp = (n, suf) => { fs.mkdirSync(path.join(OUT, SUB(n)), { recursive: true }); return path.join(OUT, rel(n, suf)); };
 const args = process.argv.slice(2), arg = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
 const ONLY = arg('--only') ? new Set(arg('--only').split(',')) : null, PREVIEW = arg('--preview');
 
@@ -312,11 +316,11 @@ function processOne(file, name, kind) {
     const S = Math.min(SIZE.wheel, pot(2 * R) > 2 * R * 1.2 ? pot(2 * R) / 2 : pot(2 * R)); im = resize(im, S, S);
     normalOut = heightNormal(im, false, 7.0);
   }
-  const out = path.join(OUT, name + '.webp');
+  const out = outp(name, '.webp');
   saveWebp(im, out, QUAL[kind], alpha);
   if (PREVIEW) { fs.mkdirSync(PREVIEW, { recursive: true }); const pv = kind === 'sky' || kind === 'wheel' ? im : roll(im, im.w >> 1, kind === 'tex' ? im.h >> 1 : 0); savePng(resize(pv, Math.min(1024, pv.w), Math.round(pv.h * Math.min(1024, pv.w) / pv.w)), path.join(PREVIEW, name + '.png')); }
-  Object.assign(meta, { file: name + '.webp', w: im.w, h: im.h, alpha, bytes: fs.statSync(out).size });
-  if (normalOut) { meta.normal = name + '_n.webp'; meta.bytesN = saveNormal(normalOut, path.join(OUT, meta.normal)); }
+  Object.assign(meta, { file: rel(name, '.webp'), w: im.w, h: im.h, alpha, bytes: fs.statSync(out).size });
+  if (normalOut) { meta.normal = rel(name, '_n.webp'); meta.bytesN = saveNormal(normalOut, outp(name, '_n.webp')); }
   for (const k in seams) meta['seam' + k.toUpperCase()] = +seams[k].toFixed(2);
   report.push([name, meta]);
   return meta;
@@ -408,7 +412,7 @@ function processPbr(zip, name, o) {
   const out = { w: TEXS, h: TEXS, d: new Float32Array(4 * n) };            // normal x, y + roughness, opaque
   for (let i = 0; i < n; i++) { out.d[4 * i] = N.d[4 * i]; out.d[4 * i + 1] = N.d[4 * i + 1]; out.d[4 * i + 2] = A.d[4 * i + 1]; out.d[4 * i + 3] = 1; }
   flatten(D);
-  const fc = path.join(OUT, name + '.webp'), fnrm = path.join(OUT, name + '_n.webp');
+  const fc = outp(name, '.webp'), fnrm = outp(name, '_n.webp');
   saveWebp(D, fc, 88, false);
   // normals: near-lossless (cwebp -near_lossless 60: ~46 dB, 30 % smaller than lossless; lossy WebP = 4:2:0 chroma = 19-28 dB on
   // x / y, unusable); ffmpeg lossless if cwebp is missing
@@ -416,7 +420,7 @@ function processPbr(zip, name, o) {
   const cw = spawnSync('cwebp', ['-quiet', '-lossless', '-near_lossless', '60', '-z', '6', png, '-o', fnrm]);
   if (cw.status !== 0) ff([...raw(out), '-frames:v', '1', '-c:v', 'libwebp', '-lossless', '1', '-compression_level', '6', '-pix_fmt', 'bgra', fnrm], bytes(out));
   let rm = 0; for (let i = 0; i < n; i++) rm += A.d[4 * i + 1] / n;
-  Object.assign(meta, { file: name + '.webp', normal: name + '_n.webp', w: TEXS, h: TEXS, alpha: false, lf: +lowFreq(D).toFixed(3),
+  Object.assign(meta, { file: rel(name, '.webp'), normal: rel(name, '_n.webp'), w: TEXS, h: TEXS, alpha: false, lf: +lowFreq(D).toFixed(3),
     mean: o.mean, rough: +rm.toFixed(2), bytes: fs.statSync(fc).size, bytesN: fs.statSync(fnrm).size,
     seamX: +seamRatio(D, 'x').toFixed(2), seamY: +seamRatio(D, 'y').toFixed(2), seamNX: +seamRatio(out, 'x').toFixed(2), seamNY: +seamRatio(out, 'y').toFixed(2) });
   if (PREVIEW) { fs.mkdirSync(PREVIEW, { recursive: true }); savePng(resize(roll(D, TEXS >> 1, TEXS >> 1), 512, 512), path.join(PREVIEW, name + '.png')); }
@@ -432,7 +436,7 @@ function saveDisp(H, name, src) {
   for (let y = 0; y < DISP; y++) for (let x = 0; x < DISP; x++) { let m = 0; for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) m += H.d[4 * ((y * S + j) * TEXS + x * S + i)]; o[y * DISP + x] = m / (S * S); }
   const q = [...o].sort((a, b) => a - b), lo = q[Math.floor(q.length * 0.01)], hi = q[Math.floor(q.length * 0.99)];
   const b = Buffer.alloc(DISP * DISP); for (let i = 0; i < b.length; i++) b[i] = Math.round(Math.min(1, Math.max(0, (o[i] - lo) / Math.max(1e-6, hi - lo))) * 255);
-  const f = name + '_disp.bin'; fs.writeFileSync(path.join(OUT, f), b);
+  const f = rel(name, '_disp.bin'); fs.writeFileSync(outp(name, '_disp.bin'), b);
   let m = 0; for (const v of b) m += v / b.length;
   const sr = seamRatio({ w: DISP, h: DISP, d: Float32Array.from({ length: 4 * DISP * DISP }, (_, i) => (i & 3) === 3 ? 1 : b[i >> 2] / 255) }, 'x');
   return { disp: f, dispSrc: src, dispN: DISP, dispMean: +(m / 255).toFixed(3), dispSeamX: +sr.toFixed(2), bytesD: b.length };
@@ -477,7 +481,7 @@ for (const [f, name, kind] of MAP) {
   if (kind === 'tread') { const h0 = im.h; im = cropMargins(im); m.aspect = +(m.aspect * h0 / im.h).toFixed(3); im = resize(im, SIZE.tread, pot(SIZE.tread / m.aspect));
     saveWebp(im, file, QUAL.tread, false); m.seamX = +seamRatio(im, 'x').toFixed(2); m.h = im.h; m.bytes = fs.statSync(file).size; }
   if (kind === 'wheel') { m.hollow = false; m.hole = 0.58; }
-  m.normal = name + '_n.webp'; m.bytesN = saveNormal(heightNormal(im, kind === 'tread', kind === 'tread' ? 4.5 : 7.0), path.join(OUT, m.normal));
+  m.normal = rel(name, '_n.webp'); m.bytesN = saveNormal(heightNormal(im, kind === 'tread', kind === 'tread' ? 4.5 : 7.0), outp(name, '_n.webp'));
   console.log(`${name.padEnd(18)} upgraded from the committed WebP (${m.w}x${m.h}${kind === 'tread' ? ', aspect ' + m.aspect : ''}, normal ${(m.bytesN / 1024).toFixed(0)} KB)`);
 }
 for (const [k, name, o] of PBR) {
@@ -488,9 +492,9 @@ for (const [k, name, o] of PBR) {
 for (const k of Object.keys(man)) if (man[k] && man[k].file && !fs.existsSync(path.join(OUT, man[k].file))) delete man[k];   // removed outputs
 man.skyMap = { day: 'sky_day', dusk: 'sky_dusk', overcast: 'sky_overcast', night: 'sky_night' };
 fs.writeFileSync(manPath, JSON.stringify(man, null, 1) + '\n');
-let tot = 0; for (const f of fs.readdirSync(OUT)) if (/\.(webp|bin)$/.test(f)) tot += fs.statSync(path.join(OUT, f)).size;
+const all = fs.readdirSync(OUT, { recursive: true }).filter(f => /\.(webp|bin)$/.test(f)); let tot = 0; for (const f of all) tot += fs.statSync(path.join(OUT, f)).size;
 console.log('sky per atmosphere: ' + Object.entries(man.skyMap).map(([a, s]) => `${a} -> ${s}`).join(', '));
-console.log(`assets/gl total: ${(tot / 1024).toFixed(0)} KB (${fs.readdirSync(OUT).filter(f => f.endsWith('.webp')).length} WebP)`);
+console.log(`assets/gl total: ${(tot / 1024).toFixed(0)} KB (${all.filter(f => f.endsWith('.webp')).length} WebP)`);
 // limit: 1.3; alpha layers 2.0 (the neighbour mean is tiny over smooth mist / clear sky, so the ratio overstates; check the preview)
 const bad = [...report, ...PBR.filter(e => man[e[1]]).map(e => [e[1], man[e[1]]])].filter(([, m]) => Math.max(m.seamX || 0, m.seamY || 0, m.seamNX || 0, m.seamNY || 0) > (m.kind === 'layer' ? 2 : 1.3));
 if (bad.length) { console.log('SEAM FAIL: ' + bad.map(([n]) => n).join(', ')); process.exitCode = 1; }

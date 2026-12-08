@@ -1,4 +1,4 @@
-// engine/audio.js — Web Audio sound: recorded .mp3 samples from ./sfx/ (fetched + decoded on unlock()) layered over a
+// engine/audio.js — Web Audio sound: recorded .mp3 samples from ./sfx/{engine,vehicle,terrain,ui,ambient}/ (fetched + decoded on unlock()) layered over a
 // procedural synth that is ALSO the fallback for any sample that is missing / fails to decode. Standalone: imports
 // only tuning.js (pure data) and consumes ONLY the plain data returned by Vehicle.getState(). No physics / canvas / HUD code.
 //
@@ -69,14 +69,14 @@ SLIP.water = { lo: 500, hi: 1300, q: 0.5, pink: 0.6, brown: 0.9, gain: 0.45 };
 
 // ---- recorded samples ---------------------------------------------------------------------------
 const SFX = {
-  crank: 'engine_crank.mp3', idle: 'engine_idle.mp3', misfire: 'engine_misfire.mp3', axle: 'axle_break.mp3',
-  winchSnap: 'winch_snap.mp3', stones: 'tyre_stones_roll.mp3', gravel: 'tyre_gravel_roll.mp3', mud: 'wet_squelch.mp3',
-  wood: 'tyre_wood.mp3', shallow: 'river_shallow_wading.mp3', deep: 'river_deep_wading.mp3',
-  splashBig: 'water-splash_1.mp3', splashSmall: 'water_splash_2.mp3',
-  gear1: 'gear_shift_1.mp3', gear2: 'gear_shift_2.mp3', gear3: 'gear_shift_3.mp3', gearFail: 'gear_shift_fail.mp3',
-  cooldown: 'clicking_eng_cooldown.mp3', squeak: 'susp_squeak.mp3', groan: 'metallic_groan.mp3', spring: 'metal_spring.mp3',
-  boulder: 'heavy_boulder_thud.mp3', metal1: 'metal_thud_1.mp3', metal2: 'metal_thud_2.mp3', scrape: 'metal_scrape.mp3',
-  fail1: '90s_laugh_fail.mp3', fail2: 'laugh_fail_a.mp3', fail3: 'laugh_fail_b.mp3', finish: 'level_finish.mp3',   // jingles (api.jingle)
+  crank: 'engine/engine_crank.mp3', idle: 'engine/engine_idle.mp3', misfire: 'engine/engine_misfire.mp3', axle: 'vehicle/axle_break.mp3',
+  winchSnap: 'vehicle/winch_snap.mp3', stones: 'terrain/tyre_stones_roll.mp3', gravel: 'terrain/tyre_gravel_roll.mp3', mud: 'terrain/wet_squelch.mp3',
+  wood: 'terrain/tyre_wood.mp3', shallow: 'terrain/river_shallow_wading.mp3', deep: 'terrain/river_deep_wading.mp3',
+  splashBig: 'terrain/water-splash_1.mp3', splashSmall: 'terrain/water_splash_2.mp3',
+  gear1: 'vehicle/gear_shift_1.mp3', gear2: 'vehicle/gear_shift_2.mp3', gear3: 'vehicle/gear_shift_3.mp3', gearFail: 'vehicle/gear_shift_fail.mp3',
+  cooldown: 'engine/clicking_eng_cooldown.mp3', squeak: 'vehicle/susp_squeak.mp3', groan: 'vehicle/metallic_groan.mp3', spring: 'vehicle/metal_spring.mp3',
+  boulder: 'terrain/heavy_boulder_thud.mp3', metal1: 'vehicle/metal_thud_1.mp3', metal2: 'vehicle/metal_thud_2.mp3', scrape: 'vehicle/metal_scrape.mp3',
+  fail1: 'ui/90s_laugh_fail.mp3', fail2: 'ui/laugh_fail_a.mp3', fail3: 'ui/laugh_fail_b.mp3', finish: 'ui/level_finish.mp3',   // jingles (api.jingle)
 };
 const JINGLES = { fail: ['fail1', 'fail2', 'fail3'], finish: ['finish'] };
 // continuous loops: filter type, cutoff f0 -> f1 (Hz), q, gain, `full` tread m/s for top level / rate, rate r0 + rk * k
@@ -131,7 +131,7 @@ const expLerp = (f0, f1, k) => f0 * Math.pow(f1 / f0, k < 0 ? 0 : k > 1 ? 1 : k)
 // rise to redline, lp = idle-loop cutoff x, q, gain = sample level x, synth = synth level x under the sample, order =
 // synth firing order (Hz = rpm/60 x order), synthLp / sub = synth lowpass x / sub-octave level, crank / misfire = rates.
 // A vehicle JSON may add `sound {}` with any of these (+ `files {idle, crank, misfire}` relative to sfx/); otherwise
-// sfx/<vehicleId>/engine_idle.mp3 etc. are used when present (then rate 1: that truck's own recording).
+// sfx/engine/<vehicleId>/engine_idle.mp3 etc. are used when present (then rate 1: that truck's own recording).
 const ENGINE_SFX = ['idle', 'crank', 'misfire'];
 const VOICE_DEFAULT = { rate: 1, rpmExp: 0.55, maxRate: 2.8, lp: 1, q: 0.7, gain: 1, synth: 1, order: 3, synthLp: 1, sub: 1, crank: 1, misfire: 1 };
 export const VOICES = {
@@ -154,38 +154,38 @@ export function voiceFor(id, cfg = {}) {
 // A vehicle picks one by id (VEHICLE_PROFILE) or with `sound { profile: 'name' | {inline} | null }` in its JSON (legacy
 // inline `{file, idle: [a, b], drive?, driveRef?, rev?}` still works).
 export const CRANKS = {
-  'engine_crank.mp3': { loop: [0.08, 1.7], catch: [1.72, 3.26] },
+  'engine/engine_crank.mp3': { loop: [0.08, 1.7], catch: [1.72, 3.26] },
   // v2: starter engages 0.08, pulses every ~0.1 s (loop trough -> trough), fires 1.97; the tail is still loud at the file end
   // so it fades over `release` s under the incoming idle loop. start = first-play offset (before the loop section)
-  'v8_plymouth_barcuda_crank_v2.mp3': { start: 0.08, loop: [0.38, 1.84], catch: [1.95, 2.77], release: 0.4 },
+  'engine/v8_plymouth_barcuda_crank_v2.mp3': { start: 0.08, loop: [0.38, 1.84], catch: [1.95, 2.77], release: 0.4 },
 };
 // Backfire / overrun pops (new_rev_bf.mp3): [file, [[a, b] s, ...]] -- on a lift-off from high rpm, 1-3 random takes
-const BF_POPS = ['new_rev_bf.mp3', [[1.84, 2.0], [2.03, 2.2], [2.76, 2.93], [3.03, 3.2], [4.78, 4.96], [5.35, 5.55]]];
+const BF_POPS = ['engine/new_rev_bf.mp3', [[1.84, 2.0], [2.03, 2.2], [2.76, 2.93], [3.03, 3.2], [4.78, 4.96], [5.35, 5.55]]];
 export const ENGINE_PROFILES = {
   // rpm-indexed loop bank (no baked-in revs repeat): each entry [file, a, b, f0 Hz (, f1 Hz: swept -> pitch-flattened)];
   // the audible rpm picks the two entries around its note and crossfades them (equal power, log pitch), each played at
   // note / f0. new_rev.mp3: idle 0-0.75 s, then rev sweeps -- only the turning points (steady pitch) + one flattened stretch
-  rally:     { bank: [['new_rev.mp3', 0.08, 0.7, 39.6], ['new_rev.mp3', 8.8, 9.05, 78.5], ['new_rev.mp3', 3.2, 3.44, 90.5],
-                      ['new_rev.mp3', 4.9, 5.2, 149, 135], ['new_rev.mp3', 4.1, 4.33, 196]],
-               pitchExp: 0.87, pops: BF_POPS, crank: 'engine_crank.mp3',
+  rally:     { bank: [['engine/new_rev.mp3', 0.08, 0.7, 39.6], ['engine/new_rev.mp3', 8.8, 9.05, 78.5], ['engine/new_rev.mp3', 3.2, 3.44, 90.5],
+                      ['engine/new_rev.mp3', 4.9, 5.2, 149, 135], ['engine/new_rev.mp3', 4.1, 4.33, 196]],
+               pitchExp: 0.87, pops: BF_POPS, crank: 'engine/engine_crank.mp3',
                voice: { rate: 1, rpmExp: 0.87, maxRate: 1.5, lp: 1.2, q: 0.8, gain: 1.25, synth: 0.45, sub: 1.2, floor: 0.98, lpIdle: 0.4 } },   // sport 4-cyl buggy: idle floor 0.5 -> 0.98 (~+6 dB) + brighter idle filter (lpIdle), roar unchanged
-  jeep:      { idle: ['thar_jeep_driving.mp3', 16.4, 19.8], rev: ['thar_jeep_driving.mp3', 3.0, 6.2], revPitch: 1.4,
-               crank: 'engine_crank.mp3', voice: { rate: 1, rpmExp: 0.5, maxRate: 2.2, lp: 1.1, q: 0.8, gain: 1.15, synth: 0.6 } },  // utility jeep
-  charger:   { idle: ['v8_dodge_chrgr_idle.mp3', 5.6, 9.4], rev: ['v8_plymth_brcuda_rev.mp3', 0.1, 2.4], revPitch: 1.52, revGain: 0.7, revLoop: false,  // 48 / 73 Hz
+  jeep:      { idle: ['engine/thar_jeep_driving.mp3', 16.4, 19.8], rev: ['engine/thar_jeep_driving.mp3', 3.0, 6.2], revPitch: 1.4,
+               crank: 'engine/engine_crank.mp3', voice: { rate: 1, rpmExp: 0.5, maxRate: 2.2, lp: 1.1, q: 0.8, gain: 1.15, synth: 0.6 } },  // utility jeep
+  charger:   { idle: ['engine/v8_dodge_chrgr_idle.mp3', 5.6, 9.4], rev: ['engine/v8_plymth_brcuda_rev.mp3', 0.1, 2.4], revPitch: 1.52, revGain: 0.7, revLoop: false,  // 48 / 73 Hz
                // (its own rev file is a string of blips -- looped under held gas it pulsed; it stays as the stab flare)
-               flare: ['v8_dodge_chrgr_rev.mp3', 1.5, 2.45], crank: 'v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS,
+               flare: ['engine/v8_dodge_chrgr_rev.mp3', 1.5, 2.45], crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS,
                // held full gas: the V8 roar loop pitched DOWN (big-block, slower firing) and pushed hard -- the idle-solo alone
                // sounded thin for a 2.6 t mud truck at full rpm (playtest r7)
-               roar: ['v8_plymth_brcuda_roar.mp3', 0.03, 0.5], roarRate: [0.8, 0.9], roarXf: 0.07, roarGain: 1.5,
+               roar: ['engine/v8_plymth_brcuda_roar.mp3', 0.03, 0.5], roarRate: [0.8, 0.9], roarXf: 0.07, roarGain: 1.5,
                voice: { rate: 1, rpmExp: 0.6, maxRate: 2.6, lp: 0.9, q: 1.0, gain: 1.05, synth: 0.9, sub: 1.6 } },  // heavy V8 bogger
-  barracuda: { idle: ['v8_plymth_brcuda_idle.mp3', 0.5, 7.5], rev: ['v8_plymth_brcuda_rev.mp3', 0.1, 2.4], revPitch: 1.0, revLoop: false,  // 74 / 73 Hz
+  barracuda: { idle: ['engine/v8_plymth_brcuda_idle.mp3', 0.5, 7.5], rev: ['engine/v8_plymth_brcuda_rev.mp3', 0.1, 2.4], revPitch: 1.0, revLoop: false,  // 74 / 73 Hz
                // roar: floored gas at high rpm loops the bright top of the rev take (2.92–3.58 s: centroid ~1 kHz vs ~300 Hz in
                // the 0.1–2.4 s stretch -- the 'highest' note, ~3rd–4th second) at ~native rate, so it holds while the pedal does
                // roar: held floored gas loops v8_plymth_brcuda_roar.mp3 = the two loud, steady stretches of the player-cut
                // rev2 take (0.63-0.92 + 1.40-1.67 s, the -20 dB flutter at ~1.3 s skipped, crossfaded + levelled), ~native rate.
                // A gas stab plays rev2's build-up (0-0.66 s) as the flare intro; the loop takes over as it ends (roarIntro)
-               roar: ['v8_plymth_brcuda_roar.mp3', 0.03, 0.5], roarRate: [0.97, 1.03], roarXf: 0.07, roarIntro: true,
-               flare: ['v8_plymth_brcuda_rev2.mp3', 0.0, 0.66], crank: 'v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS,
+               roar: ['engine/v8_plymth_brcuda_roar.mp3', 0.03, 0.5], roarRate: [0.97, 1.03], roarXf: 0.07, roarIntro: true,
+               flare: ['engine/v8_plymth_brcuda_rev2.mp3', 0.0, 0.66], crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS,
                voice: { rate: 1, rpmExp: 0.55, maxRate: 2.3, lp: 1.0, q: 0.9, gain: 0.95, synth: 0.7 } },
 };
 /** Legacy single-file inline profile {file, idle: [a, b], drive?, driveRef?, rev?} -> split-section form. */
@@ -426,7 +426,7 @@ export function hornGraph(ac, H, dest, d = 1) {
  * @param opts { volume = 0.8, muted = false, context?, sfxBase?, samples = true }   context = inject an (Offline)
  *   AudioContext for tests; sfxBase = URL of the sample folder (default ../sfx/ next to engine/); samples false = synth only
  * @returns { unlock(), update(vehicleState, dt, engineCfg), shift(kind, info?), reset(), setMuted(bool), muted, ctx, samples, destroy() }
- *   setVehicle(id, vehicleCfg)  per-truck engine voice (VOICES preset / auto / cfg.sound {}) + sfx/<id>/ overrides
+ *   setVehicle(id, vehicleCfg)  per-truck engine voice (VOICES preset / auto / cfg.sound {}) + sfx/engine/<id>/ overrides
  *   samples   { loaded: [names], failed: [names], total }  (loading starts on the first unlock()); voices = debug gains
  *   unlock()  call from a user gesture (tap / key): creates + resumes the AudioContext. Safe to call repeatedly.
  *   update()  once per rendered frame with Vehicle.getState(); engineCfg = { idleRpm, redlineRpm }.
@@ -553,12 +553,12 @@ export function createAudio(opts = {}) {
         .catch(() => { smp.failed.push(name); });
     }
   }
-  /** Per-truck engine sample overrides: sound.files {name: file} or sfx/<id>/engine_*.mp3 (missing = shared sample). */
+  /** Per-truck engine sample overrides: sound.files {name: file} or sfx/engine/<id>/engine_*.mp3 (missing = shared sample). */
   function loadOverrides(id) {
     if (!id || ov[id] || opts.samples === false || typeof fetch !== 'function') return;
     const o = ov[id] = {}, files = voice.files || {};
     for (const name of ENGINE_SFX) {
-      const url = sfxBase + (files[name] || `${id}/${SFX[name]}`);
+      const url = sfxBase + (files[name] || SFX[name].replace('engine/', `engine/${id}/`));
       fetch(url).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status)))).then(decode)
         .then(b => { if (g) o[name] = name === 'idle' ? seamlessLoop(ctx, b) : b; })
         .catch(() => {});

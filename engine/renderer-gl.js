@@ -345,7 +345,9 @@ export class RendererGL {
     const L = new THREE.TextureLoader(), an = this.gl.capabilities.getMaxAnisotropy(), G = TUNING.render.gl;
     const tyres = TYRE_ART.flatMap(k => { const s = k ? '_' + k : ''; return ['wheel_face' + s, 'wheel_tread' + s, 'wheel_face' + s + '_n', 'wheel_tread' + s + '_n']; });
     const names = ['sky_day', 'sky_dusk', 'sky_overcast', 'sky_night', ...LAYER_ART, ...tyres, ...TEX_CLASSES.flatMap(c => ['tex_' + c, 'tex_' + c + '_n'])];
-    const get = n => L.loadAsync(ART + n + '.webp').then(t => {
+    // manifest paths (assets/gl/<type>/...): name -> file, name_n -> that entry's normal
+    const fileOf = (man, n) => { const e = man[n.replace(/_n$/, '')]; const f = e && (n.endsWith('_n') && !man[n] ? e.normal : e.file); if (!f) throw new Error('asset not in manifest: ' + n); return f; };
+    const get = (man, n) => L.loadAsync(ART + fileOf(man, n)).then(t => {
       if (this.stutter) this.stutter.note('tex ' + n);
       const nrm = n.endsWith('_n');                                    // normal xy + roughness: data, no sRGB decode
       t.colorSpace = nrm ? THREE.NoColorSpace : THREE.SRGBColorSpace;
@@ -355,7 +357,7 @@ export class RendererGL {
     // displacement maps (*_disp.bin, DISP² bytes): applied once to meshes at build (gl-detail.js), never per frame
     const disp = man => Promise.all(DISP_CLASSES.map(c => { const e = man['tex_' + c]; return e && e.disp ? fetch(ART + e.disp).then(r => r.arrayBuffer()).then(b => [c, dispMap(new Uint8Array(b), e.dispN)]) : [c, null]; }))
       .then(L => Object.fromEntries(L.filter(e => e[1])));
-    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), ...names.map(get)])).then(([man, D, ...tx]) => {
+    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), ...names.map(n => get(man, n))])).then(([man, D, ...tx]) => {
       const T = {}; names.forEach((n, i) => { T[n] = tx[i]; });
       for (const n of LAYER_ART) T[n].wrapS = THREE.RepeatWrapping;
       for (const n of names) if (n.startsWith('tex_') || n.startsWith('wheel_tread')) T[n].wrapS = T[n].wrapT = THREE.RepeatWrapping;
@@ -523,11 +525,13 @@ export class RendererGL {
   /** Roughness scale of a surface (wet / slick < 1: shinier under the sun). */
   _rough(name) { const W = TUNING.render.gl.wet; for (const k in W) if ((name || '').includes(k)) return W[k]; return 1; }
   /** Shared ground material for texture classes a -> b (gl-ground.js; one shader program for all). */
+  /** Ground material of classes a / b (cached); tri = triplanar (rocks, faces), 'steep' = trail top (world projections on the
+   *  near-vertical sides of zone steps / blocks, top uv elsewhere). */
   _gmat(a, b, tri = false) {
-    const key = a + '|' + b + (tri ? '|tri' : ''); let m = this._gmats.get(key);
+    const key = a + '|' + b + (tri ? '|' + (tri === 'steep' ? 'steep' : 'tri') : ''); let m = this._gmats.get(key);
     if (!m) {
-      const G = TUNING.render.gl, M = G.texM, K = G.nrmK, nk = ((K[a] ?? 1) + (K[b] ?? 1)) / 2;   // per-class strength (weak maps lifted)
-      m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: G.nrm * nk * (tri ? 1.2 : 1), tri }); this._gmats.set(key, m);
+      const G = TUNING.render.gl, M = G.texM, K = G.nrmK, nk = ((K[a] ?? 1) + (K[b] ?? 1)) / 2, T3 = tri === true;   // per-class strength (weak maps lifted)
+      m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: G.nrm * nk * (T3 ? 1.2 : 1), tri: T3, steep: tri === 'steep' }); this._gmats.set(key, m);
       if (this.stutter) this.stutter.note('mat ' + key);
     }
     return m;
@@ -553,7 +557,7 @@ export class RendererGL {
     const L = blend && blend.side < 0 ? blend.h.surface : g.surface, R = blend && blend.side > 0 ? blend.h.surface : g.surface;
     const c = { g, i0, i1, nz, geo, fgeo, nf: this.zf.length, blend, sL: L, sR: R, x0: g.base[i0][0], x1: g.base[i1][0] };
     if (this.art) {
-      c.mesh = new THREE.Mesh(geo, this._gmat(surfClass(L)[0], surfClass(R)[0]));
+      c.mesh = new THREE.Mesh(geo, this._gmat(surfClass(L)[0], surfClass(R)[0], 'steep'));
       c.fmesh = new THREE.Mesh(fgeo, this._gmat(faceClass(L), faceClass(R)));
     } else { c.mesh = new THREE.Mesh(geo, this.topMat); c.fmesh = new THREE.Mesh(fgeo, this.faceMat); }
     const col = geo.attributes.color.array, tmp = new THREE.Color(), T = this.terrain.trail, rim = T.rim ?? 2.85;
@@ -650,9 +654,12 @@ export class RendererGL {
   }
   _chunkY(c) {
     const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, zs = this.zs, zf = this.zf, nz = c.nz, nf = c.nf;
-    const P = c.geo.attributes.position.array, U = c.geo.attributes.uv.array, FP = c.fgeo.attributes.position.array, FU = c.fgeo.attributes.uv.array, FC = c.fgeo.attributes.color.array;
-    const art = this.art, arc = this._arcOf(c.g), GU = art && c.geo.attributes.guv.array, FG = art && c.fgeo.attributes.guv.array;
-    const fA = art && c.fgeo.attributes.gcA.array, fB = art && c.fgeo.attributes.gcB.array;
+    // a dense rock-wall face (_rockFace: built once, ground attributes only, no uv / colour) is skipped below: never read it here
+    // (it threw "reading 'array'" when ruts re-shaped the chunks near the truck at a rock wall: driving, respawn / tow)
+    const P = c.geo.attributes.position.array, U = c.geo.attributes.uv.array, FA = c.dense ? null : c.fgeo.attributes;
+    const FP = FA && FA.position.array, FU = FA && FA.uv.array, FC = FA && FA.color.array;
+    const art = this.art, arc = this._arcOf(c.g), GU = art && c.geo.attributes.guv.array, FG = art && FA && FA.guv.array;
+    const fA = art && FA && FA.gcA.array, fB = art && FA && FA.gcB.array;
     for (let i = c.i0; i <= c.i1; i++) {
       const x = c.g.base[i][0], ii = i - c.i0;
       for (let j = 0; j < nz; j++) {

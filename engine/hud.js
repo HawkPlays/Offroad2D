@@ -754,8 +754,9 @@ export function createHud(root, handlers = {}) {
   // camera toggle: icon shows the live mode (2.5D oblique cube <-> flat 2D square)
   state.cam = handlers.cam === '2D' ? '2D' : '2.5D';
   const camT = tile('cam', 'camera 2.5D / 2D (C)', 'cam3', () => setCam(state.cam === '2D' ? '2.5D' : '2D'));
-  const setCam = m => { state.cam = m; setIcon(camT.el, m === '2D' ? 'cam2' : 'cam3'); camT.el.classList.toggle('on', m === '2.5D'); handlers.onCam?.(m); };
-  setCam(state.cam);
+  const camFixed = handlers.camToggle === false;                 // WebGL renderer: 2.5D only (no flat 2D mode), tile hidden
+  const setCam = m => { if (camFixed) m = '2.5D'; state.cam = m; setIcon(camT.el, m === '2D' ? 'cam2' : 'cam3'); camT.el.classList.toggle('on', m === '2.5D'); handlers.onCam?.(m); };
+  setCam(state.cam); if (camFixed) camT.el.style.display = 'none';
   const nextSpot = () => setUi('spot', SPOT_UI[(SPOT_UI.indexOf(ui.spot) + 1) % SPOT_UI.length]);
   const spotT = tile('spot', 'spotter view: auto / on / off (O)', 'eye', nextSpot);
   const setOption = (id, v) => {
