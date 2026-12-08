@@ -1,7 +1,7 @@
 {
   "name": "Mega Bogger",
   "paint": { "body": "#e46f1c", "bed": "#d4641a", "frame": "#1f2023", "trim": "#2a2b2f" },
-  "look": { "style": "bogger", "links": 4, "tread": { "lugs": 10, "kind": "paddle", "depth": 0.09 }, "rim": "#3a3b3f",
+  "look": { "style": "bogger", "tyreArt": "bogger", "links": 4, "tread": { "lugs": 10, "kind": "paddle", "depth": 0.09 }, "rim": "#3a3b3f",
             "coil": { "spring": "#d8dade", "body": "#1d1e22" } },
   "chassis": {
     "mass": 2300,

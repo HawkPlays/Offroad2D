@@ -46,6 +46,7 @@
     import { mergeManifest } from './engine/manifest.js';
     import { setStrings } from './engine/strings.js';
     import { createImpactFx } from './engine/fx.js';
+    import { createStutter } from './engine/stutter.js';
     import { Save } from './engine/save.js';
     import { RunRules, parOf, fuelTarget, runGoals, goalBits } from './engine/runrules.js';
     import { ControlLocks, allowedRigs, pickRig, startSelection, fuelRef } from './engine/levelx.js';
@@ -85,6 +86,19 @@
     // ?fps=1: frame-rate overlay (debug; text refreshed 2x / s): fps, frame ms (avg / worst), renderer, GL draw calls + triangles
     const fpsBox = q.get('fps') === '1' ? Object.assign(document.body.appendChild(document.createElement('div')), { id: 'fpsBox' }) : null;
     if (fpsBox) fpsBox.style.cssText = 'position:fixed;left:50%;top:2px;transform:translateX(-50%);z-index:99;pointer-events:none;font:600 12px monospace;color:#fff;background:rgba(0,0,0,0.55);padding:2px 6px;border-radius:4px;white-space:pre';
+    // stutter log (with the overlay): frames slower than ~25 ms + what happened in them (engine/stutter.js); COPY = clipboard
+    const stut = fpsBox ? createStutter({ info: { ua: navigator.userAgent } }) : null, FS = { steps: 0, physMs: 0, drawMs: 0, ran: false };
+    if (stut) {
+      renderer.stutter = stut;
+      const d0 = renderer.draw.bind(renderer); renderer.draw = f => { const t = performance.now(); d0(f); FS.drawMs += performance.now() - t; };
+      const b = Object.assign(document.body.appendChild(document.createElement('button')), { id: 'fpsCopy', textContent: '⧉ LOG' });
+      b.style.cssText = 'position:fixed;left:50%;top:24px;transform:translateX(-50%);z-index:99;font:600 12px monospace;color:#fff;background:rgba(0,0,0,0.65);border:1px solid #fff6;border-radius:4px;padding:3px 8px';
+      b.addEventListener('pointerup', e => {
+        e.stopPropagation(); const txt = stut.text(), ok = () => { b.textContent = '✓ COPIED ' + stut.rows.length; setTimeout(() => { b.textContent = '⧉ LOG'; }, 1500); };
+        const fall = () => { const t = Object.assign(document.body.appendChild(document.createElement('textarea')), { value: txt }); t.select(); try { document.execCommand('copy'); ok(); } catch (_) {} t.remove(); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(ok, fall); else fall();
+      });
+    }
     const fpsM = { t0: 0, n: 0, worst: 0, last: 0 };
     const fpsTick = now => {
       if (!fpsBox) return;
@@ -93,7 +107,7 @@
       if (!fpsM.t0) fpsM.t0 = now;
       if (now - fpsM.t0 < 500) return;
       const ms = (now - fpsM.t0) / fpsM.n, g = renderer.stats ? renderer.stats() : null;
-      fpsBox.textContent = `${Math.round(1000 / ms)} fps  ${ms.toFixed(1)} / ${fpsM.worst.toFixed(0)} ms  ${renderer.kind || '2d'} x${renderer.dpr.toFixed(2)}${g ? `  ${g.calls} dc ${Math.round(g.tris / 1000)}k tri` : ''}`;
+      fpsBox.textContent = `${Math.round(1000 / ms)} fps  ${ms.toFixed(1)} / ${fpsM.worst.toFixed(0)} ms  ${renderer.kind || '2d'} x${renderer.dpr.toFixed(2)}${g ? `  ${g.calls} dc ${Math.round(g.tris / 1000)}k tri` : ''}${stut ? `  slow ${stut.n}` : ''}`;
       fpsM.t0 = now; fpsM.n = 0; fpsM.worst = 0;
     };
     // AUTO graphics result per device (resolution step + ceiling, lite scenery, 30 fps cap): next launch starts there
@@ -146,6 +160,9 @@
       renderer.setLevel({ ...phys.getStatic(), logDefs: level.logs || [], bridges: level.bridges || [] });   // logDefs: boulder vs log; bridges: posts, ropes, rivers
       hud.setRig(cfg);                                              // per-rig steering wheel art (look.style) + badge tint
       renderer.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });   // optional JSON paint {body, bed, frame, trim, accent} + render-only look {}
+      // pre-warm: every material / shader / texture / mesh buffer drawn once offscreen (GL), every one-shot sample played once silent
+      const pw = renderer.prewarm ? renderer.prewarm(phys.getDynamic()) : 0, pa = audio.prewarm ? audio.prewarm() : 0;
+      if (stut) { stut.note(`level load + prewarm (${pw} gl, ${pa} snd)`); Object.assign(stut.info, { renderer: renderer.kind || '2d', dpr: renderer.dpr, level: cur.level, truck: cur.vehicle, atmo: renderer.atmoName }); }
     }
     // RESET tap = FIELD REPAIR kit: recover (flipped / stuck / off the edge) + heal TUNING.run.heal of body / shock / axle-stress damage
     // (a snapped shaft stays: respawn mends it). TUNING.run.kitMax (2) uses per run, kept across respawns; at 0 the tap does nothing.
@@ -341,13 +358,19 @@
       if (avg > PHYS_BUDGET || t - pm.log > 10000) { console.log(`[physics] ${avg.toFixed(2)} ms/frame avg, ${pm.max.toFixed(2)} max (budget ${PHYS_BUDGET} ms)${avg > PHYS_BUDGET ? ' OVER BUDGET' : ''}`); pm.log = t; }
       pm.avg = avg; pm.peak = pm.max; pm.sum = 0; pm.n = 0; pm.max = 0; pm.t0 = t;
     }
-    function frame(now) {
+    function frame(now) {                                           // frame + stutter log (slow frames with their events)
+      FS.ran = false; FS.steps = 0; FS.physMs = 0; FS.drawMs = 0;
+      frameBody(now);
+      if (stut && FS.ran) stut.end({ now, end: performance.now(), steps: FS.steps, physMs: FS.physMs, drawMs: FS.drawMs, contacts: phys ? phys.world.m_contactCount | 0 : 0,
+        scene: running ? (paused ? 'pause' : 'run') : 'menu' });
+    }
+    function frameBody(now) {
       requestAnimationFrame(frame);
       // frame pacing: never draw faster than 60 (physics is fixed 1/60 s with no render interpolation, so 90/120 Hz
       // screens only alternated 0 / 1 steps = judder); AUTO last resort caps 30 (skip callbacks; dt spans the skipped ones)
       const cap = renderer.frameCap || 60;
       if (now - last < 1000 / cap - 6) return;                      // -6 ms: 120 Hz -> every 2nd vsync, 90 Hz still draws each one
-      fpsTick(now);
+      fpsTick(now); FS.ran = true; if (stut) stut.begin(now);
       let dt = Math.min(TUNING.sim.maxFrameDt, (now - last) / 1000); last = now;   // frame dt clamp (0.05 s): a hitch slows the sim, never explodes it
       // vsync snap: rAF timestamps wobble around 16.7 ms; unsnapped the step accumulator sometimes ran 1 then 3 steps =
       // a visible hitch at speed. Within ±2.5 ms per frame of a whole number of 1/60 s frames -> exactly 2 base steps (120 Hz) each
@@ -405,7 +428,7 @@
 
       const pt0 = performance.now();
       const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/120 s steps (2 world sub-steps each), frame dt clamped (frozen behind LEVEL FAILED)
-      physLog(performance.now() - pt0);                            // physics ms per frame (budget PHYS_BUDGET 4 ms)
+      physLog(FS.physMs = performance.now() - pt0); FS.steps = steps;   // physics ms per frame (budget PHYS_BUDGET 4 ms)
       for (const e of phys.events.splice(0)) {
         if (e.type === 'fell-off' && !failed && !finished) failed = { at: phys.time, x: e.x, side: e.side, shown: false };
         if (e.type === 'bridge-break') broke = { y: e.y, x: e.x };
@@ -484,10 +507,10 @@
     }
     requestAnimationFrame(frame);
     // hidden tab: rAF stops; on return restart the frame clock (no catch-up burst) and drop any partial step
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); if (phys) phys.accumulator = 0; } });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); if (phys) phys.accumulator = 0; if (stut) stut.skip(); } });
 
     for (const type of ['pointerup', 'keydown']) addEventListener(type, () => { if (running) audio.unlock(); });   // re-resume after interruptions
-    window.offroad = { get phys() { return phys; }, get car() { return car; }, get physMs() { return { ema: pm.ema, avg: pm.avg, peak: pm.peak }; }, renderer, hud, audio, menu, manifest };   // console debugging
+    window.offroad = { stutter: stut, get phys() { return phys; }, get car() { return car; }, get physMs() { return { ema: pm.ema, avg: pm.avg, peak: pm.peak }; }, renderer, hud, audio, menu, manifest };   // console debugging
   </script>
 </body>
 </html>

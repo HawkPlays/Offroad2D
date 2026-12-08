@@ -6,7 +6,7 @@
   "trim": "#2a2b30"
  },
  "look": {
-  "style": "buggy",
+  "style": "buggy", "tyreArt": "buggy",
   "tube": [
    "cab"
   ],

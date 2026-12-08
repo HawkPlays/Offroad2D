@@ -1,7 +1,7 @@
 {
   "name": "Fango GT",
   "paint": {"body": "#6b2bbd", "bed": "#5d24a6", "frame": "#1b1b20", "trim": "#18181c", "accent": "#e6e6ec"},
-  "look": {"style": "wedge", "tube": [], "links": 4, "tread": {"lugs": 14, "kind": "lug", "depth": 0.06}, "rim": "#c9a227", "beadlock": false, "coil": {"spring": "#e6e6ec", "body": "#2a2a30"}},
+  "look": {"style": "wedge", "tyreArt": "fango", "tube": [], "links": 4, "tread": {"lugs": 14, "kind": "lug", "depth": 0.06}, "rim": "#c9a227", "beadlock": false, "coil": {"spring": "#e6e6ec", "body": "#2a2a30"}},
   "chassis": {"mass": 1500, "inertia": 1900, "com": [-0.05, -0.08], "friction": 0.45, "restitution": 0.05, "shapes": [
     {"kind": "frame", "points": [[-2.15, -0.12], [2.1, -0.12], [2.3, 0.08], [2.22, 0.2], [-2.22, 0.2], [-2.3, 0.04]]},
     {"kind": "hood", "points": [[0.6, 0.2], [2.25, 0.2], [2.3, 0.3], [0.72, 0.6]]},

@@ -181,16 +181,23 @@ export function zoomStep(S, v, dt) {
 export function camFollow(S, v, pitch, dt, anchors, viewW, viewH, an0, z3 = 0) {
   const cam = S.cam, Cc = TUNING.fx.camera, cdt0 = clamp(dt || 0, 0, 0.05);
   pitch = clamp(pitch, -0.6, 0.6);
-  const bk = (v.speed || 0) < -0.4 ? 1 : 0;
+  const R = v.gear === 'R', bk = R || (v.speed || 0) < -0.4 ? 1 : 0;
   S._revK = (S._revK || 0) + (bk - (S._revK || 0)) * (1 - Math.exp(-cdt0 / Cc.revTau));
-  let tx = v.x + lookAhead(v.speed) - Cc.lookBase * S._revK + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
-  {                                                                 // winch framing: bias the look toward the anchor (fx.anchorLook)
-    const A = winchAnchor(v, anchors);
-    S._ancK = (S._ancK || 0) + ((A ? 1 : 0) - (S._ancK || 0)) * Math.min(1, cdt0 * Cc.anchorRate);
+  // reverse (R selected or rolling back): the look-ahead swings behind the truck (lookBase back, eased by revTau)
+  let tx = v.x + lookAhead(v.speed) - 2 * Cc.lookBase * S._revK + z3 * C30, ty = v.y + 0.3 + 1.6 * Math.sin(pitch) - z3 * S30;
+  {                                                                 // winch framing: a capped nudge toward the anchor (fx.anchorLook)
+    // R: only an anchor behind the truck pulls the look (backward); ahead of it the look stays behind. The weight ramps linearly
+    // at anchorRate /s and is applied through smoothstep (eases in AND out); the nudge is capped (anchorCapX / Y m, soft
+    // tanh): the anchor may stay off screen, the camera never re-centres on it
+    let A = winchAnchor(v, anchors, R);
+    if (A && R && A.x > v.x) A = null;
+    const k0 = S._ancK || 0, step = cdt0 * Cc.anchorRate;
+    S._ancK = A ? Math.min(1, k0 + step) : Math.max(0, k0 - step);
     if (A) S._ancA = A;
     if (S._ancK > 1e-3 && S._ancA) {
       const d = anchorLook(tx, ty, v.x, v.y, S._ancA.x, S._ancA.y, viewW, viewH, an0 ? an0[0] : 0.46, an0 ? an0[1] : 0.5, Cc);
-      tx += d[0] * S._ancK; ty += d[1] * S._ancK;
+      const k = S._ancK * S._ancK * (3 - 2 * S._ancK), cap = (x, c) => c * Math.tanh(x / c);
+      tx += cap(d[0], Cc.anchorCapX) * k; ty += cap(d[1], Cc.anchorCapY) * k;
     }
   }
   let seated = false;

@@ -33,15 +33,15 @@ export function lookAhead(speed, C = TUNING.fx.camera) {
 }
 
 /** Anchor the camera should frame (winch in use = the hooked anchor; else the nearest anchor ahead within rope reach of the
- *  drum), or null. v = vehicle getState(), anchors = [{x, y}]. */
-export function winchAnchor(v, anchors) {
+ *  drum; back = behind it, for R), or null. v = vehicle getState(), anchors = [{x, y}]. */
+export function winchAnchor(v, anchors, back = false) {
   const W = v && v.winch;
   if (!W) return null;
   if (W.attached) return { x: W.ax, y: W.ay };
   let best = null, bd = Infinity;
   for (const a of anchors || []) {
     const d = Math.hypot(a.x - W.mx, a.y - W.my);
-    if (d <= W.maxLength && a.x > v.x - 1 && d < bd) { bd = d; best = a; }
+    if (d <= W.maxLength && (back ? a.x < v.x + 1 : a.x > v.x - 1) && d < bd) { bd = d; best = a; }
   }
   return best;
 }

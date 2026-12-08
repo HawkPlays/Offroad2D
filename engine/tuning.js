@@ -28,8 +28,22 @@ export const TUNING = {
       // surface change); normal strength; roughness scale per surface-name part (wet / slick shine); trail-top berm shade; front
       // face: face shade (x the top), dark lip strip (shade, depth m), fade to faceDark by faceFade m; boulder radial jitter
       // (fraction of r), underside seated this far into the drawn ground; contact-shadow blob opacity (rock / truck); sun shadow map (px, half span m, bias, normal bias)
-      texM: { dirt: 2.0, gravel: 1.6, mud: 2.4, rock: 3.0, clay: 2.4, grassdirt: 2.0, boulder: 1.6, log1: 1.2, log2: 1.2 },
+      texM: { dirt: 2.0, gravel: 1.6, mud: 2.4, rock: 3.0, clay: 2.4, grassdirt: 2.0, boulder: 1.6, log1: 1.2, log2: 1.2, plank_h: 2.0, plank_v: 1.25 },
       aniso: 8, blendM: 1.2, nrm: 1.0,
+      // normal strength per class (x nrm): the processed maps differ in mean tilt (boulder 0.12, log1 0.11, planks 0.06 vs mud
+      // 0.28): weak ones are lifted toward ~0.2 so no surface reads flat
+      nrmK: { dirt: 1.4, rock: 1.2, boulder: 1.7, log1: 1.8, log2: 1.0, plank_h: 2.6, plank_v: 2.6, gravel: 1.0, mud: 0.9, clay: 0.9, grassdirt: 1.0 },
+      // displacement (assets/gl/*_disp.bin, gl-detail.js; once at build): amplitude (m) off the contact zone; the contact zone
+      // (tyre / chassis) stays within gl-detail TOL (−7 % / +2 % of the physics radius); faceTop: no displacement this far (m)
+      // below the rim (the edge lip is physics), full by faceFull; plank board gaps cut down ≤ groove m (deck top never rises)
+      disp: { boulder: 0.07, log: 0.022, face: 0.16, faceTop: 0.22, faceFull: 0.7, lump: 0.05, groove: 0.012 },
+      // tyres (gl-wheel.js): around segments, shoulder (fraction of width), sidewall bulge (m), lug groove depth (fraction of r,
+      // ≤ the −7 % tolerance), rim dish sunk inside the sidewall (m); contact darkening blob per tyre (day / night opacity);
+      // night: light floor (x albedo: never pure black), fresnel rim light, headlight spill on the front tyres (x night share)
+      wheelSeg: 96, shoulder: 0.16, bulge: 0.022, lugDepth: 0.05, rimInset: 0.075, blobTyre: 0.35, blobTyreNight: 0.7,
+      tyreNight: { floor: 0.06, rim: '#6f86a8', rimI: 0.5, lamp: '#ffe9c0', lampI: 0.55 },
+      // log variety: second-bark patch weight cap (mixed barks)
+      barkMix: 0.75,
       logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)
       wet: { slick: 0.42, ford: 0.5, mud: 0.78 }, berm: 0.86,
       faceK: 0.64, lipK: 0.4, lipH: 0.07, faceFade: 4.5, faceDark: 0.3, boulderJit: 0.035, seatIn: 0.02, blobRock: 0.55, blobTruck: 0.62,
@@ -37,7 +51,10 @@ export const TUNING = {
       // parallax layers far -> near: [parallax, top, height (fractions of the view height), haze at the top, haze at the foot,
       // foot darkening]; near bushes: small for their depth (a ~1.5 m bush 40+ m back), foot sinks into shade
       layers: [[0.03, 0.06, 0.40, 0.16, 0.5], [0.07, 0.17, 0.34, 0.1, 0.42], [0.14, 0.33, 0.16, 0.02, 0.12, 0.35]],
-      wheelSeg: 32, shoulder: 0.14 },
+      // vertical parallax: a layer moves down the screen by (camera y − level mid height) x ppm x parallax x layerVy when the
+      // camera climbs (far layers less); under the art's foot the layer continues as a hazy base (layerBase layer heights to
+      // full haze, opaque): no bottom edge ever shows
+      layerVy: 1.0, layerBase: 0.6 },
     pitchGain: 1.2,     // render only: body pitch relative to the axle line is drawn x this (physics angle unchanged)
     lockKickPx: 2,      // lock engage: camera kick (CSS px) ...
     lockKickS: 0.08,    // ... over this many seconds
@@ -236,8 +253,9 @@ export const TUNING = {
   fx: {
     camera: { lag: 0.15, zeta: 1, lookBase: 2.0, revTau: 0.6, lookSpeed: 0.35, lookMax: 3, shakeMax: 0.6,
       // winch framing: winch in use or an anchor within rope reach -> look-ahead biased so the anchor is on screen (margin m from
-      // the screen edge; the truck keeps truckMargin m from the other edge); eased in / out at anchorRate /s
-      anchorMargin: 1.5, truckMargin: 2.5, anchorRate: 2.5 },
+      // the screen edge; the truck keeps truckMargin m from the other edge); weight ramps at anchorRate /s through smoothstep
+      // (ease in + out); the nudge is soft-capped at anchorCapX / anchorCapY m (tanh): a gentle nudge, never a re-centre
+      anchorMargin: 1.5, truckMargin: 2.5, anchorRate: 1.6, anchorCapX: 2.2, anchorCapY: 1.0 },
     impact: { minGap: 0.08,
       bump:  { refV: 3,   refI: 300, minK: 0.1, trauma: 0.42, dust: 7, snd: 'bump',  vib: 'thump', vibK: 0.9 },
       droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },

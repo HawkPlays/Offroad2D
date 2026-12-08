@@ -1,6 +1,7 @@
 // engine/gl-ground.js — WebGL ground look (no DOM): surface classes, the blended two-class PBR ground material (trail top, front
 // face, boulders), the boulder mesh built from its physics shape, the contact-shadow blob texture. Used by renderer-gl.js.
 import * as THREE from './vendor/three.mjs';
+import { triDisp } from './gl-detail.js';
 
 /** Trail-top texture class per surface name (first regex hit); ref = the class's reference colour (the surface the processed
  *  texture stands for as-is): another surface of the class is tinted by gradeHex(its colour) / gradeHex(ref). */
@@ -15,7 +16,7 @@ export const SURF_TEX = [
 export const surfClass = n => SURF_TEX.find(c => c[1].test(n || 'dirt'));
 /** Front-face texture class under a top surface: rock under rock / scree, gravel under gravel (ford), dirt under the rest. */
 export const faceClass = n => (/scree/.test(n || '') ? 'rock' : (c => (c === 'rock' || c === 'gravel' ? c : 'dirt'))(surfClass(n)[0]));
-export const TEX_CLASSES = ['dirt', 'mud', 'rock', 'gravel', 'clay', 'grassdirt', 'boulder', 'log1', 'log2'];
+export const TEX_CLASSES = ['dirt', 'mud', 'rock', 'gravel', 'clay', 'grassdirt', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v'];
 
 const VERT_PARS = `attribute vec2 guv; attribute vec3 gcA; attribute vec3 gcB; attribute vec2 gw;
 varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw;`;
@@ -43,13 +44,15 @@ const FRAG_ROUGH = `vec4 nA = texture2D(gNrmA, uA), nB = texture2D(gNrmB, uB);
 const FRAG_NORMAL = `{ vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
   normal = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy))))); }`;
 
-// triplanar (box-projected) variant for boulders: object-space position / normal in metres (no swimming when a boulder moves,
+// triplanar variant for boulders, rock-strip stones and rock faces: object-space position / normal in metres (no swimming when a boulder moves,
 // no stretching on the rounded ends); colour + roughness blended by |n|^4; normals: UDN blend of the 3 projections, object ->
 // view through the object axes in view space (vertex varyings)
 const TRI_VERT = `varying vec3 vOP; varying vec3 vON; varying vec3 vTX; varying vec3 vTY; varying vec3 vTZ;`;
 const TRI_VERT_MAIN = `vOP = position; vON = normal; vTX = normalMatrix * vec3(1.0, 0.0, 0.0); vTY = normalMatrix * vec3(0.0, 1.0, 0.0); vTZ = normalMatrix * vec3(0.0, 0.0, 1.0);`;
 const TRI_FRAG = `varying vec3 vOP; varying vec3 vON; varying vec3 vTX; varying vec3 vTY; varying vec3 vTZ;`;
-const TRI_MAP = `vec3 tN = normalize(vON), bw = pow(abs(tN), vec3(4.0)); bw /= bw.x + bw.y + bw.z;
+// blend weights: a soft triplanar blend (|n| − 0.2, cubed, normalised): the projections cross-fade over ~35 deg around each
+// box edge instead of the hard |n|^4 seams of a box projection, while a flat face still takes one projection only
+const TRI_MAP = `vec3 tN = normalize(vON), bw = pow(max(abs(tN) - 0.2, 0.0), vec3(3.0)); bw /= bw.x + bw.y + bw.z + 1e-5;
   vec2 ux = vOP.zy * gScA, uy = vOP.xz * gScA, uz = vOP.xy * gScA, uA = uz; float gB = 0.0;
   vec3 tc = texture2D(gMapA, ux).rgb * bw.x + texture2D(gMapA, uy).rgb * bw.y + texture2D(gMapA, uz).rgb * bw.z;
   vec3 td = texture2D(gMapA, ux * 2.7 + 0.31).rgb * bw.x + texture2D(gMapA, uy * 2.7 + 0.53).rgb * bw.y + texture2D(gMapA, uz * 2.7 + 0.17).rgb * bw.z;
@@ -116,7 +119,7 @@ export function boulderGeometry(r, z0, z1, seed, o = {}) {
   const NA = o.seg || 40, span = Math.max(0.1, z1 - z0), jit = o.jit ?? 0.035, S = seed % 1000 + 1;
   const E0 = Math.min(span * 0.3, 0.45, r * (0.35 + 0.2 * hash(S, 1))), E1 = Math.min(span * 0.3, 0.45, r * (0.35 + 0.2 * hash(S, 2)));   // ends ≤ 0.45 m
   const p0 = 3 + 2 * hash(S, 3), p1 = 3 + 2 * hash(S, 4);     // superellipse power: > 2 = blunter than a pill
-  const Z = [], NZm = Math.max(2, Math.round((span - E0 - E1) / 0.1));
+  const Z = [], NZm = Math.max(2, Math.round((span - E0 - E1) / (o.dz || 0.1)));
   for (let k = 0; k <= 7; k++) Z.push(z0 + E0 * (1 - Math.cos(k / 7 * Math.PI / 2)));
   for (let k = 1; k < NZm; k++) Z.push(z0 + E0 + (span - E0 - E1) * k / NZm);
   for (let k = 7; k >= 0; k--) Z.push(z1 - E1 * (1 - Math.cos(k / 7 * Math.PI / 2)));
@@ -151,6 +154,11 @@ export function boulderGeometry(r, z0, z1, seed, o = {}) {
         const px = x - (C.c[0] - C.n[0] * C.depth), py = y - (C.c[1] - C.n[1] * C.depth), pz = zz - (C.c[2] - C.n[2] * C.depth);
         const s = px * C.n[0] + py * C.n[1] + pz * C.n[2];
         if (s > 0) { x -= C.n[0] * s; y -= C.n[1] * s; zz -= C.n[2] * s; }
+      }
+      if (o.disp) {                                                    // displacement map (triplanar, registered with the texture)
+        const en = e < 1 ? (e0 < e1 ? -1 : 1) * (1 - Math.max(0, e)) : 0, nl = Math.hypot(ca, sa, en);
+        const dd = triDisp(o.disp, x, y, zz, ca / nl, sa / nl, en / nl, o.tile || 1.6, o.lod || 0) * (o.amp ?? 0.07) * 2;
+        x += ca / nl * dd; y += sa / nl * dd; zz += en / nl * dd;
       }
       if (contact) {                                                   // contact zone: facets stay shallow (≤ 2 jit in, 0.6 jit out)
         const q = Math.hypot(x, y), qc = Math.max(r * (1 - 2 * jit), Math.min(r * (1 + 0.6 * jit), q)); x *= qc / q; y *= qc / q; zz = z;

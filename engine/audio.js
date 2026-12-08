@@ -648,9 +648,11 @@ export function createAudio(opts = {}) {
     v.f.frequency.setTargetAtTime(lerp(c.f0, c.f1, clamp01(0.75 * k + 0.45 * extra)), t, 0.08);
   }
   /** One-shot sample; returns the source or null (missing / too many playing). dur = play only a faded slice. */
+  const firstPlayed = new WeakSet();
   function shot(name, peak, { rate = 1, offset = 0, dur = 0, loop = false, lp = 0, delay = 0, sl = null, attack = 0, release = 0.12, bus = null } = {}) {
     const b = typeof name !== 'string' ? name : ENGINE_SFX.includes(name) ? engBuf(name) : buf[name];
     if (!b || shots >= MAX_SHOTS) return null;
+    if (api.onFirst && !firstPlayed.has(b)) { firstPlayed.add(b); api.onFirst('snd', typeof name === 'string' ? name : 'buffer'); }   // stutter log
     const t = ctx.currentTime + delay, src = ctx.createBufferSource(), gn = ctx.createGain();
     src.buffer = b; src.playbackRate.value = rate; src.loop = loop;
     if (loop && sl) { src.loopStart = sl.loopStart; src.loopEnd = sl.loopEnd; if (!offset) offset = sl.loopStart; }
@@ -1441,6 +1443,19 @@ export function createAudio(opts = {}) {
       if (g) { o.synthEngine = +g.engGain.gain.value.toFixed(3); o.synthSlip = +g.slipGain.gain.value.toFixed(3); }
       return o;
     },
+    /** Level load: play every decoded one-shot sample once, silent (gain 0, 50 ms), so the first real play of each meets
+     *  a warm decode / resampler path (stutter logger: first use per sample). onFirst(kind, name): first-play hook. */
+    prewarm() {
+      if (!ctx || !g) return 0;
+      let n = 0;
+      for (const name in buf) {
+        if (LOOP[name] || !buf[name]) continue;
+        try { const src = ctx.createBufferSource(), gn = ctx.createGain(); src.buffer = buf[name]; gn.gain.value = 0; src.connect(gn); gn.connect(g.master);
+          src.start(ctx.currentTime, 0, 0.05); src.onended = () => { try { src.disconnect(); gn.disconnect(); } catch (e) { /* gone */ } }; n++; } catch (e) { /* skip */ }
+      }
+      return n;
+    },
+    onFirst: null,
     /** Page load, before any gesture: create the (suspended) context and fetch + decode every sample now, so the first
      *  tap only has to resume it (loading at the first tap = 2-3 s of silence on phones). `id, cfg` = the truck shown first:
      *  its engine recording is fetched too (setVehicle reuses the decoded files). */

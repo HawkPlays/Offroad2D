@@ -31,15 +31,23 @@ const MAP = [
   ['Mud.jpg',                    null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Rocks.jpg',                  null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Front_face.jpg',             null,           'skip',  'old painted soil face (the face reuses the trail textures)'],
-  ['Jeep_tyre.jpg',              'wheel_face',   'wheel', 'wheel cap (both sides)'],
-  ['Seamless_tyre_tread.jpg',    'wheel_tread',  'tread', 'tyre tread wrap'],
+  ['Jeep_tyre.jpg',              'wheel_face',   'wheel', 'wheel cap (both sides), crawler01 (default)'],
+  ['Seamless_tyre_tread.jpg',    'wheel_tread',  'tread', 'tyre tread wrap, crawler01 (default)'],
+  ['Bogger_tyre.jpg',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
+  ['Bogger_tread.png',           'wheel_tread_bogger', 'treadv', 'tread wrap (vertical strip), Mega Bogger'],
+  ['Buggy_tyre.jpg',             'wheel_face_buggy',   'wheel', 'wheel cap, Rock Buggy (crawler03)'],
+  ['Buggy_tread.png',            'wheel_tread_buggy',  'treadv', 'tread wrap (vertical strip), Rock Buggy'],
+  ['Truggy_tyre.jpg',            'wheel_face_truggy',  'wheel', 'wheel cap, V8 Truggy (crawler04)'],
+  ['Truggy_tread.jpg',           'wheel_tread_truggy', 'treadv', 'tread wrap (vertical strip), V8 Truggy'],
+  ['Fango_tyre.jpg',             'wheel_face_fango',   'wheel', 'wheel cap, Fango GT (crawler05)'],
+  ['Fango_tread.png',            'wheel_tread_fango',  'treadv', 'tread wrap (vertical strip), Fango GT'],
   ['Jeep_with_wheels_ref.jpg',   null,           'ref',   'reference: wheel size / position vs physics (not shipped)'],
   ['Jeep_empty_wells_side.jpg',  null,           'skip',  'future GLB body source (not processed yet)'],
   ['Jeep_empty_wells_front.jpg', null,           'skip',  'future GLB body source (not processed yet)'],
   ['Jeep_empty_wells_rear.jpg',  null,           'skip',  'future GLB body source (not processed yet)'],
 ];
-const SIZE = { sky: 2048, layer: 2048, tex: 1024, face: 2048, tread: 1024, wheel: 512 };
-const QUAL = { sky: 80, layer: 85, tex: 82, face: 84, tread: 84, wheel: 86 };
+const SIZE = { sky: 2048, layer: 2048, tex: 1024, face: 2048, tread: 1024, treadv: 1024, wheel: 1024 };   // wheel: min(raw circle, 1024)
+const QUAL = { sky: 80, layer: 85, tex: 82, face: 84, tread: 84, treadv: 84, wheel: 86 };
 
 // -- io (ffmpeg) ------------------------------------------------------------------------------------------------------------
 function ff(argv, input) {
@@ -162,11 +170,82 @@ function contentRows(im, bg, thr, frac) {
 const pot = v => 2 ** Math.round(Math.log2(v));
 const flatten = im => { for (let i = 3; i < im.d.length; i += 4) im.d[i] = 1; return im; };
 
+/** Tread wrap length: the L in [0.55 w, w − W] whose columns L.. best repeat columns 0.. (mean |lum diff| over 16 columns). */
+function bestPeriod(im, W) {
+  const { w, h, d } = im, col = (x, y) => lum(d, px(im, x, y)), K = 16;
+  const C = [];
+  for (let L = Math.round(w * 0.55); L <= w - Math.max(W, K); L++) {
+    let c = 0; for (let k = 0; k < K; k++) for (let y = 0; y < h; y += 2) c += Math.abs(col(k, y) - col(L + k, y));
+    C.push([c, L]);
+  }
+  // the 12 best matches: keep the one whose faded wrap scores best on the offset test
+  C.sort((a, b) => a[0] - b[0]);
+  let best = C[0][1], bs = Infinity;
+  for (const [, L] of C.slice(0, 12)) { const r = seamRatio(wrapFade(im, L, W), 'x'); if (r < bs) { bs = r; best = L; } }
+  return best;
+}
+/** Wrap a strip at length L using its own continuation: columns 0..W−1 crossfade from columns L..L+W−1 (what really follows
+ *  column L − 1) to themselves, so column L − 1 -> column 0 is the art's real neighbour pair (no half-offset ghosts). */
+function wrapFade(im, L, W) {
+  const o = crop(im, 0, 0, L, im.h);
+  for (let y = 0; y < im.h; y++) for (let x = 0; x < W; x++) {
+    const t = smooth(0, 1, (x + 0.5) / W), a = px(im, L + x, y), j = 4 * (y * L + x);
+    for (let k = 0; k < 3; k++) o.d[j + k] = im.d[a + k] * (1 - t) + o.d[j + k] * t;
+  }
+  return o;
+}
+/** Resize with the x edge wrapping (pad P columns from the other end, scale, crop): lanczos never sees a hard edge at the wrap. */
+function resizeWrapX(im, w, h) {
+  const P = 16, pw = im.w + 2 * P, p = { w: pw, h: im.h, d: new Float32Array(pw * im.h * 4) };
+  for (let y = 0; y < im.h; y++) for (let x = 0; x < pw; x++) p.d.set(im.d.subarray(px(im, (x - P + im.w) % im.w, y), px(im, (x - P + im.w) % im.w, y) + 4), 4 * (y * pw + x));
+  const W = Math.round(pw * w / im.w), r = resize(p, W, h), x0 = Math.round((W - w) / 2);
+  return crop(r, x0, 0, w, h);
+}
+/** Swap x / y (a vertical strip -> horizontal). */
+function transpose(im) {
+  const { w, h, d } = im, o = new Float32Array(d.length);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) o.set(d.subarray(px(im, x, y), px(im, x, y) + 4), 4 * (x * h + y));
+  return { w: h, h: w, d: o };
+}
+/** Tread strip (rolling along x): drop the rows at the top / bottom (the tyre's sides) that are background grey or far off the
+ *  tread's own brightness (light margins), then 1 % more so no fringe is left. */
+function cropMargins(im) {
+  const L = [], S = [];
+  for (let y = 0; y < im.h; y++) { let m = 0, v = 0; for (let x = 0; x < im.w; x++) { const l = lum(im.d, px(im, x, y)); m += l; v += l * l; } m /= im.w; L.push(m); S.push(Math.sqrt(Math.max(0, v / im.w - m * m))); }
+  const mL = median(L.slice(im.h >> 2, im.h - (im.h >> 2))), mS = median(S.slice(im.h >> 2, im.h - (im.h >> 2)));
+  const bad = y => L[y] > mL * 1.35 + 0.03 || S[y] < mS * 0.35;      // light margin or flat grey
+  let y0 = 0, y1 = im.h - 1; while (y0 < im.h >> 2 && bad(y0)) y0++; while (y1 > im.h - (im.h >> 2) && bad(y1)) y1--;
+  const e = Math.round(im.h * 0.01); y0 += e; y1 -= e;
+  return crop(im, 0, y0, im.w, y1 - y0 + 1);
+}
+/** Normal map from an art picture's luminance (raised = light): high-passed height (blur radius 1/24 of the width), Sobel,
+ *  strength k. wrapX: the x edge wraps (tread). Out: R G = tangent normal x y (OpenGL), B = 0.5 + 0.5 z, A 1. */
+function heightNormal(im, wrapX, k) {
+  const { w, h } = im, H = new Float32Array(w * h); for (let i = 0; i < H.length; i++) H[i] = lum(im.d, 4 * i);
+  const B = blurWrap(H, w, h, Math.max(2, Math.round(w / 24))); for (let i = 0; i < H.length; i++) H[i] -= B[i];
+  const at = (x, y) => { x = wrapX ? (x + w) % w : Math.min(w - 1, Math.max(0, x)); y = Math.min(h - 1, Math.max(0, y)); return H[y * w + x]; };
+  const o = { w, h, d: new Float32Array(4 * w * h) }, s = k * Math.max(w, h) / 512;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) / 8;
+    const gy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) / 8;
+    // image y runs down, OpenGL tangent y up: +gy (height rising downward) tilts the normal up
+    let nx = -gx * s, ny = gy * s, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+    const i = 4 * (y * w + x); o.d[i] = 0.5 + 0.5 * nx; o.d[i + 1] = 0.5 + 0.5 * ny; o.d[i + 2] = 0.5 + 0.5 * nz; o.d[i + 3] = 1;
+  }
+  return o;
+}
+/** Normal map file: cwebp near-lossless 60 (ffmpeg lossless without cwebp); returns the bytes. */
+function saveNormal(im, file) {
+  const png = file.replace(/\.webp$/, '.tmp.png'); savePng(im, png);
+  const cw = spawnSync('cwebp', ['-quiet', '-lossless', '-near_lossless', '60', '-z', '6', png, '-o', file]);
+  if (cw.status !== 0) ff([...raw(im), '-frames:v', '1', '-c:v', 'libwebp', '-lossless', '1', '-compression_level', '6', '-pix_fmt', 'bgra', file], bytes(im));
+  fs.rmSync(png, { force: true }); return fs.statSync(file).size;
+}
 // -- per kind ---------------------------------------------------------------------------------------------------------------
 const report = [];
 function processOne(file, name, kind) {
   const im0 = load(path.join(RAW, file)), meta = { src: file, kind };
-  let im = im0, alpha = false, seams = {};
+  let im = im0, alpha = false, seams = {}, normalOut = null;
   if (kind === 'sky') {
     flatten(im); const W = Math.min(SIZE.sky, im.w); im = resize(im, W, Math.round(im.h * W / im.w));
   } else if (kind === 'layer') {
@@ -193,33 +272,51 @@ function processOne(file, name, kind) {
     if (meta.rawSeamX > 1.25) im = seamless(im, 'x', 0.2);
     const W = SIZE.face; im = resize(im, W, Math.round(im.h * W / im.w));
     seams.x = seamRatio(im, 'x');
-  } else if (kind === 'tread') {
-    const bg = bgColour(im), [y0, y1] = contentRows(im, bg, 0.12, 0.6);
-    im = crop(im, 0, y0, im.w, y1 - y0 + 1); flatten(im);
+  } else if (kind === 'tread' || kind === 'treadv') {
+    // strip art: tread = rolling along x (rows = across the tyre), treadv = rolling along y (columns across): transposed to x.
+    // Grey / light side margins (lines across the rolling axis that are partly background or off the tread's brightness) are cropped.
+    flatten(im); if (kind === 'treadv') im = transpose(im);
+    im = cropMargins(im); flatten(im);
     meta.aspect = +(im.w / im.h).toFixed(3);                             // tread tile length = aspect x tyre width
     meta.rawSeamX = +seamRatio(im, 'x').toFixed(2);
-    if (meta.rawSeamX > 1.25) im = seamless(im, 'x', 0.2);
-    im = resize(im, SIZE.tread, pot(SIZE.tread / meta.aspect));
-    seams.x = seamRatio(im, 'x');
+    // periodic lugs: crop to the length L whose column L best repeats column 0 (a whole number of tread pitches = a natural
+    // wrap, no ghosted blend); a blend over the last 4 % only if that still leaves a visible seam
+    if (meta.rawSeamX > 1.25) { const W = Math.round(im.w * 0.1), L = bestPeriod(im, W); im = wrapFade(im, L, W); meta.aspect = +(im.w / im.h).toFixed(3); meta.period = L; }
+    im = resizeWrapX(im, SIZE.tread, pot(SIZE.tread / meta.aspect));
+    seams.x = seamRatio(im, 'x'); seams.y = 1;                           // y never wraps (shoulder to shoulder)
+    normalOut = heightNormal(im, true, 9.0);
   } else if (kind === 'wheel') {
-    // the tyre circle: bbox of the pixels far from the corner grey, square crop, outside the circle = the outer tread colour
+    // the tyre circle: bbox of the pixels far from the corner grey, square crop; outside the circle = the outer tread colour;
+    // hole = the inner background disc (hollow art: the rim is separate geometry) or, without one, the drawn rim edge (meta.hole,
+    // fraction of R: the renderer cuts the sidewall there and sinks a 3D rim inside); the hole is filled with the ring colour
     const bg = bgColour(im); let x0 = im.w, x1 = 0, y0 = im.h, y1 = 0;
     for (let y = 0; y < im.h; y += 2) for (let x = 0; x < im.w; x += 2) if (dist(im.d, px(im, x, y), bg) > 0.16) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, R = Math.max(x1 - x0, y1 - y0) / 2;
     im = crop(im, Math.round(cx - R), Math.round(cy - R), Math.round(2 * R), Math.round(2 * R)); flatten(im);
-    const c = [0, 0, 0]; let n = 0;
-    for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) { const r = Math.hypot(x - R, y - R) / R; if (r > 0.9 && r < 0.96) { const i = px(im, x, y); for (let k = 0; k < 3; k++) c[k] += im.d[i + k]; n++; } }
+    const ring = (a, b) => { const c = [0, 0, 0]; let n = 0;
+      for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) { const r = Math.hypot(x - R, y - R) / R; if (r > a && r < b) { const i = px(im, x, y); for (let k = 0; k < 3; k++) c[k] += im.d[i + k]; n++; } }
+      return c.map(v => v / Math.max(1, n)); };
+    // hole: walk out from the centre: the first radius where < 50 % of a thin ring is background
+    let hole = 0;
+    for (let r = 0.05; r < 0.9; r += 0.01) { let nb = 0, n = 0;
+      for (let a = 0; a < 360; a += 3) { const x = Math.round(R + Math.cos(a * Math.PI / 180) * r * R), y = Math.round(R + Math.sin(a * Math.PI / 180) * r * R); n++; if (dist(im.d, px(im, x, y), bg) < 0.1) nb++; }
+      if (nb / n < 0.5) { hole = r; break; } }
+    meta.hollow = hole > 0.1 && hole < 0.85;
+    meta.hole = +(meta.hollow ? hole + 0.01 : 0.58).toFixed(3);          // no hole in the art (Jeep): cut at its drawn rim edge
+    const co = ring(0.9, 0.96), ci = ring(meta.hole + 0.02, meta.hole + 0.06);
     for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) {
-      const r = Math.hypot(x - R, y - R) / R, t = smooth(0.97, 1.0, r), i = px(im, x, y);
-      for (let k = 0; k < 3; k++) im.d[i + k] = im.d[i + k] * (1 - t) + c[k] / n * t;
+      const r = Math.hypot(x - R, y - R) / R, t = smooth(0.97, 1.0, r), i = px(im, x, y), u = meta.hollow ? 1 - smooth(meta.hole - 0.02, meta.hole, r) : 0;
+      for (let k = 0; k < 3; k++) im.d[i + k] = (im.d[i + k] * (1 - t) + co[k] * t) * (1 - u) + ci[k] * u;
     }
     meta.circle = { cx: Math.round(cx), cy: Math.round(cy), r: Math.round(R) };
-    im = resize(im, SIZE.wheel, SIZE.wheel);
+    const S = Math.min(SIZE.wheel, pot(2 * R) > 2 * R * 1.2 ? pot(2 * R) / 2 : pot(2 * R)); im = resize(im, S, S);
+    normalOut = heightNormal(im, false, 7.0);
   }
   const out = path.join(OUT, name + '.webp');
   saveWebp(im, out, QUAL[kind], alpha);
   if (PREVIEW) { fs.mkdirSync(PREVIEW, { recursive: true }); const pv = kind === 'sky' || kind === 'wheel' ? im : roll(im, im.w >> 1, kind === 'tex' ? im.h >> 1 : 0); savePng(resize(pv, Math.min(1024, pv.w), Math.round(pv.h * Math.min(1024, pv.w) / pv.w)), path.join(PREVIEW, name + '.png')); }
   Object.assign(meta, { file: name + '.webp', w: im.w, h: im.h, alpha, bytes: fs.statSync(out).size });
+  if (normalOut) { meta.normal = name + '_n.webp'; meta.bytesN = saveNormal(normalOut, path.join(OUT, meta.normal)); }
   for (const k in seams) meta['seam' + k.toUpperCase()] = +seams[k].toFixed(2);
   report.push([name, meta]);
   return meta;
@@ -237,7 +334,9 @@ const PBR = [
   ['Clay',       'tex_clay',      { mean: [0.48, 0.34, 0.24], flat: 0.8, ao: 0.6 }, 'trail top clay, slickclay (own tint)'],
   ['Grass_dirt', 'tex_grassdirt', { mean: [0.36, 0.30, 0.20], flat: 0.9, ao: 0.6 }, 'future "grassdirt" top surface (no level uses it yet)'],
   ['Log_1',      'tex_log1',      { mean: [0.30, 0.23, 0.17], flat: 0.8, ao: 0.6 }, 'wood logs, variant 1 (cedar bark; grain along v = the log axis)'],
-  ['Log_2',      'tex_log2',      { mean: [0.27, 0.20, 0.15], flat: 0.8, ao: 0.6 }, 'wood logs, variant 2 (japanese cedar bark)'],
+  ['Log_2',      'tex_log2',      { mean: [0.27, 0.20, 0.15], flat: 0.8, ao: 0.6 }, 'wood logs, variant 2 (brown bark 02; grain along v)'],
+  ['brown_planks_horiz', 'tex_plank_h', { mean: [0.30, 0.21, 0.15], flat: 0.85, ao: 0.6 }, 'bridge deck: boards run along u (horizontal in the art) -> laid across the trail (u = z)'],
+  ['grey_planks_vert',   'tex_plank_v', { mean: [0.26, 0.25, 0.23], flat: 0.85, ao: 0.6 }, 'bridge posts / stringers: boards run along v (vertical in the art) -> grain along the part'],
   ['Boulder',    'tex_boulder',   { mean: [0.40, 0.38, 0.35], flat: 0.8, ao: 0.7 }, 'boulders (rock logs), mesh from the physics shape'],
 ];
 const TEXS = 1024, FLAT_R = 1 / 10;
@@ -279,7 +378,13 @@ function processPbr(zip, name, o) {
   const n = TEXS * TEXS, meta = { src: path.basename(zip), kind: 'pbr', lfRaw: +lowFreq(D).toFixed(3) };
   meta.rawSeam = [seamRatio(D, 'x'), seamRatio(D, 'y')].map(v => +v.toFixed(2));
   // seams: the same half-offset blend on every map (identical weights -> the maps stay registered)
-  for (const [k, ax] of [[0, 'x'], [1, 'y']]) if (meta.rawSeam[k] > 1.25) { D = seamless(D, ax); N = seamless(N, ax); A = seamless(A, ax); }
+  // displacement (zip *disp* or the sibling textures/<name>_disp.png): registered with the colour (same resize + seam blend)
+  const dzip = fs.readdirSync(dir).find(f => /disp/.test(f)), dside = path.join(path.dirname(zip), name + '_disp.png');
+  let H = dzip ? load16(path.join(dir, dzip)) : fs.existsSync(dside) ? load16(dside) : null;
+  if (H) H = resize16(H, TEXS);
+  for (const [k, ax] of [[0, 'x'], [1, 'y']]) if (meta.rawSeam[k] > 1.25) { D = seamless(D, ax); N = seamless(N, ax); A = seamless(A, ax); if (H) H = seamless(H, ax); }
+  if (H && Math.max(seamRatio(H, 'x'), seamRatio(H, 'y')) > 1.25) { if (seamRatio(H, 'x') > 1.25) H = seamless(H, 'x'); if (seamRatio(H, 'y') > 1.25) H = seamless(H, 'y'); }   // its own seam (colour wrapped fine)
+  if (H) Object.assign(meta, saveDisp(H, name, dzip || path.basename(dside)));
   // flatten low-frequency brightness: colour x (mean / blurred luminance)^flat; AO the same; normals: remove the blurred tilt
   const R = Math.round(TEXS * FLAT_R), L = new Float32Array(n), AO = new Float32Array(n);
   for (let i = 0; i < n; i++) { L[i] = lum(D.d, 4 * i); AO[i] = A.d[4 * i]; }
@@ -318,6 +423,20 @@ function processPbr(zip, name, o) {
   fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(png, { force: true });
   return meta;
 }
+/** Displacement height (grey) -> assets/gl/<name>_disp.bin: DISP² bytes (row-major, 0..255 = 1st..99th percentile of the raw
+ *  height, 128 = its median is NOT implied), wrapped-area downscale. Small on purpose: applied once at load to meshes whose vertices
+ *  sit ≥ ~3 cm apart (a 1.2-3 m tile / 128 = 1-2.3 cm per texel). */
+const DISP = 128;
+function saveDisp(H, name, src) {
+  const S = TEXS / DISP, o = new Float32Array(DISP * DISP);
+  for (let y = 0; y < DISP; y++) for (let x = 0; x < DISP; x++) { let m = 0; for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) m += H.d[4 * ((y * S + j) * TEXS + x * S + i)]; o[y * DISP + x] = m / (S * S); }
+  const q = [...o].sort((a, b) => a - b), lo = q[Math.floor(q.length * 0.01)], hi = q[Math.floor(q.length * 0.99)];
+  const b = Buffer.alloc(DISP * DISP); for (let i = 0; i < b.length; i++) b[i] = Math.round(Math.min(1, Math.max(0, (o[i] - lo) / Math.max(1e-6, hi - lo))) * 255);
+  const f = name + '_disp.bin'; fs.writeFileSync(path.join(OUT, f), b);
+  let m = 0; for (const v of b) m += v / b.length;
+  const sr = seamRatio({ w: DISP, h: DISP, d: Float32Array.from({ length: 4 * DISP * DISP }, (_, i) => (i & 3) === 3 ? 1 : b[i >> 2] / 255) }, 'x');
+  return { disp: f, dispSrc: src, dispN: DISP, dispMean: +(m / 255).toFixed(3), dispSeamX: +sr.toFixed(2), bytesD: b.length };
+}
 const clamp01x = (v, a, b) => Math.min(b, Math.max(a, v));
 function resize16(im, S) {
   if (im.w === S && im.h === S) return im;
@@ -337,7 +456,7 @@ for (const f of files) {
   console.log(`  ${f.padEnd(28)} -> ${m ? (m[1] ? m[1] + '.webp' : '-').padEnd(18) + m[3] : 'UNMAPPED (add it to MAP)'}`);
 }
 console.log(`assets/raw/textures: ${zips.length} zips`);
-const zipOf = k => zips.find(z => z.split('(')[0].toLowerCase() === k.toLowerCase());
+const zipOf = k => zips.find(z => z.replace(/\.zip$/, '').split('(')[0].toLowerCase() === k.toLowerCase());
 for (const z of zips) { const m = PBR.find(e => zipOf(e[0]) === z); console.log(`  ${z.padEnd(34)} -> ${m ? (m[1] + '(_n).webp').padEnd(22) + m[3] : 'UNMAPPED (add it to PBR)'}`); }
 for (const m of MAP) if (!files.includes(m[0]) && m[1]) console.log(`  MISSING ${m[0]} (keeps the committed ${m[1]}.webp)`);
 if (args.includes('--list')) process.exit(0);
@@ -350,6 +469,17 @@ for (const [f, name, kind] of MAP) {
   const seam = ['seamX', 'seamY'].filter(k => k in m).map(k => `${k} ${m[k]}`).join(' ');
   console.log(`${name.padEnd(13)} ${String(m.w + 'x' + m.h).padEnd(10)} ${(m.bytes / 1024).toFixed(0).padStart(4)} KB ${seam}${m.rawSeam ? ' (raw ' + m.rawSeam.join('/') + ')' : m.rawSeamX ? ' (raw ' + m.rawSeamX + ')' : ''}  ${Date.now() - t0} ms`);
 }
+// raw gone (Jeep tread / face): upgrade the committed WebP once (tread margins cropped, normal maps, face hole)
+for (const [f, name, kind] of MAP) {
+  if (!name || files.includes(f) || !man[name] || (ONLY && !ONLY.has(name)) || man[name].normal) continue;
+  const file = path.join(OUT, man[name].file); if (!fs.existsSync(file)) continue;
+  let im = flatten(load(file)); const m = man[name];
+  if (kind === 'tread') { const h0 = im.h; im = cropMargins(im); m.aspect = +(m.aspect * h0 / im.h).toFixed(3); im = resize(im, SIZE.tread, pot(SIZE.tread / m.aspect));
+    saveWebp(im, file, QUAL.tread, false); m.seamX = +seamRatio(im, 'x').toFixed(2); m.h = im.h; m.bytes = fs.statSync(file).size; }
+  if (kind === 'wheel') { m.hollow = false; m.hole = 0.58; }
+  m.normal = name + '_n.webp'; m.bytesN = saveNormal(heightNormal(im, kind === 'tread', kind === 'tread' ? 4.5 : 7.0), path.join(OUT, m.normal));
+  console.log(`${name.padEnd(18)} upgraded from the committed WebP (${m.w}x${m.h}${kind === 'tread' ? ', aspect ' + m.aspect : ''}, normal ${(m.bytesN / 1024).toFixed(0)} KB)`);
+}
 for (const [k, name, o] of PBR) {
   const z = zipOf(k); if (!z || (ONLY && !ONLY.has(name))) continue;
   const t0 = Date.now(), m = processPbr(path.join(RAW, TDIR, z), name, o); man[name] = m;
@@ -358,7 +488,7 @@ for (const [k, name, o] of PBR) {
 for (const k of Object.keys(man)) if (man[k] && man[k].file && !fs.existsSync(path.join(OUT, man[k].file))) delete man[k];   // removed outputs
 man.skyMap = { day: 'sky_day', dusk: 'sky_dusk', overcast: 'sky_overcast', night: 'sky_night' };
 fs.writeFileSync(manPath, JSON.stringify(man, null, 1) + '\n');
-let tot = 0; for (const f of fs.readdirSync(OUT)) if (f.endsWith('.webp')) tot += fs.statSync(path.join(OUT, f)).size;
+let tot = 0; for (const f of fs.readdirSync(OUT)) if (/\.(webp|bin)$/.test(f)) tot += fs.statSync(path.join(OUT, f)).size;
 console.log('sky per atmosphere: ' + Object.entries(man.skyMap).map(([a, s]) => `${a} -> ${s}`).join(', '));
 console.log(`assets/gl total: ${(tot / 1024).toFixed(0)} KB (${fs.readdirSync(OUT).filter(f => f.endsWith('.webp')).length} WebP)`);
 // limit: 1.3; alpha layers 2.0 (the neighbour mean is tiny over smooth mist / clear sky, so the ratio overstates; check the preview)

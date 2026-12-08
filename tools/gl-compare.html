@@ -30,7 +30,7 @@ async function build() {
     if (sr) r.setShowroom(true);
   }
   if (!sr && get('x', null) != null) { const x = +get('x'); car.reset(x, phys.groundAt(x) + 0.5, 0, 0); }   // &x=<m>: start there
-  if (!sr) { car.startEngine(); Object.assign(car.controls, { range: 'L', throttle: +get('gas', 0.6), fourWD: true, steer: +get('steer', 0) }); }
+  if (!sr) { car.startEngine(); Object.assign(car.controls, { range: 'L', throttle: +get('gas', 0.6), fourWD: true, steer: +get('steer', 0), winch: +get('winch', 0), reverse: get('rev', '0') === '1' }); }
   else Object.assign(car.controls, { brake: 1 });
   const St = { R, car, phys, sr, dyn: phys.getDynamic() };
   St.frame = dt => ({ vehicle: car.getState(), dyn: St.dyn, dt, cam: '2.5D', info: {}, ...(sr ? { showroom: { x: 0, y: 0.8, ppm: R[0].dpr * 40 }, anchor: [0.5, 0.6] } : {}) });
@@ -51,6 +51,14 @@ window.o2dShot = async (q = 0.85) => {
   R[0].draw(f); R[1].draw(f);
   x.drawImage(R[0].canvas, 0, 0); x.drawImage(R[1].canvas, 0, R[0].h);
   return { art: !!R[1].art, w: c.width, h: c.height, url: c.toDataURL('image/jpeg', q) };
+};
+/** GL frame only (look checks): zoom = ppm multiplier, dx / dy = view centre offset (m) from the followed camera; JPEG. */
+window.o2dGL = async ({ zoom = 1, dx = 0, dy = 0, q = 0.88 } = {}) => {
+  const { R, f } = await ready(), G = R[1], b0 = G.ppmBase;
+  G.ppmBase = b0 * zoom; G.draw(f); G.ppmBase = b0;
+  if (dx || dy) { G._placeCamera(G._ox - dx * G.ppm, G._oy + dy * G.ppm, f.vehicle.z || 0); G.gl.clear(); G.gl.render(G.bg.scene, G.bg.camera); G.gl.clearDepth(); G.gl.render(G.scene, G.camera); }
+  const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
+  return { art: !!G.art, w: c.width, h: c.height, x: +f.vehicle.x.toFixed(1), y: +f.vehicle.y.toFixed(1), winch: !!(f.vehicle.winch && f.vehicle.winch.attached), url: c.toDataURL('image/jpeg', q) };
 };
 window.o2dCompare = async (L) => {
   await ready();

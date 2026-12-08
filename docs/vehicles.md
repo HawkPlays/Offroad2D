@@ -17,7 +17,7 @@ New truck = one JSON in `vehicles/` + a `content.json` `vehicles` entry mirrored
 ## Truck JSON
 - `name`, `chassis {mass, inertia, com, friction, shapes [{kind frame|hood|cab|bed, points ≤ 8 convex}]}`, `wheels`, `axles` ×2 front-first (mount, shockTop, linkPivot, `suspension`), `engine {…torqueCurve, redlineRpm}`, `drivetrain {lowRatio, highRatio, highTorque?, torqueScale?, ranges?, efficiency}`, `brakes`, `winch`, `intakeY?`.
 - Optional: `hardcore {}` (keys of `DEFAULT_HARDCORE`), `fuel {}`, `dive {}`, `steer {}`, `track`, `sound {profile, horn?, rate?}`, `paint {body, bed, frame, trim, accent}`.
-- `look {style jeep|bogger|buggy|truggy|wedge, tube, tread {lugs, depth, kind lug|paddle|block}, rim, beadlock, coil {spring, body}, links}`: render only (renderer.md).
+- `look {style jeep|bogger|buggy|truggy|wedge, tube, tread {lugs, depth, kind lug|paddle|block}, rim, beadlock, coil {spring, body}, links, tyreArt}`: render only (renderer.md). `tyreArt` = the GL tyre art set (bogger crawler02, buggy crawler03, truggy crawler04, fango crawler05; none = the default Jeep set; renderer-gl-detail.md).
 - Drivetrain semantics (`torqueScale`, `ranges` multipliers): drivetrain.md.
 - Suspension is derived from the axle-load split (physics-tuning.md); don't add per-truck spring rates.
 
