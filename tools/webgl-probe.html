@@ -1,0 +1,193 @@
+<!doctype html>
+<!-- Dev-only WebGL probe (not linked from the game). Reports WebGL1/2 support, limits, GPU string, and the fps of a
+     hybrid-renderer stand-in scene (Three.js): a 3D box (truck), fog, N textured planes (painted world layers), 1 spot light,
+     M particles. Runs 3 passes: DPR 1 / device DPR / device DPR with instanced planes.
+     URL: ?secs=5&planes=500&parts=300&dpr=<cap>&three=cdn|<module url>  (three default: the game's engine/vendor/three.mjs, offline; cdn = r170 from unpkg / jsDelivr) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>WebGL probe</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #eee; font: 13px/1.35 monospace; overflow: hidden; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #out { position: fixed; left: 0; top: 0; right: 0; max-height: 100%; overflow: auto; padding: 8px; white-space: pre-wrap;
+         background: rgba(0,0,0,0.55); pointer-events: auto; }
+  #bar { position: fixed; right: 8px; bottom: 8px; display: flex; gap: 8px; }
+  button { font: 15px monospace; padding: 10px 14px; background: #333; color: #fff; border: 1px solid #888; border-radius: 6px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="out">loading…</div>
+<div id="bar"><button id="hide">hide</button><button id="copy">copy</button><button id="again">run again</button></div>
+<script type="module">
+const Q = new URLSearchParams(location.search);
+const SECS = +(Q.get('secs') || 5), NPL = +(Q.get('planes') || 500), NPART = +(Q.get('parts') || 300), DPRCAP = +(Q.get('dpr') || 3);
+const out = document.getElementById('out'), lines = [];
+const log = s => { lines.push(s); out.textContent = lines.join('\n'); };
+const res = window.__probe = { caps: {}, runs: [], done: false, error: null };
+
+// ---- 1. raw capabilities (fresh canvases, no Three.js) ----
+function caps(kind) {
+  const cv = document.createElement('canvas'); let gl = null;
+  try { gl = cv.getContext(kind, { failIfMajorPerformanceCaveat: false }); } catch (_) {}
+  if (!gl) return { ok: false };
+  const caveat = (() => { try { return !document.createElement('canvas').getContext(kind, { failIfMajorPerformanceCaveat: true }); } catch (_) { return true; } })();
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const r = { ok: true, perfCaveat: caveat,
+    renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+    vendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
+    version: gl.getParameter(gl.VERSION), glsl: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+    maxTex: gl.getParameter(gl.MAX_TEXTURE_SIZE), maxRB: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+    texUnits: gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS), vtxUniforms: gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS),
+    viewport: [...gl.getParameter(gl.MAX_VIEWPORT_DIMS)],
+    hp: (() => { const p = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT); return p && p.precision > 0; })(),
+    exts: gl.getSupportedExtensions() || [] };
+  if (kind === 'webgl2') r.samples = gl.getParameter(gl.MAX_SAMPLES);
+  const lose = gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+  return r;
+}
+const g1 = res.caps.webgl1 = caps('webgl'), g2 = res.caps.webgl2 = caps('webgl2');
+log(`UA ${navigator.userAgent}`);
+log(`screen ${screen.width}x${screen.height}  inner ${innerWidth}x${innerHeight}  DPR ${devicePixelRatio}  cores ${navigator.hardwareConcurrency || '?'}  mem ${navigator.deviceMemory || '?'} GB`);
+log(`WebGL1 ${g1.ok ? 'yes' : 'NO'}${g1.perfCaveat ? ' (perf caveat: software?)' : ''}   WebGL2 ${g2.ok ? 'yes' : 'NO'}${g2.perfCaveat ? ' (perf caveat: software?)' : ''}`);
+const g = g2.ok ? g2 : g1;
+if (g.ok) {
+  log(`GPU ${g.renderer}  |  ${g.vendor}`);
+  log(`${g.version}  ${g.glsl}`);
+  log(`max texture ${g.maxTex}  renderbuffer ${g.maxRB}  viewport ${g.viewport.join('x')}  tex units ${g.texUnits}  vtx uniforms ${g.vtxUniforms}  highp frag ${g.hp ? 'yes' : 'NO'}${g.samples != null ? '  MSAA ' + g.samples : ''}`);
+  const want = ['EXT_color_buffer_float', 'EXT_color_buffer_half_float', 'OES_texture_float_linear', 'WEBGL_compressed_texture_astc', 'WEBGL_compressed_texture_etc', 'WEBGL_compressed_texture_s3tc', 'EXT_texture_filter_anisotropic', 'KHR_parallel_shader_compile'];
+  log(`ext ${want.map(e => (g.exts.includes(e) ? '+' : '-') + e.replace(/^(WEBGL_|EXT_|OES_|KHR_)/, '')).join(' ')}`);
+}
+
+const BASE = lines.length;
+
+// ---- 2. Three.js stand-in scene ----
+async function loadThree() {
+  // default: the exact three the game ships (engine/vendor/three.mjs, works offline). ?three=cdn = the r170 CDN build (unpkg, then
+  // jsDelivr), ?three=<module url> = any other build. No silent CDN fallback: a different version would skew the numbers.
+  const q = Q.get('three'), CDN = ['https://unpkg.com/three@0.170.0/build/three.module.min.js', 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js'];
+  const urls = !q ? [new URL('../engine/vendor/three.mjs', import.meta.url).href] : q === 'cdn' ? CDN : [q];
+  for (const u of urls) { try { const T = await import(u); log(`three from ${u}`); return T; } catch (e) { log(`three load failed: ${u}`); } }
+  throw new Error(q ? 'Three.js not loaded (offline?)' : 'Three.js not loaded (open the probe from the game folder: engine/vendor/three.mjs)');
+}
+
+function paintTex(THREE, i) {   // painted 2D layer stand-ins: bush / rock / tree blobs with soft alpha edges
+  const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
+  let s = 1234 + i * 77; const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
+  const hue = [95, 30, 120, 25, 80, 40, 110, 20][i % 8];
+  for (let k = 0; k < 14; k++) {
+    const r = 30 + rnd() * 60, cx = 128 + (rnd() - 0.5) * 120, cy = 150 + (rnd() - 0.5) * 120;
+    const gr = x.createRadialGradient(cx, cy, r * 0.2, cx, cy, r);
+    gr.addColorStop(0, `hsla(${hue},45%,${30 + rnd() * 25}%,1)`); gr.addColorStop(0.8, `hsla(${hue},40%,22%,0.9)`); gr.addColorStop(1, `hsla(${hue},40%,15%,0)`);
+    x.fillStyle = gr; x.beginPath(); x.arc(cx, cy, r, 0, Math.PI * 2); x.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function groundTex(THREE) {
+  const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d');
+  x.fillStyle = '#6b5538'; x.fillRect(0, 0, 512, 512);
+  let s = 99; const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
+  for (let k = 0; k < 2500; k++) { const v = 60 + rnd() * 80; x.fillStyle = `rgb(${v + 30},${v + 10},${v - 20})`; x.fillRect(rnd() * 512, rnd() * 512, 2 + rnd() * 6, 2 + rnd() * 4); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(40, 2); t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4; return t;
+}
+function dotTex(THREE) {
+  const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+  const gr = x.createRadialGradient(32, 32, 2, 32, 32, 30); gr.addColorStop(0, 'rgba(230,210,180,1)'); gr.addColorStop(1, 'rgba(230,210,180,0)');
+  x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c);
+}
+
+async function runPass(THREE, cv, { dpr, instanced, label }) {
+  let lost = 0; cv.addEventListener('webglcontextlost', () => { lost++; });
+  const R = new THREE.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true });
+  R.setPixelRatio(dpr); R.setSize(innerWidth, innerHeight, false);
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x8fb4d0); scene.fog = new THREE.Fog(0x8fb4d0, 12, 70);
+  const cam = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.5, 200);
+  scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x4a3a28, 0.9));
+  const sun = new THREE.DirectionalLight(0xfff0dd, 1.2); sun.position.set(-5, 10, 8); scene.add(sun);
+  const spot = new THREE.SpotLight(0xfff2c4, 60, 30, 0.45, 0.4, 1.5); scene.add(spot, spot.target);   // headlight
+  // ground strip (tiled terrain texture)
+  const gmat = new THREE.MeshLambertMaterial({ map: groundTex(THREE) });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 20), gmat); ground.rotation.x = -Math.PI / 2; ground.position.set(150, 0, 0); scene.add(ground);
+  // truck stand-in
+  const truck = new THREE.Group(), body = new THREE.Mesh(new THREE.BoxGeometry(4, 1.3, 2), new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.5, metalness: 0.3 }));
+  body.position.y = 1.3; truck.add(body);
+  const wg = new THREE.CylinderGeometry(0.55, 0.55, 0.45, 24), wm = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.9 }), wheels = [];
+  for (const [x, z] of [[-1.4, -1], [1.4, -1], [-1.4, 1], [1.4, 1]]) { const w = new THREE.Mesh(wg, wm); w.rotation.x = Math.PI / 2; w.position.set(x, 0.55, z); truck.add(w); wheels.push(w); }
+  scene.add(truck);
+  // N painted planes at depth (far layers z<0, near layers z>0)
+  const texs = Array.from({ length: 8 }, (_, i) => paintTex(THREE, i));
+  const pg = new THREE.PlaneGeometry(1, 1);
+  const mats = texs.map(t => new THREE.MeshLambertMaterial({ map: t, transparent: true, alphaTest: 0.05, depthWrite: false, side: THREE.DoubleSide }));
+  let s = 7; const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
+  const place = () => { const z = rnd() < 0.85 ? -2 - rnd() * 40 : 3 + rnd() * 4, sc = 1 + rnd() * (z < -15 ? 6 : 2.5); return { x: -20 + rnd() * 320, z, sc }; };
+  if (instanced) {
+    const per = Math.ceil(NPL / mats.length), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    mats.forEach(m => { const im = new THREE.InstancedMesh(pg, m, per); for (let i = 0; i < per; i++) { const p = place(); m4.compose(v.set(p.x, p.sc / 2, p.z), q, sc.set(p.sc, p.sc, 1)); im.setMatrixAt(i, m4); } scene.add(im); });
+  } else {
+    for (let i = 0; i < NPL; i++) { const p = place(), m = new THREE.Mesh(pg, mats[i % mats.length]); m.position.set(p.x, p.sc / 2, p.z); m.scale.set(p.sc, p.sc, 1); scene.add(m); }
+  }
+  // particles (dust), CPU-updated every frame
+  const pgeo = new THREE.BufferGeometry(), pos = new Float32Array(NPART * 3), vel = new Float32Array(NPART * 3);
+  pgeo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  const pts = new THREE.Points(pgeo, new THREE.PointsMaterial({ size: 0.35, map: dotTex(THREE), transparent: true, depthWrite: false, opacity: 0.7 }));
+  pts.frustumCulled = false; scene.add(pts);
+  const respawn = (i, tx) => { pos[i * 3] = tx - 2; pos[i * 3 + 1] = 0.3; pos[i * 3 + 2] = (rnd() - 0.5) * 2; vel[i * 3] = -1 - rnd() * 2; vel[i * 3 + 1] = 1 + rnd() * 2; vel[i * 3 + 2] = (rnd() - 0.5); };
+  for (let i = 0; i < NPART; i++) respawn(i, 0);
+
+  // warm-up (shader compile) then timed frames
+  const ft = []; let last = 0, t0 = 0, frames = 0, tx = 0;
+  const frame = (now, dt) => {
+    tx += dt * 6; if (tx > 280) tx = 0;
+    truck.position.set(tx, 0.05 * Math.sin(now * 0.004), 0); truck.rotation.z = 0.06 * Math.sin(now * 0.002);
+    for (const w of wheels) w.rotation.y -= dt * 6 / 0.55;
+    spot.position.set(tx + 2, 1.6, 0.6); spot.target.position.set(tx + 10, 0, 0.6);
+    cam.position.set(tx + 2, 3.5, 18); cam.lookAt(tx + 2, 1.5, 0);
+    for (let i = 0; i < NPART; i++) { const k = i * 3; vel[k + 1] -= 9.8 * dt * 0.3; pos[k] += vel[k] * dt; pos[k + 1] += vel[k + 1] * dt; pos[k + 2] += vel[k + 2] * dt; if (pos[k + 1] < 0) respawn(i, tx); }
+    pgeo.attributes.position.needsUpdate = true;
+    R.render(scene, cam);
+  };
+  const tc = performance.now(); frame(0, 0); R.getContext().finish(); const compileMs = performance.now() - tc;
+  await new Promise(done => {
+    const tick = now => {
+      if (!t0) { t0 = last = now; requestAnimationFrame(tick); return; }
+      const dt = Math.min(0.05, (now - last) / 1000); ft.push(now - last); last = now;
+      frame(now, dt); frames++;
+      if (now - t0 < SECS * 1000) requestAnimationFrame(tick); else done();
+    };
+    requestAnimationFrame(tick);
+  });
+  const el = (last - t0) / 1000, srt = ft.slice(1).sort((a, b) => a - b), pc = p => srt.length ? srt[Math.min(srt.length - 1, Math.floor(p * srt.length))] : 0;
+  const px = new Uint8Array(4), gl = R.getContext(); gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const r = { label, dpr, buf: [gl.drawingBufferWidth, gl.drawingBufferHeight], fps: +(frames / el).toFixed(1), p50: +pc(0.5).toFixed(1), p95: +pc(0.95).toFixed(1),
+    worst: +(srt[srt.length - 1] || 0).toFixed(1), calls: R.info.render.calls, tris: R.info.render.triangles, firstFrameMs: Math.round(compileMs), centrePx: [...px], lost };
+  R.dispose(); scene.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) [].concat(o.material).forEach(m => { if (m.map) m.map.dispose(); m.dispose(); }); });
+  return r;
+}
+
+async function runAll() {
+  lines.length = BASE; res.runs = []; res.done = false; res.error = null;
+  try {
+    const THREE = await loadThree(); log(`three r${THREE.REVISION}  scene: box + fog + ${NPL} planes + 1 spot + ${NPART} particles, ${SECS} s per pass`);
+    const dev = Math.min(devicePixelRatio || 1, DPRCAP);
+    const passes = [{ dpr: 1, instanced: false, label: 'DPR 1, planes as meshes' }, { dpr: dev, instanced: false, label: `DPR ${dev}, planes as meshes` }, { dpr: dev, instanced: true, label: `DPR ${dev}, planes instanced` }];
+    for (const p of passes) {
+      log(`… ${p.label}`);
+      const cv = document.getElementById('c'), fresh = cv.cloneNode(); cv.replaceWith(fresh);   // fresh context per pass
+      const r = await runPass(THREE, fresh, p); res.runs.push(r); lines.pop();
+      log(`${r.label}: ${r.fps} fps  p50 ${r.p50} ms  p95 ${r.p95} ms  worst ${r.worst} ms  | ${r.buf.join('x')} px, ${r.calls} draws, ${r.tris} tris, 1st frame ${r.firstFrameMs} ms${r.lost ? '  CONTEXT LOST' : ''}`);
+    }
+    log('done. (fps is capped by the screen refresh: 60/90/120 = at the cap)');
+  } catch (e) { res.error = String(e && e.message || e); log('ERROR ' + res.error); }
+  res.done = true;
+}
+document.getElementById('hide').onclick = () => { out.style.display = out.style.display === 'none' ? '' : 'none'; };
+document.getElementById('copy').onclick = async () => { try { await navigator.clipboard.writeText(lines.join('\n')); } catch (_) { const t = document.createElement('textarea'); t.value = lines.join('\n'); document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); } };
+document.getElementById('again').onclick = () => { if (res.done) runAll(); };
+runAll();
+</script>
+</body>
+</html>
