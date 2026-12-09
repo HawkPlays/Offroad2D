@@ -36,7 +36,7 @@ const MAP = [
   ['Rocks.jpg',                  null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Front_face.jpg',             null,           'skip',  'old painted soil face (the face reuses the trail textures)'],
   ['Jeep_tyre.png',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): circular mask at the outer edge (hollow: 3D rim)'],
-  ['Jeep_tread.jpg',             'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default)'],
+  ['Jeep_tread.png',             'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default)'],
   ['Seamless_tyre_tread.jpg',    null,           'skip',  'old Jeep tread (replaced by Jeep_tread.jpg)'],
   ['Bogger_tyre.png',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
   ['Bogger_tread.png',           'wheel_tread_bogger', 'treadv', 'tread wrap (vertical strip), Mega Bogger'],
