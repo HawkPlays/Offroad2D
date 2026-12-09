@@ -30,14 +30,8 @@ const MAP = [
   ['Far_mountain_bg.jpg',        'bg_mountains', 'layer', 'far parallax layer (mountains)'],
   ['Mid_forest_bg.jpg',          'bg_pines',     'layer', 'mid parallax layer (pines + mist)'],
   ['Treeline_bg.jpg',            'bg_bushes',    'layer', 'near parallax layer (bushes)'],
-  ['Dirt.jpg',                   null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
-  ['Gravel.jpg',                 null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
-  ['Mud.jpg',                    null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
-  ['Rocks.jpg',                  null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
-  ['Front_face.jpg',             null,           'skip',  'old painted soil face (the face reuses the trail textures)'],
   ['Jeep_tyre.png',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): circular mask at the outer edge (hollow: 3D rim)'],
-  ['Jeep_tread.png',             'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default)'],
-  ['Seamless_tyre_tread.jpg',    null,           'skip',  'old Jeep tread (replaced by Jeep_tread.jpg)'],
+  ['Jeep_tread_2.png',           'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default): centre sipes'],
   ['Bogger_tyre.png',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
   ['Bogger_tread.png',           'wheel_tread_bogger', 'treadv', 'tread wrap (vertical strip), Mega Bogger'],
   ['Buggy_tyre.png',             'wheel_face_buggy',   'wheel', 'wheel cap, Rock Buggy (crawler03)'],
@@ -375,7 +369,7 @@ function lugStrip(im, Nf, circ) {
 }
 // -- per kind ---------------------------------------------------------------------------------------------------------------
 const report = [];
-function processOne(file, name, kind) {
+function processOne(file, name, kind, opt = {}) {
   const im0 = load(path.join(RAW, file)), meta = { src: file, kind };
   // transparent art (a cut-out tyre face): composite over a flat key grey first, so the background / hole detection below
   // sees one plain background (transparent texels carry arbitrary colour)
@@ -609,9 +603,9 @@ for (const m of MAP) if (!files.includes(m[0]) && m[1]) console.log(`  MISSING $
 if (args.includes('--list')) process.exit(0);
 fs.mkdirSync(OUT, { recursive: true });
 const manPath = path.join(OUT, 'manifest.json'), man = fs.existsSync(manPath) ? JSON.parse(fs.readFileSync(manPath, 'utf8')) : {};
-for (const [f, name, kind] of MAP) {
+for (const [f, name, kind, , opt] of MAP) {
   if (!name || !files.includes(f) || (ONLY && !ONLY.has(name))) continue;
-  const t0 = Date.now(), m = processOne(f, name, kind);
+  const t0 = Date.now(), m = processOne(f, name, kind, opt || {});
   man[name] = m;
   const seam = ['seamX', 'seamY'].filter(k => k in m).map(k => `${k} ${m[k]}`).join(' ');
   console.log(`${name.padEnd(13)} ${String(m.w + 'x' + m.h).padEnd(10)} ${(m.bytes / 1024).toFixed(0).padStart(4)} KB ${seam}${m.rawSeam ? ' (raw ' + m.rawSeam.join('/') + ')' : m.rawSeamX ? ' (raw ' + m.rawSeamX + ')' : ''}  ${Date.now() - t0} ms`);
