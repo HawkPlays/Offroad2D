@@ -792,8 +792,9 @@ export class RendererGL {
     const rimCol = lin(lk.rim || '#9aa0a8'), hole = fm ? fm.hole : 0.58, artRim = fm && !fm.hollow;
     const mkM = front => {
       const T2 = AT ? { tread: AT['wheel_tread' + ta], face: AT['wheel_face' + ta], tn: AT['wheel_tread' + ta + '_n'], fn: AT['wheel_face' + ta + '_n'] } : null;
-      const M = T2 ? { tread: tyreMaterial({ map: T2.tread, normalMap: T2.tn, roughness: 0.88, metalness: 0 }), face: tyreMaterial({ map: T2.face, normalMap: T2.fn, roughness: 0.9, metalness: 0 }) }
-        : { tread: tyreMaterial({ color: lin('#1d1d1f'), map: this.tex, roughness: 0.9 }), face: tyreMaterial({ color: lin('#3a3a3e'), map: this.tex, roughness: 0.9 }) };
+      const RB = G0.tyreRubber, rub = { roughness: RB.rough, metalness: 0, spec: RB.spec, f90: RB.f90 };   // rubber: rough, low specular
+      const M = T2 ? { tread: tyreMaterial({ map: T2.tread, normalMap: T2.tn, ...rub }), face: tyreMaterial({ map: T2.face, normalMap: T2.fn, ...rub }) }
+        : { tread: tyreMaterial({ color: lin('#1d1d1f'), map: this.tex, ...rub }), face: tyreMaterial({ color: lin('#3a3a3e'), map: this.tex, ...rub }) };
       if (T2) { M.tread.normalScale.set(1.2, 1.2); M.face.normalScale.set(1.1, -1.1); }   // face uv: v up = art up (y flip in the art = −y)
       const RF = G0.rimFinish[lk.rimFinish] || G0.rimFinish.paint;   // metal / paint finish (look.rimFinish), reflections: _applyEnv
       M.rim = tyreMaterial({ color: artRim ? 0xffffff : rimCol, map: artRim && T2 ? T2.face : null, vertexColors: true, roughness: artRim ? 0.6 : RF.rough, metalness: artRim ? 0.2 : RF.metal });
@@ -1074,6 +1075,7 @@ export class RendererGL {
    *  over its z span, jittered, triplanar boulder texture) + a contact blob; anything else (no surface = physics 'wood') = a bark
    *  cylinder (bark from the log's own `wood` key: woodTex, darker end caps). */
   _logs(logs) {
+    this._logsNow = logs;                                              // live poses (winch rope drapes over them)
     const T = this.terrain.trail, G = TUNING.render.gl, DS = this.art ? this.art.disp : {}, GD = G.disp;
     for (let i = 0; i < logs.length; i++) {
       const l = logs[i], d = this.logDefs[i] || {}, rock = isRock(d.surface), strip = rock && d.z0 == null && d.z1 == null;
@@ -1380,7 +1382,7 @@ export class RendererGL {
     const dxz = Math.hypot(W.ax - W.mx, zA - mz) || 1e-3, g = [], hu = [];
     for (let i = 0; i <= N; i++) {
       const u = i / N, x = W.mx + (W.ax - W.mx) * u, z = mz + (zA - mz) * u;
-      const gy = i === 0 || i === N ? -Infinity : this._groundAt(x, z) + ROPE_R * 1.2;
+      const gy = i === 0 || i === N ? -Infinity : Math.max(this._groundAt(x, z), this._obstTop(x, z)) + ROPE_R * 1.2;
       g.push(Number.isFinite(gy) ? gy : -Infinity); out[i][0] = x; out[i][2] = z;
     }
     // taut path: upper hull of the end points + the ground samples (monotone chain over u)
@@ -1400,6 +1402,22 @@ export class RendererGL {
       out[i][1] = y;
     }
     return out;
+  }
+  /** Highest obstacle top at (x, z) for the rope: every log from its live physics pose (rock strip, boulder, wood log: circle
+   *  r + 3 % (the drawn stones / bark stay within +2 %) over its z span) and the static rock polygons over their lane span. */
+  _obstTop(x, z) {
+    let y = -Infinity; const L = this._logsNow || [], D = this.logDefs || [], rim = this.terrain.trail.rim ?? 2.85;
+    for (let i = 0; i < L.length; i++) {
+      const l = L[i], d = D[i] || {}, R = l.r * 1.03, dx = x - l.x; if (Math.abs(dx) >= R) continue;
+      const LW = (d.length || 2 * rim) / 2, z0 = d.z0 ?? -LW, z1 = d.z1 ?? LW; if (z < z0 - 0.05 || z > z1 + 0.05) continue;
+      y = Math.max(y, l.y + Math.sqrt(R * R - dx * dx));
+    }
+    for (const poly of (this.level && this.level.polygons) || []) {
+      const [za, zb] = poly.lane === 'near' ? [0, rim] : poly.lane === 'far' ? [-rim, 0] : [-rim, rim]; if (z < za || z > zb) continue;
+      const P = poly.points;
+      for (let k = 0; k < P.length; k++) { const a = P[k], b = P[(k + 1) % P.length]; if ((x - a[0]) * (x - b[0]) > 0 || a[0] === b[0]) continue; y = Math.max(y, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])); }
+    }
+    return y;
   }
   /** Static rock polygons (level `polygons`, physics chain loops on the ground body): extruded across their lane span (near =
    *  z 0..rim, far = −rim..0, both = the trail width), rock material (triplanar with art). */

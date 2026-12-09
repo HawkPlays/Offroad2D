@@ -36,9 +36,7 @@ const MAP = [
   ['Rocks.jpg',                  null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Front_face.jpg',             null,           'skip',  'old painted soil face (the face reuses the trail textures)'],
   ['Jeep_tyre.png',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): transparent outside + centre (hollow: 3D rim)'],
-  // stretch: the Jeep strip's bars sit 4.5 % of the tyre width apart (≈ 180 around the tyre as drawn); 3.4x along the roll
-  // -> 4 wraps x ~12 bars ≈ 49 lugs, matching the ~44 drawn on Jeep_tyre.png (aspect metadata only, the image is unchanged)
-  ['Jeep_tread.jpg',             'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default)', { stretch: 3.4 }],
+  ['Jeep_tread.jpg',             'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default)'],
   ['Jeep_tyre.jpg',              null,           'skip',  'old Jeep face (replaced by Jeep_tyre.png)'],
   ['Seamless_tyre_tread.jpg',    null,           'skip',  'old Jeep tread (replaced by Jeep_tread.jpg)'],
   ['Bogger_tyre.jpg',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
@@ -251,7 +249,7 @@ function saveNormal(im, file) {
 }
 // -- per kind ---------------------------------------------------------------------------------------------------------------
 const report = [];
-function processOne(file, name, kind, opt = {}) {
+function processOne(file, name, kind) {
   const im0 = load(path.join(RAW, file)), meta = { src: file, kind };
   // transparent art (a cut-out tyre face): composite over a flat key grey first, so the background / hole detection below
   // sees one plain background (transparent texels carry arbitrary colour)
@@ -299,7 +297,6 @@ function processOne(file, name, kind, opt = {}) {
     im = resizeWrapX(im, SIZE.tread, Math.min(SIZE.tread, pot(SIZE.tread / meta.aspect)));   // ≤ 1024²
     seams.x = seamRatio(im, 'x'); seams.y = 1;                           // y never wraps (shoulder to shoulder)
     normalOut = heightNormal(im, true, 9.0);
-    if (opt.stretch) { meta.stretch = opt.stretch; meta.aspect = +(meta.aspect * opt.stretch).toFixed(3); }
   } else if (kind === 'wheel') {
     // the tyre circle: bbox of the pixels far from the corner grey, square crop; outside the circle = the outer tread colour;
     // hole = the inner background disc (hollow art: the rim is separate geometry) or, without one, the drawn rim edge (meta.hole,
@@ -477,9 +474,9 @@ for (const m of MAP) if (!files.includes(m[0]) && m[1]) console.log(`  MISSING $
 if (args.includes('--list')) process.exit(0);
 fs.mkdirSync(OUT, { recursive: true });
 const manPath = path.join(OUT, 'manifest.json'), man = fs.existsSync(manPath) ? JSON.parse(fs.readFileSync(manPath, 'utf8')) : {};
-for (const [f, name, kind, , opt] of MAP) {
+for (const [f, name, kind] of MAP) {
   if (!name || !files.includes(f) || (ONLY && !ONLY.has(name))) continue;
-  const t0 = Date.now(), m = processOne(f, name, kind, opt);
+  const t0 = Date.now(), m = processOne(f, name, kind);
   man[name] = m;
   const seam = ['seamX', 'seamY'].filter(k => k in m).map(k => `${k} ${m[k]}`).join(' ');
   console.log(`${name.padEnd(13)} ${String(m.w + 'x' + m.h).padEnd(10)} ${(m.bytes / 1024).toFixed(0).padStart(4)} KB ${seam}${m.rawSeam ? ' (raw ' + m.rawSeam.join('/') + ')' : m.rawSeamX ? ' (raw ' + m.rawSeamX + ')' : ''}  ${Date.now() - t0} ms`);

@@ -30,7 +30,9 @@ export function tyreGeometry(p) {
   const strip = (a, b, flip) => { for (let i = 0; i < seg; i++) { const p0 = a + i, p1 = a + i + 1, q0 = b + i, q1 = b + i + 1; if (flip) idx.push(p0, q0, p1, p1, q0, q1); else idx.push(p0, p1, q0, p1, q1, q0); } };
   // band: v = arc position across (shoulder to shoulder): the tread art covers the shoulders too (lugs wrap over them)
   let L = 0; const acc = [0], B = P.band; for (let k = 1; k < B.length; k++) { L += Math.hypot(B[k][0] - B[k - 1][0], B[k][1] - B[k - 1][1]); acc.push(L); }
-  const reps = Math.max(1, Math.round(TAU * p.radius / (p.width * (p.treadAspect || 4))));
+  // whole copies of the strip around the tyre: one copy = treadAspect x the length the art's height covers (the band arc, shoulder
+  // to shoulder), so the lugs keep the art's proportions (rounding: ≤ ~5 % squash / stretch); never stretched to a lug count
+  const reps = Math.max(1, Math.round(TAU * p.radius / (L * (p.treadAspect || 4))));
   const s0 = idx.length; let prev = -1;
   B.forEach(([z, rho], k) => { const b = ring(z, rho, (a, i) => [i / seg * reps, acc[k] / L], 1, acc[k] / L); if (prev >= 0) strip(prev, b, true); prev = b; });
   groups.push([s0, idx.length - s0, 0]);
@@ -50,7 +52,7 @@ export function tyreGeometry(p) {
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
   for (const [s, n, m] of groups) g.addGroup(s, n, m);
-  g.userData.params = { ...p, seg, reps };
+  g.userData.params = { ...p, seg, reps, bandL: L };
   g.userData.rest = Float32Array.from(pos); g.userData.kind = Uint8Array.from(kind); g.userData.t = Float32Array.from(ringT);
   shapeTyre(g, p);
   return g;
@@ -119,15 +121,17 @@ export function rimGeometry(p) {
 /** Tyre / rim material with a night-safe light floor + rim light + headlight spill (MeshStandard; uniforms on userData.tyre:
  *  uFloor (colour x albedo, never pure black), uRim (fresnel rim colour), uLamp (spill colour), uLampDir (view space)). */
 export function tyreMaterial(o) {
-  const m = new THREE.MeshStandardMaterial(o);
-  const U = { uFloor: { value: new THREE.Color(0, 0, 0) }, uRim: { value: new THREE.Color(0, 0, 0) }, uLamp: { value: new THREE.Color(0, 0, 0) }, uLampDir: { value: new THREE.Vector3(1, 0, 0) } };
+  const { spec, f90, ...std } = o, m = new THREE.MeshStandardMaterial(std);
+  const U = { uFloor: { value: new THREE.Color(0, 0, 0) }, uRim: { value: new THREE.Color(0, 0, 0) }, uLamp: { value: new THREE.Color(0, 0, 0) }, uLampDir: { value: new THREE.Vector3(1, 0, 0) },
+    uSpec: { value: o.spec ?? 1 }, uF90: { value: o.f90 ?? 1 } };   // rubber: low specular (F0 x uSpec, grazing F90)
   m.userData.tyre = U;
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uFloor, uRim, uLamp, uLampDir;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uFloor, uRim, uLamp, uLampDir; uniform float uSpec, uF90;')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= uSpec; material.specularF90 *= uF90;')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   { vec3 vd = normalize(vViewPosition); float fr = pow(1.0 - clamp(dot(normal, vd), 0.0, 1.0), 3.0);
-    totalEmissiveRadiance += diffuseColor.rgb * uFloor + uRim * fr * (0.35 + diffuseColor.rgb) + uLamp * diffuseColor.rgb * max(0.0, dot(normal, uLampDir)); }`);
+    totalEmissiveRadiance += diffuseColor.rgb * uFloor + uRim * fr * (0.08 + diffuseColor.rgb) + uLamp * diffuseColor.rgb * max(0.0, dot(normal, uLampDir)); }`);
   };
   m.customProgramCacheKey = () => 'o2d-tyre';
   return m;

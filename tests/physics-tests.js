@@ -2906,7 +2906,7 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
 });
 
 // ---- WebGL prototype (renderer-gl.js, headless scene graph): pose + contact + framing, no pixels --------------------------------
-const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, GLG = isNode ? await import('../engine/gl-ground.js') : null, RM = await import('../engine/render-math.js');
+const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, GLG = isNode ? await import('../engine/gl-ground.js') : null, RM = await import('../engine/render-math.js'), GLW = isNode ? await import('../engine/gl-wheel.js') : null;
 test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 cm of the drawn terrain mesh, chassis + hubs at the render pose (physics + pitchGain, < 1 mm), world points frame on screen like the 2.5D view (< 0.5 px)', ['render', 'smoke'], check => {
   const M1 = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : k === 'getTransform' ? () => M1 : P3.ctx[k], set: (t, k, v) => { t[k] = v; return true; } });   // stub + getTransform (2D side view)
   const lv = LEVELS.level02, cfg = VEHICLES.crawler01, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
@@ -3124,6 +3124,39 @@ test('webgl winch rope (headless): the drawn rope never passes through the drawn
     }
   }
   check('rope cases ran', n >= 8, n);
+  // over obstacles: a rope laid across every log (rock strip, boulder, wood) never passes through it (circle + 3 %) or the ground
+  let crossed = 0, worst = 0, at = '';
+  for (const id of Object.keys(LEVELS)) {
+    const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true });
+    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); run(phys, 0.5, () => {});
+    const logs = phys.getDynamic().logs; G._logs(logs);
+    logs.forEach((l, i) => {
+      const d = lv.logs[i] || {}, zc = d.z0 != null || d.z1 != null ? ((d.z0 ?? -2.8) + (d.z1 ?? 2.8)) / 2 : 0;
+      G.rope.userData.zA = zc;                                         // rope along the log's own z (crosses its span)
+      for (const extra of [0, 2]) {
+        const mx = l.x - 4, ax = l.x + 4, my = phys.groundAt(mx) + 0.6, ay = phys.groundAt(ax) + 0.4;
+        const P = G.ropePath({ mx, my, ax, ay, length: Math.hypot(ax - mx, ay - my) + extra }, zc);
+        for (let k = 1; k < P.length - 1; k++) {
+          const ob = G._obstTop(P[k][0], P[k][2]), top = Math.max(G._groundAt(P[k][0], P[k][2]), ob);
+          if (ob > G._groundAt(P[k][0], P[k][2])) crossed++;
+          if (top - P[k][1] > worst) { worst = top - P[k][1]; at = `${id} log ${i} (${d.surface}, x ${l.x.toFixed(1)})`; }
+        }
+      }
+    });
+  }
+  check('ropes laid across logs pass over them (rock strips, boulders, wood logs)', crossed > 50, crossed);
+  check('the rope never cuts a log or the ground', worst <= 0.002, `${(worst * 100).toFixed(1)} cm under at ${at}`);
+});
+test('webgl tyre treads keep the art proportions: whole strip copies around the tyre (one copy = aspect x the band arc), every rig within 15 % (whole copies), no stretch', ['render', 'smoke'], check => {
+  const { man } = GLART, TW = TUNING.render.gl;
+  for (const vid of Object.keys(VEH_P2)) {
+    const cfg = VEH_P2[vid], k = cfg.look && cfg.look.tyreArt ? '_' + cfg.look.tyreArt : '', e = man['wheel_tread' + k];
+    if (!e) { check(`${vid}: tread art`, false, 'wheel_tread' + k); continue; }
+    const r = cfg.wheels.radius, w = Math.min(0.55, Math.max(0.32, r * 0.8));
+    const g = GLW.tyreGeometry({ radius: r, width: w, seg: TW.wheelSeg, shoulder: TW.shoulder, bulge: TW.bulge, hole: 0.5, lugDepth: 0, treadAspect: e.aspect });
+    const { reps, bandL } = g.userData.params, sc = 2 * Math.PI * r / (reps * bandL * e.aspect);
+    check(`${vid}: ${reps} copies, lug length x ${sc.toFixed(3)} of the art`, Math.abs(sc - 1) <= 0.15 && !e.stretch, sc.toFixed(3));
+  }
 });
 test('webgl physics coverage (headless): every physics body and every fixture of every level has a visual (terrain chunk, log mesh, bridge plank instance + posts, rock polygon, chassis + tyres), with and without art', ['render', 'smoke'], check => {
   for (const withArt of [false, true]) for (const id of Object.keys(LEVELS)) {

@@ -41,10 +41,13 @@ export const TUNING = {
       // ≤ the −7 % tolerance), rim dish sunk inside the sidewall (m); contact darkening blob per tyre (day / night opacity);
       // night: light floor (x albedo: never pure black), fresnel rim light, headlight spill on the front tyres (x night share)
       wheelSeg: 96, shoulder: 0.16, bulge: 0.022, lugDepth: 0.05, rimInset: 0.075, blobTyre: 0.35, blobTyreNight: 0.7,
-      tyreNight: { floor: 0.06, rim: '#6f86a8', rimI: 0.5, lamp: '#ffe9c0', lampI: 0.55 },
+      tyreNight: { floor: 0.05, rim: '#6f86a8', rimI: 0.16, lamp: '#ffe9c0', lampI: 0.28 },
+      // tyre rubber (tread + face): roughness, specular F0 x spec (0.04 x 0.5 = 0.02), grazing F90 (1 = a white sheen at
+      // grazing angles: the moonlit tread read blue-white)
+      tyreRubber: { rough: 0.9, spec: 0.5, f90: 0.35 },
       // rims (truck look.rimFinish, colour look.rim): metalness / roughness per finish; reflections from a small per-atmosphere
       // environment map built from its sky (renderer-gl _env: PMREM, rims only, the ground is not lit by it), x envI
-      rimFinish: { paint: { metal: 0.15, rough: 0.36 }, matte: { metal: 0, rough: 0.74 }, gunmetal: { metal: 0.85, rough: 0.4 },
+      rimFinish: { paint: { metal: 0.15, rough: 0.36 }, steel: { metal: 0.8, rough: 0.48 }, matte: { metal: 0, rough: 0.74 }, gunmetal: { metal: 0.85, rough: 0.4 },
         bronze: { metal: 1, rough: 0.34 }, alloy: { metal: 1, rough: 0.26 } },
       rimEnv: { day: 1, dusk: 1, overcast: 1, night: 1.4, showroom: 1 },
       // log variety: second-bark patch weight cap (mixed barks)

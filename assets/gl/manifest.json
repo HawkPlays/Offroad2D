@@ -222,10 +222,9 @@
  "wheel_tread": {
   "src": "Jeep_tread.jpg",
   "kind": "treadv",
-  "aspect": 1.962,
+  "aspect": 0.577,
   "rawSeamX": 8.91,
   "period": 572,
-  "stretch": 3.4,
   "file": "wheels/wheel_tread.webp",
   "w": 1024,
   "h": 1024,
