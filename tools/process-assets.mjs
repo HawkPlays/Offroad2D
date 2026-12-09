@@ -35,17 +35,16 @@ const MAP = [
   ['Mud.jpg',                    null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Rocks.jpg',                  null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Front_face.jpg',             null,           'skip',  'old painted soil face (the face reuses the trail textures)'],
-  ['Jeep_tyre.jpg',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): circular mask at the outer edge (hollow: 3D rim)'],
+  ['Jeep_tyre.png',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): circular mask at the outer edge (hollow: 3D rim)'],
   ['Jeep_tread.jpg',             'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default)'],
-  ['Jeep_tyre.jpg',              null,           'skip',  'old Jeep face (replaced by Jeep_tyre.png)'],
   ['Seamless_tyre_tread.jpg',    null,           'skip',  'old Jeep tread (replaced by Jeep_tread.jpg)'],
-  ['Bogger_tyre.jpg',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
+  ['Bogger_tyre.png',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
   ['Bogger_tread.png',           'wheel_tread_bogger', 'treadv', 'tread wrap (vertical strip), Mega Bogger'],
-  ['Buggy_tyre.jpg',             'wheel_face_buggy',   'wheel', 'wheel cap, Rock Buggy (crawler03)'],
+  ['Buggy_tyre.png',             'wheel_face_buggy',   'wheel', 'wheel cap, Rock Buggy (crawler03)'],
   ['Buggy_tread.png',            'wheel_tread_buggy',  'treadv', 'tread wrap (vertical strip), Rock Buggy'],
-  ['Truggy_tyre.jpg',            'wheel_face_truggy',  'wheel', 'wheel cap, V8 Truggy (crawler04)'],
-  ['Truggy_tread.jpg',           'wheel_tread_truggy', 'treadv', 'tread wrap (vertical strip), V8 Truggy'],
-  ['Fango_tyre.jpg',             'wheel_face_fango',   'wheel', 'wheel cap, Fango GT (crawler05)'],
+  ['Truggy_tyre.png',            'wheel_face_truggy',  'wheel', 'wheel cap, V8 Truggy (crawler04)'],
+  ['Truggy_tread.jpeg',          'wheel_tread_truggy', 'treadv', 'tread wrap (vertical strip), V8 Truggy'],
+  ['Fango_tyre.png',             'wheel_face_fango',   'wheel', 'wheel cap, Fango GT (crawler05)'],
   ['Fango_tread.png',            'wheel_tread_fango',  'treadv', 'tread wrap (vertical strip), Fango GT'],
   ['Jeep_with_wheels_ref.jpg',   null,           'ref',   'reference: wheel size / position vs physics (not shipped)'],
   ['Jeep_empty_wells_side.jpg',  null,           'skip',  'future GLB body source (not processed yet)'],
@@ -224,20 +223,30 @@ function cropMargins(im) {
   const e = Math.round(im.h * 0.01); y0 += e; y1 -= e;
   return crop(im, 0, y0, im.w, y1 - y0 + 1);
 }
+const FACE_RMS = 0.05, FACE_K = 18.0;   // tyre face normal: height RMS over the sidewall ring, strength k (was k 7 on the raw luminance)
 /** Normal map from an art picture's luminance (raised = light): high-passed height (blur radius 1/24 of the width), Sobel,
  *  strength k. wrapX: the x edge wraps (tread). Out: R G = tangent normal x y (OpenGL), B = 0.5 + 0.5 z, A 1. */
-function heightNormal(im, wrapX, k) {
+function heightNormal(im, wrapX, k, ring) {
   const { w, h } = im, H = new Float32Array(w * h); for (let i = 0; i < H.length; i++) H[i] = lum(im.d, 4 * i);
   const B = blurWrap(H, w, h, Math.max(2, Math.round(w / 24))); for (let i = 0; i < H.length; i++) H[i] -= B[i];
+  // ring [lo, hi] (fractions of the half width): scale the height so its RMS over the ring = FACE_RMS (dark and light arts get the same
+  // relief strength; the hole and the outside carry no detail)
+  if (ring) {
+    let sq = 0, n = 0; const R = w / 2;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const r = Math.hypot(x + 0.5 - R, y + 0.5 - R) / R; if (r > ring[0] && r < ring[1]) { sq += H[y * w + x] ** 2; n++; } }
+    const g = FACE_RMS / Math.max(1e-4, Math.sqrt(sq / Math.max(1, n))); ring.rms = +Math.sqrt(sq / Math.max(1, n)).toFixed(4); for (let i = 0; i < H.length; i++) H[i] *= g;
+  }
   const at = (x, y) => { x = wrapX ? (x + w) % w : Math.min(w - 1, Math.max(0, x)); y = Math.min(h - 1, Math.max(0, y)); return H[y * w + x]; };
-  const o = { w, h, d: new Float32Array(4 * w * h) }, s = k * Math.max(w, h) / 512;
+  let tl = 0, tn = 0; const o = { w, h, d: new Float32Array(4 * w * h) }, s = k * Math.max(w, h) / 512;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const gx = (at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)) / 8;
     const gy = (at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)) / 8;
     // image y runs down, OpenGL tangent y up: +gy (height rising downward) tilts the normal up
     let nx = -gx * s, ny = gy * s, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
     const i = 4 * (y * w + x); o.d[i] = 0.5 + 0.5 * nx; o.d[i + 1] = 0.5 + 0.5 * ny; o.d[i + 2] = 0.5 + 0.5 * nz; o.d[i + 3] = 1;
+    if (ring) { const r = Math.hypot(x + 0.5 - w / 2, y + 0.5 - w / 2) / (w / 2); if (r > ring[0] && r < ring[1]) { tl += Math.hypot(nx, ny); tn++; } }
   }
+  if (ring) ring.tilt = +(tl / Math.max(1, tn)).toFixed(3);   // mean slope sin(angle) over the ring (log)
   return o;
 }
 /** Normal map file: cwebp near-lossless 60 (ffmpeg lossless without cwebp); returns the bytes. */
@@ -444,7 +453,7 @@ function processOne(file, name, kind) {
     }
     meta.circle = { cx: Math.round(cx), cy: Math.round(cy), r: Math.round(R) };
     const S = Math.min(SIZE.wheel, pot(2 * R) > 2 * R * 1.2 ? pot(2 * R) / 2 : pot(2 * R)); im = resize(im, S, S);
-    normalOut = heightNormal(im, false, 7.0);
+    { const ring = [meta.hole, 0.985]; normalOut = heightNormal(im, false, FACE_K, ring); meta.heightRms = ring.rms; meta.normalTilt = ring.tilt; }
     // circular mask at the tyre's outer edge (JPG art has no alpha): soft ±1 px, colour outside = the ring colour (no dark fringe)
     const Re = S / 2 * 0.995; alpha = true;
     for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) im.d[px(im, x, y) + 3] = 1 - smooth(Re - 1, Re + 1, Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2));
@@ -611,7 +620,7 @@ for (const [f, name, kind] of MAP) {
 for (const [f, name, kind] of MAP) {
   if (!name || files.includes(f) || !man[name] || (ONLY && !ONLY.has(name)) || man[name].lugsFace || !/^wheel_/.test(name)) continue;
   const file = path.join(OUT, man[name].file); if (!fs.existsSync(file)) continue;
-  let im = flatten(load(file)); const m = man[name]; let k = 7.0, wrap = false;
+  let im = flatten(load(file)); const m = man[name]; let k = FACE_K, wrap = false;
   if (kind === 'wheel') { Object.assign(m, tyreFace(im, m.hollow ? m.hole : 0.58)); saveWebp(im, file, QUAL.wheel, false); }
   else {
     const Nf = (man[name.replace('wheel_tread', 'wheel_face')] || {}).lugs, ls = Nf ? lugStrip(im, Nf, true) : null;
@@ -619,7 +628,7 @@ for (const [f, name, kind] of MAP) {
     im = ls.im; m.aspect = +(m.aspect * ls.scale).toFixed(3); Object.assign(m, ls.meta);
     m.w = im.w; m.h = im.h; m.seamX = +seamRatio(im, 'x').toFixed(2); saveWebp(im, file, QUAL.treadv, false); k = 9.0; wrap = true;
   }
-  m.bytes = fs.statSync(file).size; m.normal = rel(name, '_n.webp'); m.bytesN = saveNormal(heightNormal(im, wrap, k), outp(name, '_n.webp'));
+  m.bytes = fs.statSync(file).size; m.normal = rel(name, '_n.webp'); m.bytesN = saveNormal(heightNormal(im, wrap, k, kind === 'wheel' ? [m.hole, 0.985] : null), outp(name, '_n.webp'));
   console.log(`${name.padEnd(18)} upgraded from the committed WebP (${m.w}x${m.h}, ${m.lugs ? m.lugs + ' face lugs' : m.lugsStrip + ' lugs x ' + m.reps + ' reps'}, normal ${(m.bytesN / 1024).toFixed(0)} KB)`);
 }
 for (const [k, name, o] of PBR) {

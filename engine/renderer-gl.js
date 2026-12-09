@@ -803,7 +803,7 @@ export class RendererGL {
     const tyreMats = [mkM(true), mkM(false)];
     this._tyreMats = tyreMats; this._envOn = null;                     // rims pick up the atmosphere env map on the next draw
     const steelM = new THREE.MeshLambertMaterial({ color: lin(pt.frame || '#2a2d33') });
-    const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, shoulder: G0.shoulder, bulge: G0.bulge, hole, inset: G0.rimInset, lugDepth: G0.lugDepth * r,
+    const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, shoulder: G0.shoulder, bulge: G0.bulge, bead: G0.tyreBead * tw, sideSeg: G0.sideSeg, hole, inset: G0.rimInset, lugDepth: G0.lugDepth * r,
       treadAspect: (tm && tm.aspect) || 4, treadReps: (tm && tm.reps) || 0, treadU0: (tm && tm.u0) || 0, lugSample: AT ? this._lugSampler(AT['wheel_tread' + ta]) : null };
     const wheels = [], knuckleG = new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.12, 12, 1).rotateX(Math.PI / 2);
     for (let i = 0; i < 4; i++) {

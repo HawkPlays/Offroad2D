@@ -62,8 +62,9 @@ window.o2dGL = async ({ zoom = 1, dx = 0, dy = 0, q = 0.88 } = {}) => {
   return { art: !!G.art, w: c.width, h: c.height, x: +f.vehicle.x.toFixed(1), y: +f.vehicle.y.toFixed(1), winch: !!(f.vehicle.winch && f.vehicle.winch.attached), url: c.toDataURL('image/jpeg', q) };
 };
 /** GL close-up of one tyre (near side wheel `i` = the one with the largest z when i < 0): zoom = ppm multiplier; JPEG. */
-window.o2dTyre = async ({ i = -1, zoom = 6, q = 0.9 } = {}) => {
+window.o2dTyre = async ({ i = -1, zoom = 6, q = 0.9, L = null } = {}) => {   // L: light overrides of the current atmosphere (e.g. {sd: [-0.9, 0.2, 0.25]} = a grazing sun)
   await ready(); const G = S.R[1], f = S.f, v = f.vehicle, b0 = G.ppmBase;
+  if (L) { Object.assign(RendererGL.ATMOS[S.sr ? 'showroom' : G.atmoName], L); G._litBy = null; }
   const o = i >= 0 ? v.wheels[i] : v.wheels.reduce((a, c) => ((c.z || 0) > (a.z || 0) || ((c.z || 0) === (a.z || 0) && c.x > a.x) ? c : a));
   G.ppmBase = b0 * zoom; G.draw(f); G.ppmBase = b0;
   const [sx, sy] = G.project(o.x, o.y, o.z || 0);

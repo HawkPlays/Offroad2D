@@ -38,9 +38,9 @@ export const TUNING = {
       // below the rim (the edge lip is physics), full by faceFull; plank board gaps cut down ≤ groove m (deck top never rises)
       disp: { boulder: 0.07, log: 0.022, face: 0.16, faceTop: 0.22, faceFull: 0.7, lump: 0.05, groove: 0.012 },
       // tyres (gl-wheel.js): around segments, shoulder (fraction of width), sidewall bulge (m), lug groove depth (fraction of r,
-      // ≤ the −7 % tolerance), rim dish sunk inside the sidewall (m); contact darkening blob per tyre (day / night opacity);
+      // ≤ the −7 % tolerance), tyreBead (bead sunk inside the tread's outer plane, x width), sideSeg (sidewall rings), rim dish sunk inside the bead (m); contact darkening blob per tyre (day / night opacity);
       // night: light floor (x albedo: never pure black), fresnel rim light, headlight spill on the front tyres (x night share)
-      wheelSeg: 96, shoulder: 0.16, bulge: 0.022, lugDepth: 0.05, rimInset: 0.075, blobTyre: 0.35, blobTyreNight: 0.7,
+      wheelSeg: 96, shoulder: 0.16, bulge: 0.036, tyreBead: 0.09, sideSeg: 16, lugDepth: 0.05, rimInset: 0.075, blobTyre: 0.35, blobTyreNight: 0.7,
       tyreNight: { floor: 0.05, rim: '#6f86a8', rimI: 0.16, lamp: '#ffe9c0', lampI: 0.28 },
       // tyre rubber (tread + face): roughness, specular F0 x spec (0.04 x 0.5 = 0.02), grazing F90 (1 = a white sheen at
       // grazing angles: the moonlit tread read blue-white)

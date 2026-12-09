@@ -11,12 +11,16 @@ import * as THREE from './vendor/three.mjs';
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+/** Sidewall z at t (0 bead .. 1 shoulder): the bead sits `bead` m inside the tread's outer plane, the wall swells out by `bulge`
+ *  (sin² around mid-height) and meets the shoulder flat (no crease). */
+const wallZ = (w, bead, bulge, t) => w / 2 - bead * (1 - t) * (1 - t) + bulge * Math.sin(Math.PI * t) ** 2;
+export const beadSink = p => p.bead ?? p.width * 0.09;
 
 /** Cross-section (near side z > 0 -> far side): [z, rho, kind (0 sidewall, 1 band), t (0..1 along the part)] per ring. */
 function profile(p) {
   const w = p.width, r = p.radius, e = Math.min(w * (p.shoulder ?? 0.16), r * 0.3), rh = r * (p.hole ?? 0.58), b = p.bulge ?? 0;
-  const side = [], band = [], SW = 7, SH = 6, TB = 6;
-  for (let k = 0; k <= SW; k++) { const t = k / SW; side.push([w / 2 - e * 0.35 * (1 - t) + b * Math.sin(Math.PI * Math.min(1, t * 1.15)), rh + (r - e - rh) * t, 0, t]); }
+  const side = [], band = [], SW = p.sideSeg || 16, SH = 6, TB = 6, bd = beadSink(p);
+  for (let k = 0; k <= SW; k++) { const t = k / SW; side.push([wallZ(w, bd, b, t), rh + (r - e - rh) * t, 0, t]); }
   for (let k = 0; k <= SH; k++) { const a = k / SH * Math.PI / 2; band.push([w / 2 - e + e * Math.cos(a), r - e + e * Math.sin(a), 1, 0]); }
   for (let k = 1; k < TB; k++) band.push([(w / 2 - e) * (1 - 2 * k / TB), r, 1, 0]);
   for (let k = 0; k <= SH; k++) { const a = Math.PI / 2 + k / SH * Math.PI / 2; band.push([-(w / 2 - e) + e * Math.cos(a), r - e + e * Math.sin(a), 1, 0]); }
@@ -82,11 +86,11 @@ export function shapeTyre(g, p = g.userData.params) {
 /** Rim geometry (both sides): bead flange at the sidewall's inner edge -> barrel -> dish sunk `inset` m inside the sidewall ->
  *  hub boss + lug nuts. uv = the wheel-face art planar (art radius = tyre radius) for art rims; colour attribute: dish vents dark. */
 export function rimGeometry(p) {
-  const r = p.radius, w = p.width, rh = r * (p.hole ?? 0.58), inset = p.inset ?? Math.max(0.05, w * 0.22), seg = 48, pos = [], uv = [], col = [], idx = [];
+  const r = p.radius, w = p.width, rh = r * (p.hole ?? 0.58), inset = p.inset ?? Math.max(0.05, w * 0.22), seg = 48, bz = w / 2 - beadSink(p), pos = [], uv = [], col = [], idx = [];
   const nNuts = p.nuts || 6, vents = p.vents ?? 8;
   for (const sd of [1, -1]) {
     // lathe profile (z from the outer face of the tyre inward, rho): flange lip, barrel, dish (conical), hub boss, boss face
-    const zf = w / 2 - 0.006, zd = zf - inset, pr = [
+    const zf = bz + 0.004, zd = zf - inset, pr = [
       [zf + 0.004, rh * 1.035], [zf + 0.006, rh * 0.995], [zf - 0.01, rh * 0.965], [zd + 0.012, rh * 0.95], [zd, rh * 0.9],
       [zd - 0.008, rh * 0.62], [zd - 0.012, rh * 0.42], [zd - 0.004, rh * 0.36], [zd + inset * 0.45, rh * 0.33], [zd + inset * 0.5, rh * 0.26], [zd + inset * 0.5, 0.0005],
     ];
