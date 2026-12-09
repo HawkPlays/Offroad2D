@@ -6,11 +6,13 @@
 // dish sunk inside the sidewall (bead flange -> barrel -> dish -> hub boss + lug nuts), both sides. Sized from the physics tyre
 // radius + width (unchanged). Every tyre vertex sits on (ring, angle) so shapeTyre() can re-shape it in place.
 //   params: radius, width (m), seg (around), shoulder (fraction of width), bulge (m), hole (rim bead radius / radius),
-//   treadAspect (tread texture length / width), treadReps + treadU0 (lug-matched wraps + uv shift, optional), lugDepth (m), lugSample(u, v) -> 0..1 (1 = lug top) or null, inset (m).
+//   treadAspect (tread texture length / width), treadReps + treadU0 (lug-matched wraps + uv shift, optional), lugDepth (m), lugSample(u, v) -> 0..1 (1 = lug top) or null, inset (m),
+//   faceSample(u, v) -> 0..1 (1 = raised; face art planar uv) + faceRelief (m): the sidewall's lugs / ribs cut into the wall.
 import * as THREE from './vendor/three.mjs';
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 /** Sidewall z at t (0 bead .. 1 shoulder): the bead sits `bead` m inside the tread's outer plane, the wall swells out by `bulge`
  *  (sin² around mid-height) and meets the shoulder flat (no crease). */
 const wallZ = (w, bead, bulge, t) => w / 2 - bead * (1 - t) * (1 - t) + bulge * Math.sin(Math.PI * t) ** 2;
@@ -68,9 +70,13 @@ export function tyreGeometry(p) {
  *  deeper over the shoulders, none ever outward) + bulge already in the profile. Normals recomputed. */
 export function shapeTyre(g, p = g.userData.params) {
   const Pa = g.attributes.position.array, R0 = g.userData.rest, K = g.userData.kind, UV = g.attributes.uv.array, r = p.radius;
-  const ld = p.lugDepth ?? 0.02, S = p.lugSample;
+  const ld = p.lugDepth ?? 0.02, S = p.lugSample, F = p.faceSample, fr = p.faceRelief ?? 0, T = g.userData.t;
   for (let i = 0, v = 0; i < Pa.length; i += 3, v++) {
-    let x = R0[i], y = R0[i + 1]; const z = R0[i + 2];
+    let x = R0[i], y = R0[i + 1], z = R0[i + 2];
+    if (K[v] === 0 && F && fr > 0) {   // sidewall: the face art's height (lugs, ribs) cuts grooves INTO the wall (tops stay on the surface: width unchanged)
+      const t = T[v], w = sstep(0.04, 0.2, t) * (1 - sstep(0.96, 1, t));
+      z -= Math.sign(z) * fr * w * (1 - F(UV[2 * v], UV[2 * v + 1]));
+    }
     if (K[v] === 1 && S) {
       const rho = Math.hypot(x, y), cross = Math.abs(UV[2 * v + 1] - 0.5) * 2;   // 0 centre .. 1 shoulder edge
       const d = ld * (1 + 0.6 * clamp((cross - 0.6) / 0.4, 0, 1)) * (1 - S(UV[2 * v], UV[2 * v + 1]));
@@ -86,7 +92,7 @@ export function shapeTyre(g, p = g.userData.params) {
 /** Rim geometry (both sides): bead flange at the sidewall's inner edge -> barrel -> dish sunk `inset` m inside the sidewall ->
  *  hub boss + lug nuts. uv = the wheel-face art planar (art radius = tyre radius) for art rims; colour attribute: dish vents dark. */
 export function rimGeometry(p) {
-  const r = p.radius, w = p.width, rh = r * (p.hole ?? 0.58), inset = p.inset ?? Math.max(0.05, w * 0.22), seg = 48, bz = w / 2 - beadSink(p), pos = [], uv = [], col = [], idx = [];
+  const r = p.radius, w = p.width, rh = r * (p.hole ?? 0.58), inset = p.inset ?? Math.max(0.05, w * 0.22), seg = 96, bz = w / 2 - beadSink(p), pos = [], uv = [], col = [], idx = [];
   const nNuts = p.nuts || 6, vents = p.vents ?? 8;
   for (const sd of [1, -1]) {
     // lathe profile (z from the outer face of the tyre inward, rho): flange lip, barrel, dish (conical), hub boss, boss face

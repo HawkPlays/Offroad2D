@@ -804,7 +804,8 @@ export class RendererGL {
     this._tyreMats = tyreMats; this._envOn = null;                     // rims pick up the atmosphere env map on the next draw
     const steelM = new THREE.MeshLambertMaterial({ color: lin(pt.frame || '#2a2d33') });
     const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, shoulder: G0.shoulder, bulge: G0.bulge, bead: G0.tyreBead * tw, sideSeg: G0.sideSeg, hole, inset: G0.rimInset, lugDepth: G0.lugDepth * r,
-      treadAspect: (tm && tm.aspect) || 4, treadReps: (tm && tm.reps) || 0, treadU0: (tm && tm.u0) || 0, lugSample: AT ? this._lugSampler(AT['wheel_tread' + ta]) : null };
+      treadAspect: (tm && tm.aspect) || 4, treadReps: (tm && tm.reps) || 0, treadU0: (tm && tm.u0) || 0, lugSample: AT ? this._lugSampler(AT['wheel_tread' + ta]) : null,
+      faceSample: AT ? this._faceSampler(AT['wheel_face' + ta], hole) : null, faceRelief: G0.faceRelief * r };
     const wheels = [], knuckleG = new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.12, 12, 1).rotateX(Math.PI / 2);
     for (let i = 0; i < 4; i++) {
       // w (hub, steer) -> sq (tyre squash along the contact normal: rotate, scale, rotate back) -> un -> spin (rolling) -> meshes
@@ -861,6 +862,28 @@ export class RendererGL {
       const q = Float32Array.from(L).sort(), lo = q[Math.floor(q.length * 0.05)], hi = q[Math.floor(q.length * 0.95)];
       for (let i = 0; i < L.length; i++) L[i] = clamp((L[i] - lo) / Math.max(1, hi - lo), 0, 1);
       return (u, v) => { const x = ((Math.floor((u % 1) * W) % W) + W) % W, y = clamp(Math.floor((1 - v) * H), 0, H - 1); return L[y * W + x]; };
+    } catch (e) { return null; }
+  }
+  /** Sidewall relief sampler from the face art (DOM: canvas readback, once per truck): 256² luminance, high-passed (box blur ~1/24),
+   *  5th..95th percentile over the sidewall ring [hole .. 0.985] -> 0..1 (1 = raised), bilinear, uv = the art's planar uv. */
+  _faceSampler(tex, hole) {
+    try {
+      const img = tex && tex.image; if (!img || typeof document === 'undefined') return null;
+      const N = 256, cv = document.createElement('canvas'); cv.width = N; cv.height = N;
+      const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(img, 0, 0, N, N);
+      const d = cx.getImageData(0, 0, N, N).data, L = new Float32Array(N * N), B = new Float32Array(N * N), rad = Math.round(N / 24);
+      for (let i = 0; i < N * N; i++) L[i] = (0.2126 * d[4 * i] + 0.7152 * d[4 * i + 1] + 0.0722 * d[4 * i + 2]) / 255;
+      const tmp = new Float32Array(N * N);   // separable box blur
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { let a = 0; for (let k = -rad; k <= rad; k++) a += L[y * N + clamp(x + k, 0, N - 1)]; tmp[y * N + x] = a / (2 * rad + 1); }
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { let a = 0; for (let k = -rad; k <= rad; k++) a += tmp[clamp(y + k, 0, N - 1) * N + x]; B[y * N + x] = a / (2 * rad + 1); }
+      const ring = [], Hh = new Float32Array(N * N);
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y * N + x; Hh[i] = L[i] - B[i]; const r = Math.hypot(x + 0.5 - N / 2, y + 0.5 - N / 2) / (N / 2); if (r > hole && r < 0.985) ring.push(Hh[i]); }
+      ring.sort((a, b) => a - b); const lo = ring[Math.floor(ring.length * 0.05)], hi = ring[Math.floor(ring.length * 0.95)];
+      for (let i = 0; i < Hh.length; i++) Hh[i] = clamp((Hh[i] - lo) / Math.max(1e-4, hi - lo), 0, 1);
+      return (u, v) => {   // texture v up (flipY): row = (1 - v) N
+        const fx = clamp(u * N - 0.5, 0, N - 1.001), fy = clamp((1 - v) * N - 0.5, 0, N - 1.001), x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0, i = y0 * N + x0;
+        return (Hh[i] * (1 - tx) + Hh[i + 1] * tx) * (1 - ty) + (Hh[i + N] * (1 - tx) + Hh[i + N + 1] * tx) * ty;
+      };
     } catch (e) { return null; }
   }
   /** Swap the placeholder body (one group: panels, windows, lamps) for a model, e.g. a GLB scene. Model space = the chassis
