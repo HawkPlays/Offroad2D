@@ -47,9 +47,10 @@ export const TUNING = {
       tyreRubber: { rough: 0.9, spec: 0.5, f90: 0.35 },
       // rims (truck look.rimFinish, colour look.rim): metalness / roughness per finish; reflections from a small per-atmosphere
       // environment map built from its sky (renderer-gl _env: PMREM, rims only, the ground is not lit by it), x envI
-      rimFinish: { paint: { metal: 0.15, rough: 0.36 }, steel: { metal: 0.8, rough: 0.48 }, matte: { metal: 0, rough: 0.74 }, gunmetal: { metal: 0.85, rough: 0.4 },
+      rimFinish: { paint: { metal: 0.15, rough: 0.36 }, steel: { metal: 0.9, rough: 0.52 }, matte: { metal: 0, rough: 0.74 }, gunmetal: { metal: 0.85, rough: 0.4 },
         bronze: { metal: 1, rough: 0.34 }, alloy: { metal: 1, rough: 0.26 } },
-      rimEnv: { day: 1, dusk: 1, overcast: 1, night: 1.4, showroom: 1 },
+      rimMaxLum: 0.12,   // rim colour darkened (linear luminance cap, hue kept): steel / alloy read as dark steel, not flat light grey
+      rimEnv: { day: 0.5, dusk: 0.6, overcast: 0.55, night: 1.4, showroom: 0.6 },
       // log variety: second-bark patch weight cap (mixed barks)
       barkMix: 0.75,
       logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)

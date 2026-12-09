@@ -61,6 +61,17 @@ window.o2dGL = async ({ zoom = 1, dx = 0, dy = 0, q = 0.88 } = {}) => {
   const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
   return { art: !!G.art, w: c.width, h: c.height, x: +f.vehicle.x.toFixed(1), y: +f.vehicle.y.toFixed(1), winch: !!(f.vehicle.winch && f.vehicle.winch.attached), url: c.toDataURL('image/jpeg', q) };
 };
+/** GL close-up of one tyre (near side wheel `i` = the one with the largest z when i < 0): zoom = ppm multiplier; JPEG. */
+window.o2dTyre = async ({ i = -1, zoom = 6, q = 0.9 } = {}) => {
+  await ready(); const G = S.R[1], f = S.f, v = f.vehicle, b0 = G.ppmBase;
+  const o = i >= 0 ? v.wheels[i] : v.wheels.reduce((a, c) => ((c.z || 0) > (a.z || 0) || ((c.z || 0) === (a.z || 0) && c.x > a.x) ? c : a));
+  G.ppmBase = b0 * zoom; G.draw(f); G.ppmBase = b0;
+  const [sx, sy] = G.project(o.x, o.y, o.z || 0);
+  G._placeCamera(G._ox + G.w / 2 - sx, G._oy + G.h / 2 - sy, v.z || 0);
+  G.gl.clear(); G.gl.render(G.bg.scene, G.bg.camera); G.gl.clearDepth(); G.gl.render(G.scene, G.camera);
+  const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
+  return { w: c.width, h: c.height, r: +o.radius.toFixed(3), url: c.toDataURL('image/jpeg', q) };
+};
 window.o2dCompare = async (L) => {
   await ready();
   const { R, sr, f } = S, A = RendererGL.ATMOS[sr ? 'showroom' : R[1].atmoName];

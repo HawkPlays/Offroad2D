@@ -35,7 +35,7 @@ const MAP = [
   ['Mud.jpg',                    null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Rocks.jpg',                  null,           'skip',  'old AI ground (replaced by textures/*.zip)'],
   ['Front_face.jpg',             null,           'skip',  'old painted soil face (the face reuses the trail textures)'],
-  ['Jeep_tyre.png',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): transparent outside + centre (hollow: 3D rim)'],
+  ['Jeep_tyre.jpg',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): circular mask at the outer edge (hollow: 3D rim)'],
   ['Jeep_tread.jpg',             'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default)'],
   ['Jeep_tyre.jpg',              null,           'skip',  'old Jeep face (replaced by Jeep_tyre.png)'],
   ['Seamless_tyre_tread.jpg',    null,           'skip',  'old Jeep tread (replaced by Jeep_tread.jpg)'],
@@ -247,6 +247,123 @@ function saveNormal(im, file) {
   if (cw.status !== 0) ff([...raw(im), '-frames:v', '1', '-c:v', 'libwebp', '-lossless', '1', '-compression_level', '6', '-pix_fmt', 'bgra', file], bytes(im));
   fs.rmSync(png, { force: true }); return fs.statSync(file).size;
 }
+
+// -- tyre art: delight, lug counts, lug match ---------------------------------------------------------------------------------
+/** Delight (flatten the baked shading): colour x (masked mean of the blur / blur), the blur = a heavily blurred copy of the
+ *  luminance over the mask (normalised: texels outside the mask do not leak in). Then a soft highlight shoulder (knee `knee` x the
+ *  mean, tanh above it, no hard clamp) and rubber toward a neutral dark grey (`desat` of the way to its own luminance). */
+const DELIGHT_ON = process.argv.includes('--delight');                 // optional (off): flatten baked shading, soft highlights, neutral rubber
+const DELIGHT = { blur: 0.22, knee: 1.5, desat: 0.55, gainMax: 2.5, gainMin: 0.45 };
+function delight(im, mask, r, wrapY) {
+  const { w, h, d } = im, L = new Float32Array(w * h), M = new Float32Array(w * h);
+  for (let i = 0; i < L.length; i++) { M[i] = mask ? mask[i] : 1; L[i] = lum(d, 4 * i) * M[i]; }
+  const bl = blurWrap(L, w, h, r, wrapY), bm = blurWrap(M, w, h, r, wrapY);
+  let mean = 0, n = 0; for (let i = 0; i < L.length; i++) if (M[i] > 0.5) { mean += L[i]; n++; } mean /= Math.max(1, n);
+  const B = new Float32Array(w * h); let bsum = 0; for (let i = 0; i < B.length; i++) { B[i] = bl[i] / Math.max(1e-3, bm[i]); if (M[i] > 0.5) bsum += B[i]; }
+  const bmean = bsum / Math.max(1, n), knee = DELIGHT.knee * bmean;
+  for (let i = 0; i < L.length; i++) {
+    if (M[i] < 0.5) continue;
+    const j = 4 * i, g = Math.min(DELIGHT.gainMax, Math.max(DELIGHT.gainMin, bmean / Math.max(0.01, B[i])));
+    let l = lum(d, j) * g;
+    const l2 = l <= knee ? l : knee + (1 - knee) * Math.tanh((l - knee) / (1 - knee)) * 0.6;   // soft shoulder, tops out below 1
+    for (let k = 0; k < 3; k++) { const c = d[j + k] * g * (l > 1e-4 ? l2 / l : 1); d[j + k] = l2 + (c - l2) * (1 - DELIGHT.desat); }
+  }
+  return { mean, bmean };
+}
+/** Bilinear sample of luminance. */
+function lumAt(im, x, y) {
+  x = Math.min(im.w - 1.001, Math.max(0, x)); y = Math.min(im.h - 1.001, Math.max(0, y));
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, a = lum(im.d, px(im, x0, y0)), b = lum(im.d, px(im, x0 + 1, y0)), c = lum(im.d, px(im, x0, y0 + 1)), e = lum(im.d, px(im, x0 + 1, y0 + 1));
+  return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + e * fx) * fy;
+}
+/** Shoulder lugs of a tyre face: DFT of the luminance around rings of radius 0.88..0.98 R (R = half the image), summed over
+ *  rings; k = lug count (peak in 12..80), `phase` = angle (rad, ccw from +x, art up = +y) of the brightest part of the lug cycle. */
+function faceLugs(im) {
+  const R = im.w / 2, N = 1440, S = new Float32Array(100), rings = [0.88, 0.91, 0.94, 0.97], re = new Float32Array(100), imv = new Float32Array(100);
+  for (const rho of rings) {
+    const s = new Float32Array(N); let m = 0;
+    for (let i = 0; i < N; i++) { const a = i / N * 2 * Math.PI; s[i] = lumAt(im, R + Math.cos(a) * rho * R, R - Math.sin(a) * rho * R); m += s[i] / N; }
+    const ks = []; for (let k = 8; k < 100; k++) { let c = 0, q = 0; for (let i = 0; i < N; i++) { const a = 2 * Math.PI * k * i / N; c += (s[i] - m) * Math.cos(a); q += (s[i] - m) * Math.sin(a); } ks.push([k, c / N, q / N]); }
+    const tot = ks.reduce((t, [, c, q]) => t + Math.hypot(c, q), 0);
+    for (const [k, c, q] of ks) { S[k] += Math.hypot(c, q) / tot; re[k] += c / tot; imv[k] += q / tot; }
+  }
+  const pk = [...S.keys()].filter(k => k >= 12 && k <= 80).sort((a, b) => S[b] - S[a]);
+  const k = pk[0], phase = Math.atan2(imv[k], re[k]) / k;               // brightest at angle phase / k + 2πj/k ... (ccw from +x)
+  return { k, phase, peaks: pk.slice(0, 4).map(v => `${v}:${(S[v] / S[k]).toFixed(2)}`).join(' ') };
+}
+/** Rotate the picture about its centre by `a` rad (ccw on screen), bilinear, edge clamp. */
+function rotateImg(im, a) {
+  const { w, h } = im, o = { w, h, d: new Float32Array(im.d.length) }, c = Math.cos(a), s = Math.sin(a), cx = (w - 1) / 2, cy = (h - 1) / 2;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const dx = x - cx, dy = y - cy, sx = cx + c * dx - s * dy, sy = cy + s * dx + c * dy;   // inverse map (screen y down: ccw = this sign)
+    const x0 = Math.floor(sx), y0 = Math.floor(sy), fx = sx - x0, fy = sy - y0, j = px(o, x, y);
+    for (let k = 0; k < 3; k++) { const g = (xx, yy) => im.d[px(im, Math.min(w - 1, Math.max(0, xx)), Math.min(h - 1, Math.max(0, yy))) + k];
+      o.d[j + k] = (g(x0, y0) * (1 - fx) + g(x0 + 1, y0) * fx) * (1 - fy) + (g(x0, y0 + 1) * (1 - fx) + g(x0 + 1, y0 + 1) * fx) * fy; }
+    o.d[j + 3] = 1;
+  }
+  return o;
+}
+/** Lug pitch of a tread strip (rolling along x): the lag (px) whose columns best repeat themselves, refined over the longest
+ *  clean multiple. `circ` = the strip already wraps (circular lags). */
+function stripPitch(im, circ) {
+  const { w, h, d } = im, ys = []; for (let y = Math.round(h * 0.05); y < h * 0.95; y += 3) ys.push(y);
+  const col = Float32Array.from({ length: w * ys.length }, (_, i) => lum(d, px(im, Math.floor(i / ys.length), ys[i % ys.length])));
+  const cost = lag => { let c = 0, n = 0; for (let x = 0; x < (circ ? w : w - lag); x += 2) { const xa = x, xb = circ ? (x + lag) % w : x + lag; for (let y = 0; y < ys.length; y++) { c += Math.abs(col[xa * ys.length + y] - col[xb * ys.length + y]); n++; } } return c / n; };
+  const lo = Math.round(w / 60), hi = Math.round(w * 0.8), C = new Float32Array(hi + 2); let med = []; for (let L = lo; L <= hi; L++) { C[L] = cost(L); med.push(C[L]); }
+  const mC = median(med); let p0 = 0;
+  for (let L = lo + 1; L < hi; L++) if (C[L] <= C[L - 1] && C[L] <= C[L + 1] && C[L] < mC * 0.7) { let best = L; for (let j = L; j < Math.min(hi, L + Math.max(3, L >> 3)); j++) if (C[j] < C[best]) best = j; p0 = best; break; }
+  if (!p0) return { p: 0 };
+  let bl = p0, bn = 1; for (let n = 2; n * p0 <= hi * 1.02; n++) { const c0 = Math.round(n * p0); let b = c0; for (let j = Math.max(lo, c0 - (p0 >> 2)); j <= Math.min(hi, c0 + (p0 >> 2)); j++) if (C[j] < C[b]) b = j; if (C[b] < C[bl] * 1.15 + 1e-4) { bl = b; bn = n; } }
+  return { p: bl / bn, p0, n: bn, cost: +(C[bl] / mC).toFixed(2) };
+}
+/** Lug phase of a strip with m lugs over its width: x (0..1 of the width) of the brightest part of the lug cycle (rows 5-95 %). */
+function stripPhase(im, m) {
+  const { w, h } = im; let c = 0, q = 0;
+  for (let x = 0; x < w; x++) { let l = 0; for (let y = Math.round(h * 0.05); y < h * 0.95; y += 3) l += lum(im.d, px(im, x, y)); const a = 2 * Math.PI * m * x / w; c += l * Math.cos(a); q += l * Math.sin(a); }
+  const t = Math.atan2(q, c) / (2 * Math.PI * m); return ((t % (1 / m)) + 1 / m) % (1 / m);   // fraction of the width (< one lug pitch)
+}
+const divisors = n => { const o = []; for (let i = 1; i <= n; i++) if (n % i === 0) o.push(i); return o; };
+/** Tyre face: delight over the sidewall ring [lo .. 0.985] R, count the shoulder lugs, rotate the art so a lug is straight up
+ *  (the mirrored far sidewall then shows lugs at the same angles). Mutates im; returns meta fields. */
+function tyreFace(im, lo) {
+  const R = im.w / 2, mask = new Float32Array(im.w * im.h);
+  for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) { const r = Math.hypot(x - R + 0.5, y - R + 0.5) / R; mask[y * im.w + x] = r > lo && r < 0.985 ? 1 : 0; }
+  const dl = DELIGHT_ON ? delight(im, mask, Math.round(R * DELIGHT.blur), true) : null;
+  const f0 = faceLugs(im), rot = (Math.PI / 2 - f0.phase) % (2 * Math.PI / f0.k), a = Math.abs(rot) > Math.PI / f0.k ? rot - Math.sign(rot) * 2 * Math.PI / f0.k : rot;
+  const o = rotateImg(im, a); im.d.set(o.d);
+  const f1 = faceLugs(im);
+  return { lugs: f1.k, lugPeaks: f1.peaks, lugPhaseDeg: +(f1.phase * 180 / Math.PI).toFixed(2), faceRotDeg: +(a * 180 / Math.PI).toFixed(2), ...(dl ? { delit: true, lumMean: +dl.mean.toFixed(3) } : {}) };
+}
+/** Tread strip with the face's lug count: pick m lugs per strip (a divisor of the face's count), reps = lugs / m copies around the
+ *  tyre, so every tread lug meets a shoulder lug; delight; lug phase for the uv offset. `circ`: the strip already wraps (tiled).
+ *  Returns { im, meta }; aspect scale = new length / old length. */
+function lugStrip(im, Nf, circ) {
+  const st = stripPitch(im, circ), w = im.w, W = circ ? 0 : Math.round(Math.min(w * 0.1, st.p * 0.5));
+  if (!st.p) return null;
+  let m = 1; for (const q of divisors(Nf)) if (q * st.p <= w - W + 0.5) m = q;
+  const T = circ ? (() => { const o = { w: 2 * w, h: im.h, d: new Float32Array(im.d.length * 2) }; for (let y = 0; y < im.h; y++) { o.d.set(im.d.subarray(px(im, 0, y), px(im, w, y)), 4 * y * 2 * w); o.d.set(im.d.subarray(px(im, 0, y), px(im, w, y)), 4 * (y * 2 * w + w)); } return o; })() : im;
+  let L0 = Math.round(m * st.p), best = L0, bs = Infinity, out;
+  if (circ) {   // already periodic (its own wrap blend sits at the start): fractional pitch by a fine scan of the self-match,
+    // then the m-pitch window resampled (x only, linear) straight to the output width: an exact period, no rounding seam
+    const ys = []; for (let y = 8; y < im.h - 8; y += 4) ys.push(y);
+    const colAt = (x, y) => { const x0 = Math.floor(x), f = x - x0; return lum(T.d, px(T, x0, y)) * (1 - f) + lum(T.d, px(T, x0 + 1, y)) * f; };
+    let bp = st.p, bc = Infinity;
+    for (let q = st.p * 0.97; q <= st.p * 1.03; q += st.p * 0.0005) { let c = 0; for (let x = Math.round(w * 0.3); x < w * 0.7; x += 2) for (const y of ys) c += Math.abs(colAt(x, y) - colAt(x + q * 3, y)); if (c < bc) { bc = c; bp = q; } }
+    const Lf = m * bp, Wo = Math.min(SIZE.tread, Math.max(64, pot(Lf)));
+    let x0 = w * 0.3, bg = Infinity;   // start the window where the picture is flattest (the seam falls in a gap, never on a bevel)
+    for (let x = Math.round(w * 0.3); x < w * 0.3 + bp; x++) { let g = 0; for (const y of ys) g += Math.abs(colAt(x + 1, y) - colAt(x - 1, y)) + Math.abs(colAt(x + bp + 1, y) - colAt(x + bp - 1, y)); if (g < bg) { bg = g; x0 = x; } }
+    best = Wo;
+    out = { w: Wo, h: im.h, d: new Float32Array(Wo * im.h * 4) };
+    for (let y = 0; y < im.h; y++) for (let x = 0; x < Wo; x++) { const sx = x0 + (x + 0.5) * Lf / Wo - 0.5, i0 = Math.floor(sx), f = sx - i0, j = px(out, x, y); for (let k = 0; k < 3; k++) out.d[j + k] = T.d[px(T, i0, y) + k] * (1 - f) + T.d[px(T, i0 + 1, y) + k] * f; out.d[j + 3] = 1; }
+    st.p = bp; bs = seamRatio(out, 'x'); best = Lf;
+  } else {
+    for (let L = L0 - Math.max(2, st.p >> 3); L <= L0 + Math.max(2, st.p >> 3); L++) { if (L + W > T.w || L < 8) continue; const r = seamRatio(wrapFade(T, L, W), 'x'); if (r < bs) { bs = r; best = L; } }
+    out = wrapFade(T, best, W);
+  }
+  const dl = DELIGHT_ON ? delight(out, null, Math.max(8, Math.min(out.w >> 2, Math.round(Math.max(out.h * DELIGHT.blur, best / m)))), false) : null;
+  const c0 = stripPhase(out, m), reps = Nf / m, u0 = (((c0 - reps / 4) % (1 / m)) + 1 / m) % (1 / m);
+  return { im: out, scale: best / w, meta: { lugsStrip: m, reps, pitchPx: +st.p.toFixed(2), pitchCost: st.cost, seamStrip: +bs.toFixed(2), lugPhase: +c0.toFixed(4), u0: +u0.toFixed(4), lugsFace: Nf, ...(dl ? { delit: true, lumMean: +dl.mean.toFixed(3) } : {}) } };
+}
 // -- per kind ---------------------------------------------------------------------------------------------------------------
 const report = [];
 function processOne(file, name, kind) {
@@ -291,10 +408,14 @@ function processOne(file, name, kind) {
     im = cropMargins(im); flatten(im);
     meta.aspect = +(im.w / im.h).toFixed(3);                             // tread tile length = aspect x tyre width
     meta.rawSeamX = +seamRatio(im, 'x').toFixed(2);
+    const Nf = (man[name.replace('wheel_tread', 'wheel_face')] || {}).lugs, ls = Nf ? lugStrip(im, Nf, false) : null;
+    if (ls) { im = ls.im; Object.assign(meta, ls.meta); meta.aspect = +(im.w / im.h).toFixed(3); meta.period = im.w; }
+    else
     // periodic lugs: crop to the length L whose column L best repeats column 0 (a whole number of tread pitches = a natural
     // wrap, no ghosted blend); a blend over the last 4 % only if that still leaves a visible seam
     if (meta.rawSeamX > 1.25) { const W = Math.round(im.w * 0.1), L = bestPeriod(im, W); im = wrapFade(im, L, W); meta.aspect = +(im.w / im.h).toFixed(3); meta.period = L; }
-    im = resizeWrapX(im, SIZE.tread, Math.min(SIZE.tread, pot(SIZE.tread / meta.aspect)));   // ≤ 1024²
+    im = meta.lugsStrip ? resizeWrapX(im, Math.min(SIZE.tread, pot(im.w)), Math.min(SIZE.tread, pot(im.h)))   // lug-matched: native density, a few lugs only
+      : resizeWrapX(im, SIZE.tread, Math.min(SIZE.tread, pot(SIZE.tread / meta.aspect)));   // ≤ 1024²
     seams.x = seamRatio(im, 'x'); seams.y = 1;                           // y never wraps (shoulder to shoulder)
     normalOut = heightNormal(im, true, 9.0);
   } else if (kind === 'wheel') {
@@ -302,7 +423,7 @@ function processOne(file, name, kind) {
     // hole = the inner background disc (hollow art: the rim is separate geometry) or, without one, the drawn rim edge (meta.hole,
     // fraction of R: the renderer cuts the sidewall there and sinks a 3D rim inside); the hole is filled with the ring colour
     const bg = bgColour(im); let x0 = im.w, x1 = 0, y0 = im.h, y1 = 0;
-    for (let y = 0; y < im.h; y += 2) for (let x = 0; x < im.w; x += 2) if (dist(im.d, px(im, x, y), bg) > 0.16) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    for (let y = 0; y < im.h; y += 2) for (let x = 0; x < im.w; x += 2) if (dist(im.d, px(im, x, y), bg) > 0.08) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
     const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, R = Math.max(x1 - x0, y1 - y0) / 2;
     im = crop(im, Math.round(cx - R), Math.round(cy - R), Math.round(2 * R), Math.round(2 * R)); flatten(im);
     const ring = (a, b) => { const c = [0, 0, 0]; let n = 0;
@@ -311,18 +432,22 @@ function processOne(file, name, kind) {
     // hole: walk out from the centre: the first radius where < 50 % of a thin ring is background
     let hole = 0;
     for (let r = 0.05; r < 0.9; r += 0.01) { let nb = 0, n = 0;
-      for (let a = 0; a < 360; a += 3) { const x = Math.round(R + Math.cos(a * Math.PI / 180) * r * R), y = Math.round(R + Math.sin(a * Math.PI / 180) * r * R); n++; if (dist(im.d, px(im, x, y), bg) < 0.1) nb++; }
+      for (let a = 0; a < 360; a += 3) { const x = Math.round(R + Math.cos(a * Math.PI / 180) * r * R), y = Math.round(R + Math.sin(a * Math.PI / 180) * r * R); n++; if (dist(im.d, px(im, x, y), bg) < 0.07) nb++; }
       if (nb / n < 0.5) { hole = r; break; } }
     meta.hollow = hole > 0.1 && hole < 0.85;
     meta.hole = +(meta.hollow ? hole + 0.01 : 0.58).toFixed(3);          // no hole in the art (Jeep): cut at its drawn rim edge
+    Object.assign(meta, tyreFace(im, meta.hole));                         // shoulder lug count + a lug straight up (+ delight with --delight)
     const co = ring(0.9, 0.96), ci = ring(meta.hole + 0.02, meta.hole + 0.06);
     for (let y = 0; y < im.h; y++) for (let x = 0; x < im.w; x++) {
-      const r = Math.hypot(x - R, y - R) / R, t = smooth(0.97, 1.0, r), i = px(im, x, y), u = meta.hollow ? 1 - smooth(meta.hole - 0.02, meta.hole, r) : 0;
+      const r = Math.hypot(x - R, y - R) / R, t = smooth(0.995, 1.0, r), i = px(im, x, y), u = meta.hollow ? 1 - smooth(meta.hole - 0.02, meta.hole, r) : 0;
       for (let k = 0; k < 3; k++) im.d[i + k] = (im.d[i + k] * (1 - t) + co[k] * t) * (1 - u) + ci[k] * u;
     }
     meta.circle = { cx: Math.round(cx), cy: Math.round(cy), r: Math.round(R) };
     const S = Math.min(SIZE.wheel, pot(2 * R) > 2 * R * 1.2 ? pot(2 * R) / 2 : pot(2 * R)); im = resize(im, S, S);
     normalOut = heightNormal(im, false, 7.0);
+    // circular mask at the tyre's outer edge (JPG art has no alpha): soft ±1 px, colour outside = the ring colour (no dark fringe)
+    const Re = S / 2 * 0.995; alpha = true;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) im.d[px(im, x, y) + 3] = 1 - smooth(Re - 1, Re + 1, Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2));
   }
   const out = outp(name, '.webp');
   saveWebp(im, out, QUAL[kind], alpha);
@@ -360,12 +485,13 @@ function load16(f) {
   return { w, h, d };
 }
 /** Wrapped box blur of one channel (3 passes ≈ gaussian), radius r px. */
-function blurWrap(src, w, h, r) {
+function blurWrap(src, w, h, r, wrapY = true) {
   let a = Float32Array.from(src), b = new Float32Array(src.length);
   for (let pass = 0; pass < 3; pass++) for (const ax of [0, 1]) {
-    const n = ax ? h : w, m = ax ? w : h, at = (u, v) => ax ? v * w + u : u * w + v;   // ax 0: along x (u = row y); ax 1: along y
+    const n = ax ? h : w, m = ax ? w : h;                                // ax 0: along x (u = row y); ax 1: along y
     for (let u = 0; u < m; u++) {
-      const row = i => (ax ? a[((i % n + n) % n) * w + u] : a[u * w + ((i % n + n) % n)]);
+      const wi = i => (ax && !wrapY ? Math.min(n - 1, Math.max(0, i)) : ((i % n + n) % n));   // y clamps for a strip (shoulders never meet)
+      const row = i => (ax ? a[wi(i) * w + u] : a[u * w + wi(i)]);
       let s = 0; for (let i = -r; i <= r; i++) s += row(i);
       for (let i = 0; i < n; i++) { b[ax ? i * w + u : u * w + i] = s / (2 * r + 1); s += row(i + r + 1) - row(i - r); }
     }
@@ -481,16 +607,20 @@ for (const [f, name, kind] of MAP) {
   const seam = ['seamX', 'seamY'].filter(k => k in m).map(k => `${k} ${m[k]}`).join(' ');
   console.log(`${name.padEnd(13)} ${String(m.w + 'x' + m.h).padEnd(10)} ${(m.bytes / 1024).toFixed(0).padStart(4)} KB ${seam}${m.rawSeam ? ' (raw ' + m.rawSeam.join('/') + ')' : m.rawSeamX ? ' (raw ' + m.rawSeamX + ')' : ''}  ${Date.now() - t0} ms`);
 }
-// raw gone (Jeep tread / face): upgrade the committed WebP once (tread margins cropped, normal maps, face hole)
+// raw gone (Jeep tread / face): upgrade the committed WebP once (`lugsFace` flag): lug count + match (+ optional delight), normal map
 for (const [f, name, kind] of MAP) {
-  if (!name || files.includes(f) || !man[name] || (ONLY && !ONLY.has(name)) || man[name].normal) continue;
+  if (!name || files.includes(f) || !man[name] || (ONLY && !ONLY.has(name)) || man[name].lugsFace || !/^wheel_/.test(name)) continue;
   const file = path.join(OUT, man[name].file); if (!fs.existsSync(file)) continue;
-  let im = flatten(load(file)); const m = man[name];
-  if (kind === 'tread') { const h0 = im.h; im = cropMargins(im); m.aspect = +(m.aspect * h0 / im.h).toFixed(3); im = resize(im, SIZE.tread, pot(SIZE.tread / m.aspect));
-    saveWebp(im, file, QUAL.tread, false); m.seamX = +seamRatio(im, 'x').toFixed(2); m.h = im.h; m.bytes = fs.statSync(file).size; }
-  if (kind === 'wheel') { m.hollow = false; m.hole = 0.58; }
-  m.normal = rel(name, '_n.webp'); m.bytesN = saveNormal(heightNormal(im, kind === 'tread', kind === 'tread' ? 4.5 : 7.0), outp(name, '_n.webp'));
-  console.log(`${name.padEnd(18)} upgraded from the committed WebP (${m.w}x${m.h}${kind === 'tread' ? ', aspect ' + m.aspect : ''}, normal ${(m.bytesN / 1024).toFixed(0)} KB)`);
+  let im = flatten(load(file)); const m = man[name]; let k = 7.0, wrap = false;
+  if (kind === 'wheel') { Object.assign(m, tyreFace(im, m.hollow ? m.hole : 0.58)); saveWebp(im, file, QUAL.wheel, false); }
+  else {
+    const Nf = (man[name.replace('wheel_tread', 'wheel_face')] || {}).lugs, ls = Nf ? lugStrip(im, Nf, true) : null;
+    if (!ls) continue;
+    im = ls.im; m.aspect = +(m.aspect * ls.scale).toFixed(3); Object.assign(m, ls.meta);
+    m.w = im.w; m.h = im.h; m.seamX = +seamRatio(im, 'x').toFixed(2); saveWebp(im, file, QUAL.treadv, false); k = 9.0; wrap = true;
+  }
+  m.bytes = fs.statSync(file).size; m.normal = rel(name, '_n.webp'); m.bytesN = saveNormal(heightNormal(im, wrap, k), outp(name, '_n.webp'));
+  console.log(`${name.padEnd(18)} upgraded from the committed WebP (${m.w}x${m.h}, ${m.lugs ? m.lugs + ' face lugs' : m.lugsStrip + ' lugs x ' + m.reps + ' reps'}, normal ${(m.bytesN / 1024).toFixed(0)} KB)`);
 }
 for (const [k, name, o] of PBR) {
   const z = zipOf(k); if (!z || (ONLY && !ONLY.has(name))) continue;

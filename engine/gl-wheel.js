@@ -6,7 +6,7 @@
 // dish sunk inside the sidewall (bead flange -> barrel -> dish -> hub boss + lug nuts), both sides. Sized from the physics tyre
 // radius + width (unchanged). Every tyre vertex sits on (ring, angle) so shapeTyre() can re-shape it in place.
 //   params: radius, width (m), seg (around), shoulder (fraction of width), bulge (m), hole (rim bead radius / radius),
-//   treadAspect (tread texture length / width), lugDepth (m), lugSample(u, v) -> 0..1 (1 = lug top) or null, inset (m).
+//   treadAspect (tread texture length / width), treadReps + treadU0 (lug-matched wraps + uv shift, optional), lugDepth (m), lugSample(u, v) -> 0..1 (1 = lug top) or null, inset (m).
 import * as THREE from './vendor/three.mjs';
 
 const TAU = Math.PI * 2;
@@ -32,9 +32,11 @@ export function tyreGeometry(p) {
   let L = 0; const acc = [0], B = P.band; for (let k = 1; k < B.length; k++) { L += Math.hypot(B[k][0] - B[k - 1][0], B[k][1] - B[k - 1][1]); acc.push(L); }
   // whole copies of the strip around the tyre: one copy = treadAspect x the length the art's height covers (the band arc, shoulder
   // to shoulder), so the lugs keep the art's proportions (rounding: ≤ ~5 % squash / stretch); never stretched to a lug count
-  const reps = Math.max(1, Math.round(TAU * p.radius / (L * (p.treadAspect || 4))));
+  // art with a lug match (manifest `reps` = face shoulder lugs / lugs per strip, `u0` = uv shift that puts a tread lug under the face's
+  // top lug): that count wins, so every tread lug meets a shoulder lug
+  const reps = p.treadReps || Math.max(1, Math.round(TAU * p.radius / (L * (p.treadAspect || 4)))), u0 = p.treadReps ? (p.treadU0 || 0) : 0;
   const s0 = idx.length; let prev = -1;
-  B.forEach(([z, rho], k) => { const b = ring(z, rho, (a, i) => [i / seg * reps, acc[k] / L], 1, acc[k] / L); if (prev >= 0) strip(prev, b, true); prev = b; });
+  B.forEach(([z, rho], k) => { const b = ring(z, rho, (a, i) => [i / seg * reps + u0, acc[k] / L], 1, acc[k] / L); if (prev >= 0) strip(prev, b, true); prev = b; });
   groups.push([s0, idx.length - s0, 0]);
   // sidewalls: bead -> shoulder; art ring [hole .. 1] spread over it (the art's own lug ring lands at the shoulder); far mirrored
   const s1 = idx.length, h = p.hole ?? 0.58;

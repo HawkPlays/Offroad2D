@@ -789,7 +789,7 @@ export class RendererGL {
     // on the dish when the face art has a drawn rim, i.e. not hollow)
     const AT = this.art && this.art.T, ta = lk.tyreArt && TYRE_ART.includes(lk.tyreArt) ? '_' + lk.tyreArt : '', man = this.art && this.art.man;
     const fm = man && man['wheel_face' + ta], tm = man && man['wheel_tread' + ta], G0 = TUNING.render.gl;
-    const rimCol = lin(lk.rim || '#9aa0a8'), hole = fm ? fm.hole : 0.58, artRim = fm && !fm.hollow;
+    const rimCol0 = lin(lk.rim || '#9aa0a8'), rl = 0.2126 * rimCol0.r + 0.7152 * rimCol0.g + 0.0722 * rimCol0.b, rimCol = rimCol0.clone().multiplyScalar(Math.min(1, G0.rimMaxLum / Math.max(1e-4, rl))), hole = fm ? fm.hole : 0.58, artRim = fm && !fm.hollow;
     const mkM = front => {
       const T2 = AT ? { tread: AT['wheel_tread' + ta], face: AT['wheel_face' + ta], tn: AT['wheel_tread' + ta + '_n'], fn: AT['wheel_face' + ta + '_n'] } : null;
       const RB = G0.tyreRubber, rub = { roughness: RB.rough, metalness: 0, spec: RB.spec, f90: RB.f90 };   // rubber: rough, low specular
@@ -804,7 +804,7 @@ export class RendererGL {
     this._tyreMats = tyreMats; this._envOn = null;                     // rims pick up the atmosphere env map on the next draw
     const steelM = new THREE.MeshLambertMaterial({ color: lin(pt.frame || '#2a2d33') });
     const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, shoulder: G0.shoulder, bulge: G0.bulge, hole, inset: G0.rimInset, lugDepth: G0.lugDepth * r,
-      treadAspect: (tm && tm.aspect) || 4, lugSample: AT ? this._lugSampler(AT['wheel_tread' + ta]) : null };
+      treadAspect: (tm && tm.aspect) || 4, treadReps: (tm && tm.reps) || 0, treadU0: (tm && tm.u0) || 0, lugSample: AT ? this._lugSampler(AT['wheel_tread' + ta]) : null };
     const wheels = [], knuckleG = new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.12, 12, 1).rotateX(Math.PI / 2);
     for (let i = 0; i < 4; i++) {
       // w (hub, steer) -> sq (tyre squash along the contact normal: rotate, scale, rotate back) -> un -> spin (rolling) -> meshes

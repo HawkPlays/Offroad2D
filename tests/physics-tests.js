@@ -3147,15 +3147,17 @@ test('webgl winch rope (headless): the drawn rope never passes through the drawn
   check('ropes laid across logs pass over them (rock strips, boulders, wood logs)', crossed > 50, crossed);
   check('the rope never cuts a log or the ground', worst <= 0.002, `${(worst * 100).toFixed(1)} cm under at ${at}`);
 });
-test('webgl tyre treads keep the art proportions: whole strip copies around the tyre (one copy = aspect x the band arc), every rig within 15 % (whole copies), no stretch', ['render', 'smoke'], check => {
+test('webgl tyre treads: the tread lug count = the face shoulder lug count (whole copies, a tread lug under each shoulder lug); the art squeeze is reported', ['render', 'smoke'], check => {
   const { man } = GLART, TW = TUNING.render.gl;
   for (const vid of Object.keys(VEH_P2)) {
-    const cfg = VEH_P2[vid], k = cfg.look && cfg.look.tyreArt ? '_' + cfg.look.tyreArt : '', e = man['wheel_tread' + k];
-    if (!e) { check(`${vid}: tread art`, false, 'wheel_tread' + k); continue; }
-    const r = cfg.wheels.radius, w = Math.min(0.55, Math.max(0.32, r * 0.8));
-    const g = GLW.tyreGeometry({ radius: r, width: w, seg: TW.wheelSeg, shoulder: TW.shoulder, bulge: TW.bulge, hole: 0.5, lugDepth: 0, treadAspect: e.aspect });
-    const { reps, bandL } = g.userData.params, sc = 2 * Math.PI * r / (reps * bandL * e.aspect);
-    check(`${vid}: ${reps} copies, lug length x ${sc.toFixed(3)} of the art`, Math.abs(sc - 1) <= 0.15 && !e.stretch, sc.toFixed(3));
+    const cfg = VEH_P2[vid], k = cfg.look && cfg.look.tyreArt ? '_' + cfg.look.tyreArt : '', e = man['wheel_tread' + k], f = man['wheel_face' + k];
+    if (!e || !f) { check(`${vid}: tyre art`, false, 'wheel_tread' + k); continue; }
+    const r = cfg.wheels.radius, w = Math.min(0.55, Math.max(0.32, r * 0.8)), base = { radius: r, width: w, seg: TW.wheelSeg, shoulder: TW.shoulder, bulge: TW.bulge, hole: f.hole, lugDepth: 0, treadAspect: e.aspect };
+    const nat = GLW.tyreGeometry(base).userData.params.reps * (e.lugsStrip || 1);
+    const g = GLW.tyreGeometry({ ...base, treadReps: e.reps, treadU0: e.u0 }), { reps } = g.userData.params;
+    check(`${vid}: ${f.lugs} face lugs = ${reps} copies x ${e.lugsStrip} lugs`, f.lugs > 0 && Number.isInteger(e.reps) && reps === e.reps && reps * e.lugsStrip === f.lugs && e.u0 >= 0 && e.u0 < 1 / e.lugsStrip + 1e-6 && !e.stretch,
+      `art would give ${nat} lugs (x${(nat / f.lugs).toFixed(2)}), u0 ${e.u0}`);
+    check(`${vid}: lug squeeze within 0.3 .. 3 of the art`, nat / f.lugs > 0.3 && nat / f.lugs < 3, (nat / f.lugs).toFixed(2));
   }
 });
 test('webgl physics coverage (headless): every physics body and every fixture of every level has a visual (terrain chunk, log mesh, bridge plank instance + posts, rock polygon, chassis + tyres), with and without art', ['render', 'smoke'], check => {
