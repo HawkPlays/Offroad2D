@@ -74,6 +74,9 @@ const SFX = {
   wood: 'terrain/tyre_wood.mp3', shallow: 'terrain/river_shallow_wading.mp3', deep: 'terrain/river_deep_wading.mp3',
   splashBig: 'terrain/water-splash_1.mp3', splashSmall: 'terrain/water_splash_2.mp3',
   gear1: 'vehicle/gear_shift_1.mp3', gear2: 'vehicle/gear_shift_2.mp3', gear3: 'vehicle/gear_shift_3.mp3', gearFail: 'vehicle/gear_shift_fail.mp3',
+  wind: 'ambient/wind.ogg', bird1: 'ambient/bird_1.ogg', bird2: 'ambient/bird_2.ogg', bird3: 'ambient/bird_3.ogg', bird4: 'ambient/bird_4.ogg',
+  bird5: 'ambient/bird_5.ogg', bird6: 'ambient/bird_6.ogg', pebble1: 'terrain/pebble_rattle_1.ogg', pebble2: 'terrain/pebble_rattle_2.mp3',
+  sputter: 'engine/engine_sputter.ogg', die: 'engine/engine_die.ogg',
   cooldown: 'engine/clicking_eng_cooldown.mp3', squeak: 'vehicle/susp_squeak.mp3', groan: 'vehicle/metallic_groan.mp3', spring: 'vehicle/metal_spring.mp3',
   boulder: 'terrain/heavy_boulder_thud.mp3', metal1: 'vehicle/metal_thud_1.mp3', metal2: 'vehicle/metal_thud_2.mp3', scrape: 'vehicle/metal_scrape.mp3',
   fail1: 'ui/90s_laugh_fail.mp3', fail2: 'ui/laugh_fail_a.mp3', fail3: 'ui/laugh_fail_b.mp3', finish: 'ui/level_finish.mp3',   // jingles (api.jingle)
@@ -92,9 +95,26 @@ const LOOP = {
   // wading takes are ~10 dB quieter than the gravel / wood loops (-29 dB mean): round 12 'can't hear the water' (Bogger) -> x2+
   shallow: { type: 'lowpass',  f0: 1400, f1: 7000, q: 0.6, gain: 1.9, full: 6,  r0: 0.85, rk: 0.35 },
   deep:    { type: 'lowpass',  f0: 700, f1: 3600, q: 0.6, gain: 2.3, full: 5,  r0: 0.85, rk: 0.3 },
+  wind:    { type: 'lowpass',  f0: 6000, f1: 6000, q: 0.5, gain: 1 },      // ambient bed (level gain by ambient(), not setLoop)
   scrape:  { type: 'bandpass', f0: 900, f1: 4200, q: 0.6, gain: 1.10, full: 4,  r0: 0.85, rk: 0.35 },
 };
 const SURF_CATS = ['stones', 'gravel', 'mud', 'wood'];
+// Ambient (setAmbient(level)): per biome = level scenery.pal (a level `ambient {}` key overrides any field). Levels are fractions
+// of AMB_REF = the rms of an idling engine at the mixer (engine slider 100 %); each take is rms-normalised on load (ambNorm).
+//   wind = bed loop level, birds = one-shot level, every = [min, max] s between birds (random), set = bird takes used (1..6),
+//   night: birds off. Pebble rattles are NOT random: tyre contact on gravel / scree / rock (pebbles()).
+const AMB_REF = 0.05;
+export const AMBIENT = {
+  forest: { wind: 0.10, birds: 0.25, every: [8, 20], set: [1, 2, 3, 4, 5, 6] },
+  alpine: { wind: 0.15, birds: 0.20, every: [10, 24], set: [1, 3, 4, 6] },
+  dry:    { wind: 0.13, birds: 0.20, every: [12, 26], set: [2, 4, 5] },
+  canyon: { wind: 0.15, birds: 0.20, every: [14, 30], set: [1, 4, 5] },
+};
+const AMB_NORM = ['wind', 'bird1', 'bird2', 'bird3', 'bird4', 'bird5', 'bird6', 'pebble1', 'pebble2'];
+// pebble rattle per tyre: one take each PEBBLE_STEP m rolled (+-40 %) above PEBBLE_V m/s tread speed; level by speed (full at
+// PEBBLE_FULL m/s) x load share; PEBBLE_GAIN x AMB_REF rms at full; one rattle per PEBBLE_COOL s over all tyres
+const PEBBLE_RE = /gravel|scree|rock|stone|granite|slab|boulder|pebble|talus/;
+const PEBBLE_STEP = 1.6, PEBBLE_V = 0.4, PEBBLE_FULL = 5, PEBBLE_GAIN = 0.5, PEBBLE_COOL = 0.09;
 const WOOD_DUCK = 0.45, WATER_DUCK = 0.3;   // engine steps back on bridge planks / while wading so the surface carries
 const WET_HOLD = 0.6, WET_DRY = 1.0;   // tyre water hysteresis (s): stays 'in' through hops / stones; splash only after being dry this long
 const ENG_LOOPS = ['idle', 'rev', 'roar'];   // engine recordings: routed through the engine sample sub-bus (g.engSmp)
@@ -109,6 +129,7 @@ const CATCH_XF = 0.15;
 // engine run-down (no more 4 s misfire take on a stall): on the running -> off edge the loops keep playing while the
 // audible rpm sags to DIE_RPM x idle and the level fades; a stall sputters (a few chopped dips + exhaust pops) over
 // DIE_STALL s, a key-off winds down cleanly over DIE_KEY s
+const STALL_SPUTTER = [3.85, 5.05], STALL_GAIN = 3.2, STALL_CUT = 0.015;   // s slice of engine_sputter.ogg (the busy chuffs); takes ~20 dB under the loops; cut tau s
 const DIE_STALL = 1.5, DIE_KEY = 0.75, DIE_RPM = 0.3;        // s: equal-power crank -> idle crossfade as the engine catches (also any engine-on edge)
 const RPM_TAU = 0.08, THR_UP = 0.05, THR_DN = 0.12, LOAD_UP = 0.07, LOAD_DN = 0.18;   // s: JS-side smoothing (no warble)
 // held gas: physics rpm swings ~1 Hz (wheel hop spins up, tyre catch drags down: 2400 <-> 5800 on the V8s); heard raw that is
@@ -158,6 +179,8 @@ export const CRANKS = {
   // v2: starter engages 0.08, pulses every ~0.1 s (loop trough -> trough), fires 1.97; the tail is still loud at the file end
   // so it fades over `release` s under the incoming idle loop. start = first-play offset (before the loop section)
   'engine/v8_plymouth_barcuda_crank_v2.mp3': { start: 0.08, loop: [0.38, 1.84], catch: [1.95, 2.77], release: 0.4 },
+  // new_crank_2 (Fango): compression pulses every ~0.23 s (troughs 0.44 / 0.67 / 0.89), fires at ~1.38, idles to the end
+  'engine/new_crank_2.ogg': { start: 0.03, loop: [0.44, 0.89], catch: [1.36, 2.74], release: 0.4 },
 };
 // Backfire / overrun pops (new_rev_bf.mp3): [file, [[a, b] s, ...]] -- on a lift-off from high rpm, 1-3 random takes
 const BF_POPS = ['engine/new_rev_bf.mp3', [[1.84, 2.0], [2.03, 2.2], [2.76, 2.93], [3.03, 3.2], [4.78, 4.96], [5.35, 5.55]]];
@@ -178,16 +201,19 @@ export const ENGINE_PROFILES = {
                // sounded thin for a 2.6 t mud truck at full rpm (playtest r7)
                roar: ['engine/v8_plymth_brcuda_roar.mp3', 0.03, 0.5], roarRate: [0.8, 0.9], roarXf: 0.07, roarGain: 1.5,
                voice: { rate: 1, rpmExp: 0.6, maxRate: 2.6, lp: 0.9, q: 1.0, gain: 1.05, synth: 0.9, sub: 1.6 } },  // heavy V8 bogger
-  barracuda: { idle: ['engine/v8_plymth_brcuda_idle.mp3', 0.5, 7.5], rev: ['engine/v8_plymth_brcuda_rev.mp3', 0.1, 2.4], revPitch: 1.0, revLoop: false,  // 74 / 73 Hz
-               // roar: floored gas at high rpm loops the bright top of the rev take (2.92–3.58 s: centroid ~1 kHz vs ~300 Hz in
-               // the 0.1–2.4 s stretch -- the 'highest' note, ~3rd–4th second) at ~native rate, so it holds while the pedal does
-               // roar: held floored gas loops v8_plymth_brcuda_roar.mp3 = the two loud, steady stretches of the player-cut
-               // rev2 take (0.63-0.92 + 1.40-1.67 s, the -20 dB flutter at ~1.3 s skipped, crossfaded + levelled), ~native rate.
-               // A gas stab plays rev2's build-up (0-0.66 s) as the flare intro; the loop takes over as it ends (roarIntro)
-               roar: ['engine/v8_plymth_brcuda_roar.mp3', 0.03, 0.5], roarRate: [0.97, 1.03], roarXf: 0.07, roarIntro: true,
-               flare: ['engine/v8_plymth_brcuda_rev2.mp3', 0.0, 0.66], crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS,
-               voice: { rate: 1, rpmExp: 0.55, maxRate: 2.3, lp: 1.0, q: 0.9, gain: 0.95, synth: 0.7 } },
+  // zone engine (profile.zones): steady constant-pitch loops cut from the takes (tools/sfx-loops.mjs -> sfx/engine/loops; the
+  // old in-place sections had baked-in rev sweeps: rev 0.1-2.4 s = a string of blips that 'revved' under held gas).
+  // Entry [file, f0 Hz, zone centre (rpm share 0 idle .. 1 redline), gain]; the takes only hold two notes (idle ~77 Hz, top
+  // ~130 Hz) -- rev and rev2 are the same note, two timbres (on-load body / brighter top). roar = [file, f0, gain] layered by gas.
+  barracuda: { zones: [['engine/loops/brcuda_idle.ogg', 77.2, 0, 1], ['engine/loops/brcuda_rev.ogg', 130.3, 0.4, 0.72], ['engine/loops/brcuda_rev2.ogg', 128.8, 0.85, 1.0]],
+               zoneRoar: ['engine/loops/brcuda_roar.ogg', 150.6, 0.95], pitchExp: 0.45,
+               crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS,
+               voice: { rate: 1, maxRate: 2.2, lp: 1.0, q: 0.9, gain: 0.95, synth: 0.7, floor: 0.6, lpIdle: 0.3 } },
 };
+// Fango (crawler05): its own idle (new_idle.ogg, steady 60 Hz slice) + crank (new_crank_2.ogg) under the rally bank's upper
+// entries; lower pitchExp so the top entry reaches its maxRate near the 8000 rpm redline instead of plateauing mid-band
+ENGINE_PROFILES.fango = { ...ENGINE_PROFILES.rally, bank: [['engine/loops/fango_idle.ogg', 0, 0, 60.1], ...ENGINE_PROFILES.rally.bank.slice(2)],
+  pitchExp: 0.72, crank: 'engine/new_crank_2.ogg', voice: { ...ENGINE_PROFILES.rally.voice, rpmExp: 0.72, floor: 0.9 } };
 /** Legacy single-file inline profile {file, idle: [a, b], drive?, driveRef?, rev?} -> split-section form. */
 function normProfile(p) {
   if (!p || !p.file || Array.isArray(p.idle) && typeof p.idle[0] === 'string') return p;
@@ -279,6 +305,22 @@ export function textureLoop(ctx, buf, a, b, f0, dur = 3, seed = 1) {
   return { b: out, loopStart: 0, loopEnd: N / sr };
 }
 
+const PRECUT = f => f.startsWith('engine/loops/');   // tools/sfx-loops.mjs output: the whole file is one seamless loop
+const wholeLoop = b => ({ b, loopStart: 0, loopEnd: b.duration });
+const ZONE_TAU = 0.06;          // s: zone engine rpm smoothing (follows the sim rpm; only frame jitter filtered)
+const ZONE_ROAR = [0.4, 0.75];  // gas: roar layer starts / full
+/** Zone engine mix (pure): zones [{f (Hz), at (rpm share)}] -> { note Hz, rate[k], gain[k] (equal power, sum of squares 1),
+ *  roar 0..1 }. note = zone 0's f0 x rate x (rpm / idle)^pitchExp: one pitch for every loop, continuous in the sim rpm. */
+export function zoneMix(Z, rpm, idle, red, thr, pitchExp = 0.5, rate = 1, maxRate = 2.2) {
+  const rn = clamp01((rpm - idle) / (red - idle)), note = Z[0].f * rate * Math.pow(Math.max(0.3, rpm / idle), pitchExp);
+  let i = 0; while (i + 1 < Z.length && Z[i + 1].at <= rn) i++;
+  const j = Math.min(Z.length - 1, i + 1), x = j === i ? 0 : clamp01((rn - Z[i].at) / (Z[j].at - Z[i].at));
+  const sm = u => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+  return { note, rn,
+    rate: Z.map(z => Math.max(0.5, Math.min(maxRate, note / z.f))),
+    gain: Z.map((_, k) => (k === i ? Math.cos(x * Math.PI / 2) : k === j && j !== i ? Math.sin(x * Math.PI / 2) : 0)),
+    roar: sm((thr - ZONE_ROAR[0]) / (ZONE_ROAR[1] - ZONE_ROAR[0])) * (0.4 + 0.6 * sm(rn / 0.5)) };
+}
 const SLIP_OF_CAT = { stones: 'rock', gravel: 'dirt', mud: 'mud', wood: 'wood', water: 'water' };
 const SOLO_MAX = 2.0, SOLO_SYNTH = 1.7, BLIP_COOL = 0.6;   // rev loop off: idle pitch cap, synth growl x; s between stab blips
 const SYNTH_UNDER = 0.35;     // synth level kept under a playing sample (engine body / tyre scrub)
@@ -455,7 +497,8 @@ export function createAudio(opts = {}) {
   let prof = null;                                                // current truck's ENGINE_PROFILES entry (or null)
   const files = {}, slices = {};                                  // profile files: decoded buffer | 'loading' | 'failed'; loop slices
   let eo = { rev: true, blip: true };                             // engine options: rev loop (profile revLoop, set per truck), stab blip
-  const sx = { wet: [], cranking: false, hot: false, scrape: 0, on: false, warm: 0, thrLow: 0, susp: [], cooldownSrc: null };
+  let amb = null; const ambNorm = {};                              // setAmbient spec / per-take rms normalisation (AMBIENT)
+  const sx = { peb: [], wet: [], cranking: false, hot: false, scrape: 0, on: false, warm: 0, thrLow: 0, susp: [], cooldownSrc: null };
   const sfxBase = opts.sfxBase ?? (() => { try { return new URL('../sfx/', import.meta.url).href; } catch (_) { return './sfx/'; } })();
 
   const onVisibility = () => {
@@ -537,6 +580,14 @@ export function createAudio(opts = {}) {
       try { const p = ctx.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); } catch (e) { rej(e); }
     });
   }
+  /** 1 / rms of the audible part (20 ms blocks within 30 dB of the loudest), peak-limited to 0.9 / peak. */
+  function normGain(b) {
+    const d = b.getChannelData(0), W = Math.max(1, Math.round(b.sampleRate * 0.02)), e = [];
+    let pk = 0;
+    for (let i = 0; i + W <= d.length; i += W) { let s = 0; for (let k = i; k < i + W; k++) { s += d[k] * d[k]; if (Math.abs(d[k]) > pk) pk = Math.abs(d[k]); } e.push(s / W); }
+    const top = Math.max(...e, 1e-12), act = e.filter(x => x > top * 1e-3), rms = Math.sqrt(act.reduce((a, x) => a + x, 0) / (act.length || 1));
+    return Math.min(1 / Math.max(rms, 1e-6), 0.9 / Math.max(pk, 1e-6) / AMB_REF);
+  }
   function loadSamples() {
     if (loading || opts.samples === false || typeof fetch !== 'function') return;
     loading = true;
@@ -547,6 +598,7 @@ export function createAudio(opts = {}) {
         .then(b => {
           if (!g) return;
           buf[name] = LOOP[name] ? seamlessLoop(ctx, b, name === 'stones' ? 0.6 : 0.5) : b;
+          if (AMB_NORM.includes(name)) ambNorm[name] = normGain(buf[name]);
           if (LOOP[name]) startLoop(name);
           smp.loaded.push(name);
         })
@@ -584,6 +636,8 @@ export function createAudio(opts = {}) {
     if (!prof) return;
     for (const k of ['idle', 'rev', 'flare', 'roar']) if (prof[k]) loadFile(prof[k][0]);
     for (const e of prof.bank || []) loadFile(e[0]);
+    for (const e of prof.zones || []) loadFile(e[0]);
+    if (prof.zoneRoar) loadFile(prof.zoneRoar[0]);
     if (prof.pops) loadFile(prof.pops[0]);
     loadFile(prof.crank);
   }
@@ -596,13 +650,21 @@ export function createAudio(opts = {}) {
     if (!B.every(e => fileBuf(e[0]))) return null;
     // each entry -> a 3 s grain-stitched texture loop (textureLoop): the raw 0.23-0.6 s slices repeated audibly ~2-4x a second
     return (slices[k] = B.map(([f, a, b, f0, f1], n) => {
+      if (PRECUT(f)) return { ...wholeLoop(fileBuf(f)), f: f0 };
       if (f1 == null) return { ...(textureLoop(ctx, fileBuf(f), a, b, f0, 3, n + 1) || sliceLoop(ctx, fileBuf(f), a, b, 0.06)), f: f0 };
       const fl = flattenSweep(ctx, fileBuf(f), a, b, f0, f1), sl = textureLoop(ctx, fl.b, 0, fl.b.duration, fl.f, 3, n + 1) || sliceLoop(ctx, fl.b, 0, fl.b.duration, 0.06);
       return { ...sl, f: fl.f };
     }).filter(e => e && e.b).sort((x, y) => x.f - y.f));
   }
+  /** Zone loops of the profile (pre-cut seamless files): [{ b, sl, f, at, gain }] in zone order, null until all decoded. */
+  function zoneSlices() {
+    const Z = prof && prof.zones;
+    if (!Z || !Z.every(e => fileBuf(e[0]))) return null;
+    const k = 'zones|' + Z.map(e => e.join(',')).join('|');
+    return k in slices ? slices[k] : (slices[k] = Z.map(([f, f0, at, gain = 1]) => ({ ...wholeLoop(fileBuf(f)), f: f0, at, gain })));
+  }
   /** Profile voicing while its recording plays (sound {} keys still win). */
-  const profVoice = () => (prof && (prof.idle ? fileBuf(prof.idle[0]) : prof.bank && bankSlices()) ? { ...voice, ...(prof.voice || {}), ...own } : voice);
+  const profVoice = () => (prof && (prof.idle ? fileBuf(prof.idle[0]) : prof.bank ? bankSlices() : prof.zones && zoneSlices()) ? { ...voice, ...(prof.voice || {}), ...own } : voice);
   /** Engine sample for the current truck: its override if loaded, else the shared one. */
   const engBuf = name => (vid && ov[vid] && ov[vid][name]) || buf[name];
   /** Starter: { b, loop?: slice, start?, catch?: [a, b], release? } -- override > profile crank file > shared engine_crank. */
@@ -1010,6 +1072,15 @@ export function createAudio(opts = {}) {
     const from = param.value, curve = (into ? EP_IN : EP_OUT).map(k => (into ? from + (peak - from) * k : from * k));
     try { param.setValueCurveAtTime(curve, t + 0.001, CATCH_XF); } catch (_) { param.setTargetAtTime(into ? peak : 0, t, CATCH_XF / 3); }
   }
+  /** Stall cue: engine_sputter (a STALL_SPUTTER slice) then engine_die right after it, on the engine bus (not the gated
+   *  engine sub-bus the stall just closed). False if the takes are not decoded yet. */
+  function stallShots(t) {
+    if (!buf.sputter || !buf.die || muted) return false;
+    const [a, b] = STALL_SPUTTER, P = profVoice(), k = STALL_GAIN * (P.gain || 1), rate = jitter(0.04);
+    shot('sputter', k, { offset: a, dur: (b - a) / rate, rate, attack: 0.01, release: 0.15, bus: g.busEng });
+    shot('die', k * 1.1, { delay: (b - a) / rate - 0.12, rate, attack: 0.01, release: 0.2, bus: g.busEng });
+    return true;
+  }
   /** Engine run-down: while it lasts the engine is drawn as running with rpm falling to DIE_RPM x idle, off gas;
    *  engDie carries the fade + stall sputter. Returns v unchanged otherwise. */
   function dieView(v, t, idle) {
@@ -1017,9 +1088,13 @@ export function createAudio(opts = {}) {
     if (!off || h.cranking) { if (sx.die || sx.dieDown) { sx.die = null; sx.dieDown = false; g.engDie.gain.cancelScheduledValues(t); g.engDie.gain.setTargetAtTime(1, t, 0.02); } return v; }
     if (sx.engOn && !sx.die && !h.cranking) {
       const stall = !!h.stalled, dur = stall ? DIE_STALL : DIE_KEY;
+      if (stall && stallShots(t)) {                     // stall: the engine cuts to silence, then the sputter + die takes
+        const p = g.engDie.gain; p.cancelScheduledValues(t); p.setTargetAtTime(0, t, STALL_CUT);
+        sx.dieDown = true; return v;
+      }
       sx.die = { t0: t, dur, rpm0: Math.max(idle, sx.rpmS || idle), stall };
       const p = g.engDie.gain; p.cancelScheduledValues(t); p.setValueAtTime(1, t);
-      if (stall) {                                       // sputter: 3-4 dips, each recovering less, then the last gasp
+      if (stall) {                                       // (fallback while the takes are not decoded)                                       // sputter: 3-4 dips, each recovering less, then the last gasp
         const n = 3 + (Math.random() < 0.5 ? 1 : 0); let tt = t + 0.12;
         for (let k = 0; k < n; k++) {
           const lv = 1 - (k + 1) / (n + 1), d = (dur - 0.25) / n * (0.7 + 0.5 * Math.random());
@@ -1076,6 +1151,7 @@ export function createAudio(opts = {}) {
     // recording: truck override > profile idle / rev slices (in place, loopStart / loopEnd) > shared engine_idle
     const over = vid && ov[vid] && ov[vid].idle, bank = !over && prof && prof.bank ? bankSlices() : null;
     if (prof && prof.bank && !over) { bankEngine(v, eng, t, bank, rpm, thr, rn, idle); popCheck(thrRaw, rn, t, dtE); return; }
+    if (prof && prof.zones && !over) { zoneEngine(v, t, rpmPhys, thr, idle, red, dtE); popCheck(thrRaw, sx.rn, t, dtE); return; }
     for (let i = 0; i < BANK_MAX; i++) if (vox['eb' + i]) stopLoop('eb' + i);   // truck change away from a bank profile
     const pIdle = !over && prof ? slice(prof.idle) : null;
     const pRev = pIdle && prof.rev && eo.rev ? slice(prof.rev) : null;
@@ -1166,6 +1242,44 @@ export function createAudio(opts = {}) {
     }
   }
 
+  /** Zone engine (profile.zones): steady pre-cut loops, each at rate = note / its f0 where the note follows the SIM rpm
+   *  continuously (note = f0 of zone 0 x (rpm / idle)^pitchExp, light smoothing only: no intent / peak-hold shaping), so
+   *  every loop sits on the same pitch and a held pedal holds one note. Equal-power crossfade between the two zones around
+   *  the rpm share; the roar loop is layered on top by gas (none below ~40 %, full from ~75 %). */
+  function zoneEngine(v, t, rpmPhys, thr, idle, red, dt) {
+    const running = v.engineOn !== false, on = running ? 1 : (v.hardcore && v.hardcore.cranking && !crankSrc ? 0.5 : 0);
+    const Z = zoneSlices(), P = profVoice();
+    const rpm = sx.rpmZ = sx.rpmZ == null || sx.die ? rpmPhys : sx.rpmZ + (rpmPhys - sx.rpmZ) * (1 - Math.exp(-dt / ZONE_TAU));
+    const rn = sx.rn = clamp01((rpm - idle) / (red - idle));
+    g.engGain.gain.setTargetAtTime(on * (Z ? Math.min(1, SYNTH_UNDER * 1.3 * P.synth) : 1) * (0.2 + 0.18 * thr + 0.08 * rn), t, on ? 0.06 : 0.12);
+    if (running !== !!sx.engOn) { epRamp(g.engSmp.gain, t, running); sx.engOn = running; }
+    for (const n of ['idle', 'rev']) if (vox[n]) stopLoop(n);
+    for (let i = Z ? Z.length : 0; i < BANK_MAX; i++) if (vox['eb' + i]) stopLoop('eb' + i);
+    if (!Z) { if (vox.roar) stopLoop('roar'); return; }
+    for (let i = 0; i < Z.length && i < BANK_MAX; i++) if (!vox['eb' + i] || vox['eb' + i].b !== Z[i].b) startLoop('eb' + i, Z[i].b, Z[i]);
+    const R = prof.zoneRoar, rb = R && fileBuf(R[0]);
+    if (rb ? !vox.roar || vox.roar.b !== rb : vox.roar) rb ? startLoop('roar', rb) : stopLoop('roar');
+    const M = zoneMix(Z, rpm, idle, red, thr, prof.pitchExp ?? 0.5, P.rate || 1, P.maxRate || 2.2), kR = rb ? M.roar : 0;
+    const misfire = v.hardcore && (v.hardcore.misfire || v.sputter) ? 0.55 : 1, c = LOOP.bank;
+    const f0 = P.floor ?? 0.5, lvl = misfire * c.gain * P.gain * (f0 + (0.85 - f0) * thr + 0.25 * rn);
+    const l0 = P.lpIdle ?? 0.25, lp = P.lp * expLerp(c.f0, c.f1, l0 + (0.65 - l0) * thr + 0.35 * rn);
+    const cap = r => Math.max(0.5, Math.min(P.maxRate || 2.2, r));
+    for (let k = 0; k < Z.length && k < BANK_MAX; k++) {
+      const V = vox['eb' + k]; if (!V) continue;
+      const gk = M.gain[k];
+      V.src.playbackRate.setTargetAtTime(M.rate[k], t, 0.03);
+      V.f.frequency.setTargetAtTime(lp, t, 0.06); V.f.Q.setTargetAtTime(Math.min(P.q, 0.9), t, 0.1);
+      V.g.gain.setTargetAtTime(lvl * gk * Z[k].gain * (1 - 0.3 * kR), t, 0.05);
+    }
+    if (vox.roar) {
+      const cR = LOOP.roar;
+      vox.roar.src.playbackRate.setTargetAtTime(cap(M.note / R[1]), t, 0.03);
+      vox.roar.f.frequency.setTargetAtTime(P.lp * expLerp(cR.f0, cR.f1, 0.45 + 0.55 * rn), t, 0.06);
+      vox.roar.f.Q.setTargetAtTime(Math.min(P.q, 0.9), t, 0.1);
+      vox.roar.g.gain.setTargetAtTime(lvl * Math.sin(kR * Math.PI / 2) * (R[2] ?? 1) * cR.gain / c.gain, t, 0.05);
+    }
+  }
+
   /** Backfire / overrun pops (profile.pops): lifting off from high revs (gas > 60 % within the last 0.4 s, now < 15 %,
    *  rpm > 40 % of the band) fires 1-3 random takes 70-220 ms apart -- chance grows with rpm, never twice within ~3 s. */
   function popCheck(thrRaw, rn, t, dt) {
@@ -1185,6 +1299,43 @@ export function createAudio(opts = {}) {
     }
   }
 
+  /** Ambient bed + birds (setAmbient). Wind loop at its biome level; a bird every `every` s (random take of `set`, never
+   *  the same twice in a row, level +-20 %, pitch +-6 %). Audio-side Math.random only (never the sim). */
+  function ambient(dt, t) {
+    const A = amb, W = vox.wind;
+    if (W) W.g.gain.setTargetAtTime(A ? A.wind * AMB_REF * (ambNorm.wind || 0) : 0, t, A ? 1.2 : 0.3);
+    if (!A || A.night || !(A.birds > 0)) return;
+    sx.birdT = (sx.birdT ?? A.every[0] * Math.random()) - dt;
+    if (sx.birdT > 0) return;
+    sx.birdT = A.every[0] + (A.every[1] - A.every[0]) * Math.random();
+    const pool = A.set.map(n => 'bird' + n).filter(n => buf[n] && n !== sx.birdLast);
+    if (!pool.length) return;
+    const n = sx.birdLast = pool[Math.floor(Math.random() * pool.length)];
+    shot(n, A.birds * AMB_REF * (ambNorm[n] || 0) * jitter(0.2), { rate: jitter(0.06), lp: 9000, release: 0.3 });
+  }
+  /** Pebble rattles from tyre contact: each grounded tyre on gravel / scree / rock rolls up distance (tread or ground speed,
+   *  whichever is higher: a spinning tyre throws more); every ~PEBBLE_STEP m it fires a short rattle slice, level by speed and
+   *  that tyre's load share. Parked / airborne / soft ground = none. */
+  function pebbles(v, dt) {
+    const ws = v.wheels || [], ref = (v.weightN || 15000) / (ws.length || 4), spd = Math.abs(v.speed || 0);
+    cool.pebble = (cool.pebble || 0) - dt;
+    for (let i = 0; i < ws.length; i++) {
+      const w = ws[i], P = sx.peb[i] || (sx.peb[i] = { d: PEBBLE_STEP * Math.random() });
+      const u = Math.max(spd, Math.abs(w.surfaceSpeed || 0));
+      if (!w.grounded || !PEBBLE_RE.test(w.surface || '') || u < PEBBLE_V) continue;
+      P.d -= u * dt;
+      if (P.d > 0) continue;
+      P.d = PEBBLE_STEP * jitter(0.4);
+      if (cool.pebble > 0) continue;
+      const take = buf.pebble2 && Math.random() < 0.5 ? 'pebble2' : 'pebble1';
+      if (!buf[take]) return;
+      const kv = clamp01((u - PEBBLE_V) / (PEBBLE_FULL - PEBBLE_V)), kl = Math.min(1.5, Math.max(0.3, (w.load || ref) / ref));
+      const len = buf[take].duration, dur = Math.min(len, 0.35 + 0.3 * kv);
+      shot(take, PEBBLE_GAIN * AMB_REF * (ambNorm[take] || 0) * Math.sqrt(kv) * kl * jitter(0.15),
+        { offset: Math.random() * Math.max(0, len - dur), dur, rate: jitter(0.08) * (0.9 + 0.2 * kv), lp: lerp(3500, 11000, kv), attack: 0.005, release: 0.12 });
+      cool.pebble = PEBBLE_COOL;
+    }
+  }
   /** Surface + water loops from each wheel's tread speed / slip; splashes on wheels (or the chassis) entering water. */
   function surfaces(v, t, dt) {
     for (const c in acc) { const a = acc[c]; a.n = 0; a.drive = 0; a.slip = 0; }
@@ -1420,12 +1571,20 @@ export function createAudio(opts = {}) {
     get muted() { return muted; },
     get samples() { return smp; },
     get vehicle() { return { id: vid, voice: profVoice(), overrides: Object.keys((vid && ov[vid]) || {}),
-      profile: prof ? { idle: prof.idle && prof.idle[0], rev: prof.rev && prof.rev[0], ready: !!(prof.idle && fileBuf(prof.idle[0])),
+      profile: prof ? { idle: prof.idle && prof.idle[0], rev: prof.rev && prof.rev[0], ready: !!(prof.idle && fileBuf(prof.idle[0])), zones: !!(prof.zones && zoneSlices()),
         revReady: !!(prof.rev && fileBuf(prof.rev[0])), crank: prof.crank, crankReady: !!fileBuf(prof.crank), hasRev: !!prof.rev, hasBlip: !!prof.flare } : null }; },
     get engineOpts() { return { ...eo }; },
     /** A/B: {rev?: bool (rev loop; off = idle-only Buggy-style), blip?: bool (stab blip)}. */
     setEngineOpts(o = {}) { eo = { rev: o.rev ?? (prof ? prof.revLoop !== false : true), blip: o.blip !== false }; },   // unset rev = profile revLoop default
     /** Select the truck's engine voice (call per run): id = content.json vehicle id, cfg = its vehicle JSON. */
+    /** Ambient layer for a level (null = off: menus / showroom): biome = level.scenery.pal, level.ambient {} overrides
+     *  (wind, birds, every, set), atmo 'night' = no birds. */
+    setAmbient(level, atmo = 'day') {
+      if (!level) { amb = null; return; }
+      const pal = (level.scenery && level.scenery.pal) || 'forest';
+      amb = { ...(AMBIENT[pal] || AMBIENT.forest), ...(level.ambient || {}), night: atmo === 'night' };
+      sx.birdT = null;
+    },
     setVehicle(id, cfg = {}) {
       vid = id || null; sx.warm = 0; sx.runT = 0; own = { ...(cfg.sound || {}) }; delete own.profile; delete own.files;   // new run = cold engine
       voice = voiceFor(id, cfg); prof = profileFor(id, cfg); api.setEngineOpts();
@@ -1493,8 +1652,10 @@ export function createAudio(opts = {}) {
       whine(v, eng, t);
       tyres(v, t);
       via('busUi', () => shifts(v, dt, !muted));
+      ambient(dt, t);
       if (muted) { for (const n in vox) if (!ENG_LOOPS.includes(n)) vox[n].g.gain.setTargetAtTime(0, t, 0.05); return; }   // one-shots not worth scheduling
       surfaces(v, t, dt);
+      pebbles(v, dt);
       impacts(v, dt);
       chassisStress(v, dt);
       winch(v.winch, dt, t);
@@ -1613,7 +1774,7 @@ export function createAudio(opts = {}) {
       if (ctx && crankSrc) { stopShot(crankSrc, ctx.currentTime); crankSrc = null; }
       if (ctx && sx.cooldownSrc) { stopShot(sx.cooldownSrc, ctx.currentTime); sx.cooldownSrc = null; }
       if (ctx && sx.clinkSrc) { stopShot(sx.clinkSrc, ctx.currentTime); sx.clinkSrc = null; }
-      sx.cranking = false; sx.catch = null; sx.on = false; sx.die = null; sx.dieDown = false; if (g) { g.engDie.gain.cancelScheduledValues(ctx.currentTime); g.engDie.gain.setValueAtTime(1, ctx.currentTime); } sx.rpmS = null; sx.rpmPk = null; sx.thrS = null; sx.thrAvg = null; sx.load = null; sx.susp.length = 0; sx.bottomK = 0; sx.slamK = 0; sx.thrLow = 0;
+      sx.cranking = false; sx.catch = null; sx.on = false; sx.die = null; sx.dieDown = false; if (g) { g.engDie.gain.cancelScheduledValues(ctx.currentTime); g.engDie.gain.setValueAtTime(1, ctx.currentTime); } sx.rpmS = null; sx.rpmPk = null; sx.rpmZ = null; sx.thrS = null; sx.thrAvg = null; sx.load = null; sx.susp.length = 0; sx.bottomK = 0; sx.slamK = 0; sx.thrLow = 0;
       gear = null;                                                      // new run / teleport: re-prime, no shift sounds
       if (ctx && sx.shiftSrc) { stopShot(sx.shiftSrc, ctx.currentTime); } sx.shiftSrc = null;
     },

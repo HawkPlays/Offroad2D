@@ -288,7 +288,10 @@ export const TUNING = {
     //           NO idle chassis shake (user 2026-11-29: a ~30 Hz twitch at rest read as jitter): the chassis is exactly still at idle; the idle cue is
     //           only an exhaust wobble `idleSmoke` m on the smoke puffs' spawn point (× engine size, fades with revs, ×idleMoving driving, ×crankMul cranking)
     body: { revRollDeg: 2.5, revPitchDeg: 1.0, revLift: 0.014, refNmPerKg: 0.31, fMax: 1.25, revHz: 3.2, revZeta: 0.4,
-      idleSmoke: 0.014, refTorque: 400, sizeMin: 0.75, sizeMax: 1.35, idleFade: 1.6, idleMoving: 0.45, crankMul: 1.6 },
+      idleSmoke: 0.014, refTorque: 400, sizeMin: 0.75, sizeMax: 1.35, idleFade: 1.6, idleMoving: 0.45, crankMul: 1.6,
+      // stall cue (render only): fore-aft lurch = the drawn body pitches nose-down by ~stallDeg, then rocks back (spring stallHz / stallZeta);
+      // stallLamp = headlight level while stalled (key off = 0)
+      stallDeg: 2.2, stallHz: 2.4, stallZeta: 0.32, stallLamp: 0.7 },
     //   sound   impact voicing (fx.js createImpactVoicer -> audio.impact): `v[cls]` = 5 variants of layers [take, gain ×, rate, lowpass Hz (0 = by strength), start s, max s];
     //           picked at random (never the same twice in a row), rate × (1 ± pitch); `under[mat]` = the ground layer by surface (rock / dirt / mud);
     //           `cool` = per-class cooldown s; cluster: after `n` impacts inside `window` s the next ones play at `mul`; `gain` = [quiet, loud] peak per class;

@@ -166,6 +166,7 @@
       dyn = phys.getDynamic();
       renderer.setAtmosphere(q.get('atmo'));                         // day / dusk / overcast / night: random each playthrough (?atmo= pins)
       renderer.setLevel({ ...phys.getStatic(), logDefs: level.logs || [], bridges: level.bridges || [] });   // logDefs: boulder vs log; bridges: posts, ropes, rivers
+      audio.setAmbient(level, renderer.atmoName);                    // wind bed + birds by biome (scenery.pal), no birds at night
       hud.setRig(cfg);                                              // per-rig steering wheel art (look.style) + badge tint
       renderer.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });   // optional JSON paint {body, bed, frame, trim, accent} + render-only look {}
       // pre-warm: every material / shader / texture / mesh buffer drawn once offscreen (GL), every one-shot sample played once silent
@@ -243,7 +244,7 @@
         if (!shown || !car || !phys || !gesture) {                  // first show (or no tap): drop it onto the glass
           phys = new PhysicsWorld(SHOWROOM);
           renderer.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] });
-          renderer.setShowroom(true);
+          renderer.setShowroom(true); audio.setAmbient(null);
           if (shown) renderer.showroomSwap();
           const sh = showVehicle(c, 0, SHOW_DROP), st = car.getState();
           frameBox = frameOf();

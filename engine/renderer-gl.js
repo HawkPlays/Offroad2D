@@ -9,6 +9,7 @@
 import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { BRIDGE } from './physics.js';
+import { createBodyFx } from './fx.js';
 import { edgeDrop } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, hubLocal, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
@@ -906,7 +907,7 @@ export class RendererGL {
     const K = this.truck, root = K.root;
     root.position.set(v.x, v.y + (v.rollDy || 0), v.z || 0);
     root.rotation.set(v.roll || 0, -(v.yaw || 0), v.angle, 'YXZ');
-    K.body.rotation.set(clamp(v.bodyRoll || 0, -0.45, 0.45), 0, 0);
+    K.body.rotation.set(clamp(v.bodyRoll || 0, -0.45, 0.45), 0, this._lurch || 0);   // stall lurch (fx body, render only)
     root.updateMatrixWorld(true);
     const inv = this._inv || (this._inv = new THREE.Matrix4()), H = this._H || (this._H = new THREE.Vector3());
     inv.copy(root.matrixWorld).invert();
@@ -1010,8 +1011,13 @@ export class RendererGL {
     this._placeCamera(ox, oy, v ? v.z || 0 : 0);
     this._light(SR ? ATMOS.showroom : this.atmo);
     if (v && this.truck) {
+      if (!SR) {                                                      // fx body: only the stall lurch is drawn here (render only)
+        const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {});
+        I.on = !!v.engineOn; I.stalled = !!v.stalled; I.cranking = !!(v.hardcore && v.hardcore.cranking); I.rpm = v.rpm; I.idleRpm = v.idleRpm;
+        this._lurch = bf.step(I, dt).lurch;
+      } else this._lurch = 0;
       this._poseTruck(v);
-      const on = !SR && v.engineOn && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? 1 : 0;
+      const on = !SR && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? (v.engineOn ? 1 : v.stalled ? TUNING.fx.body.stallLamp : 0) : 0;   // stalled: dimmed, not off
       this._lampK += (on - this._lampK) * Math.min(1, dt * 15);
       const A = this.atmo, lk = this._lampK * (0.35 + 0.65 * A.night);
       this.truck.spot.intensity = this._lampK * lerp(G.lampI, G.lampNightI, A.night);

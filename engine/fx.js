@@ -134,14 +134,20 @@ export function createImpactFx(T = TUNING.fx.impact) {
  * in: {on, cranking, rpm, idleRpm, torque (Te N·m), torqueMax, mass (kg), speed (m/s)}.
  */
 export function createBodyFx(T = TUNING.fx.body) {
-  const D = Math.PI / 180, s = { x: 0, v: 0 }, out = { dy: 0, roll: 0, pitch: 0, f: 0, idle: 0 };
-  let t = 0, amp = 0;
+  const D = Math.PI / 180, s = { x: 0, v: 0 }, lu = { x: 0, v: 0 }, out = { dy: 0, roll: 0, pitch: 0, f: 0, idle: 0, lurch: 0 };
+  let t = 0, amp = 0, wasOn = false;
   return {
     out,
-    reset() { s.x = s.v = 0; t = 0; amp = 0; out.dy = out.roll = out.pitch = out.idle = 0; },
+    reset() { s.x = s.v = lu.x = lu.v = 0; t = 0; amp = 0; wasOn = false; out.dy = out.roll = out.pitch = out.idle = out.lurch = 0; },
     step(I, dt) {
       if (!(dt > 0)) return out;
       t += dt;
+      // stall lurch: running -> stalled edge kicks a pitch spring (velocity so its first swing peaks ~stallDeg nose-down)
+      const wl = 2 * Math.PI * T.stallHz;
+      if (wasOn && !I.on && I.stalled) lu.v = -T.stallDeg * D * wl * Math.exp(T.stallZeta * Math.atan(Math.sqrt(1 - T.stallZeta ** 2) / T.stallZeta) / Math.sqrt(1 - T.stallZeta ** 2));
+      wasOn = !!I.on;
+      springStep(lu, 0, dt, wl, T.stallZeta);
+      out.lurch = lu.x;
       // torque reaction: target 0..1 (× f), sprung as a rocking body
       const f = I.on && I.mass > 0 ? clamp((I.torque / I.mass) / T.refNmPerKg, 0, T.fMax) : 0;
       springStep(s, f, dt, 2 * Math.PI * T.revHz, T.revZeta);
@@ -158,7 +164,7 @@ export function createBodyFx(T = TUNING.fx.body) {
       out.f = r;
       out.dy = T.revLift * r;                                   // chassis: rev tilt only (idle = exactly still: a 12-30 Hz bob aliased into per-frame jitter)
       out.roll = -T.revRollDeg * D * r;
-      out.pitch = T.revPitchDeg * D * r * 0.5;
+      out.pitch = T.revPitchDeg * D * r * 0.5 + out.lurch;
       out.idle = amp * lump * n1;                               // idle cue for the exhaust only (smoke / pipe wobble), -1.4..1.4
       return out;
     },

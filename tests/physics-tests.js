@@ -713,6 +713,19 @@ testNoFlatHold('torque converter: 4H bogs (no stall) on steep climbs, transTemp 
 });
 
 // ---- 10b. ignition key: engine-off spawn, crank -> idle, shutdown, lug stalls need a crank ---------------------
+const RIG_CFG = {};
+for (const id of ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05']) RIG_CFG[id] = await loadJSON(`../vehicles/${id}.json`);
+test('steady gas = steady sim rpm: every rig, L / H x 70 % / 100 % gas on flat rock, rpm p2p < 3 % over 4 s once settled (engine sound must not rev-loop)', ['drivetrain', 'full'], check => {
+  for (const id of Object.keys(RIG_CFG)) {
+    const cfg = RIG_CFG[id];
+    for (const range of ['L', 'H']) for (const thr of [0.7, 1]) {
+      const { phys, car } = make(flat(), { x: 0, y: 0 }, cfg); shiftTo(car, range); car.controls.throttle = thr;
+      const r = []; run(phys, 12, i => { if (i * FIXED_DT >= 8) r.push(car.getState().rpm); });
+      const m = mean(r), p2p = (Math.max(...r) - Math.min(...r)) / m;
+      check(`${id} ${range} ${thr * 100} %: rpm p2p < 3 %`, Number.isFinite(m) && m > 0 && p2p < 0.03, `${m.toFixed(0)} rpm, p2p ${(p2p * 100).toFixed(1)} %`);
+    }
+  }
+});
 test('ignition: spawns engine-off, key cranks to idle / shuts off; Low lugging + a boiled converter stall, only the key restarts', ['drivetrain', 'full'], check => {
   {
     const phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, CFG, { x: 0, y: 0 });
@@ -1113,6 +1126,47 @@ test('lint: every sfx file named in engine/audio.js exists (sfx/<category>/...)'
   for (const f of refs) check(`sfx/${f}`, FS_.existsSync(new URL('../sfx/' + f, import.meta.url)));
   const loose = FS_.readdirSync(new URL('../sfx/', import.meta.url)).filter(f => /\.(mp3|ogg|wav)$/.test(f));
   check('no loose samples in sfx/ root', loose.length === 0, loose.join(','));
+});
+const AUDM = await import('../engine/audio.js'), FXMOD = await import('../engine/fx.js');
+test('audio lint: zone engine (pre-cut steady loops): files + loops.json f0, pitch follows rpm continuously, equal-power zones, roar by gas; Fango own idle + crank; ambient per biome', ['audio', 'lint'], check => {
+  const meta = JSON.parse(FS_.readFileSync(new URL('../sfx/engine/loops/loops.json', import.meta.url), 'utf8'));
+  for (const [name, P] of Object.entries(AUDM.ENGINE_PROFILES)) {
+    for (const e of [...(P.zones || []), ...(P.zoneRoar ? [P.zoneRoar] : []), ...(P.bank || []).filter(e => e[0].startsWith('engine/loops/'))]) {
+      const f0 = P.bank && P.bank.includes(e) ? e[3] : e[1], m = meta[e[0]];
+      check(`${name}: ${e[0]} exists + in loops.json, f0 within 3 % of the measured one`, FS_.existsSync(new URL('../sfx/' + e[0], import.meta.url)) && m && Math.abs(f0 / m.f0 - 1) < 0.03, m ? `${f0} vs ${m.f0}` : 'missing');
+    }
+  }
+  const B = AUDM.ENGINE_PROFILES.barracuda, Z = B.zones.map(([, f, at]) => ({ f, at })), idle = 750, red = 5800;
+  check('Truggy (crawler04) uses the zone engine', AUDM.profileFor('crawler04', { sound: { profile: 'barracuda' } }).zones === B.zones);
+  const a = AUDM.zoneMix(Z, 4800, idle, red, 0.7, B.pitchExp), b = AUDM.zoneMix(Z, 4800, idle, red, 0.7, B.pitchExp);
+  check('steady rpm + gas = one fixed mix (no time-based modulation)', JSON.stringify(a) === JSON.stringify(b));
+  let prev = null, jump = 0, mono = true, ep = 0;
+  for (let rpm = idle; rpm <= red; rpm += 10) {
+    const m = AUDM.zoneMix(Z, rpm, idle, red, 0.7, B.pitchExp);
+    if (prev) { jump = Math.max(jump, m.note / prev.note - 1); if (m.note <= prev.note) mono = false; }
+    ep = Math.max(ep, Math.abs(m.gain.reduce((s, g) => s + g * g, 0) - 1)); prev = m;
+  }
+  check('note rises with rpm everywhere, <= 0.7 % per 10 rpm (continuous, no zone step)', mono && jump < 0.007, `max step ${(jump * 100).toFixed(2)} %`);
+  check('zone crossfade is equal power (sum of gain^2 = 1)', ep < 1e-9, ep);
+  const lo = AUDM.zoneMix(Z, 4800, idle, red, 0.3, B.pitchExp).roar, hi = AUDM.zoneMix(Z, 4800, idle, red, 0.8, B.pitchExp).roar, mid = AUDM.zoneMix(Z, 4800, idle, red, 0.6, B.pitchExp).roar;
+  check('roar layer: none at 30 % gas, partial at 60 %, full from ~75 % (high rpm)', lo === 0 && mid > 0.2 && mid < 0.9 && hi > 0.99, `${lo} / ${mid.toFixed(2)} / ${hi.toFixed(2)}`);
+  const F = AUDM.profileFor('crawler05', JSON.parse(FS_.readFileSync(new URL('../vehicles/crawler05.json', import.meta.url), 'utf8')));
+  check('Fango (crawler05): own idle loop (new_idle.ogg cut) + new_crank_2.ogg with a CRANKS entry', F && F.bank[0][0] === 'engine/loops/fango_idle.ogg' && F.crank === 'engine/new_crank_2.ogg' && !!AUDM.CRANKS[F.crank]);
+  for (const id of Object.keys(LEVELS_P2)) { const pal = (LEVELS_P2[id].scenery || {}).pal || 'forest';
+    const A = AUDM.AMBIENT[pal]; check(`${id}: ambient biome '${pal}': wind 10-15 %, birds 20-25 % of engine, every 8-30 s`, A && A.wind >= 0.1 && A.wind <= 0.15 && A.birds >= 0.2 && A.birds <= 0.25 && A.every[0] >= 8 && A.every[1] <= 30); }
+});
+test('fx lint: stall lurch (render only) -- running -> stalled kicks a nose-down pitch ~stallDeg that rocks back and settles; key-off does not', ['fx', 'lint'], check => {
+  const FX = FXMOD.createBodyFx(), T = TUNING.fx.body, I = { on: true, stalled: false, rpm: 800, idleRpm: 800, torque: 0, mass: 1500 };
+  for (let i = 0; i < 60; i++) FX.step(I, 1 / 60);
+  I.on = false; I.stalled = true; let mn = 0, mx = 0, end = 0;
+  for (let i = 0; i < 180; i++) { const o = FX.step(I, 1 / 60); mn = Math.min(mn, o.lurch); mx = Math.max(mx, o.lurch); end = o.lurch; }
+  const deg = x => x * 180 / Math.PI;
+  check('first swing nose-down ~stallDeg (+-25 %)', Math.abs(-deg(mn) / T.stallDeg - 1) < 0.25, `${deg(mn).toFixed(2)} deg`);
+  check('rocks back (overshoot nose-up) then settles < 0.05 deg in 3 s', mx > 0 && Math.abs(deg(end)) < 0.05, `${deg(mx).toFixed(2)} / ${deg(end).toFixed(3)}`);
+  const K = FXMOD.createBodyFx(), J = { ...I, on: true, stalled: false };
+  for (let i = 0; i < 30; i++) K.step(J, 1 / 60);
+  J.on = false; let k = 0; for (let i = 0; i < 60; i++) k = Math.max(k, Math.abs(K.step(J, 1 / 60).lurch));
+  check('key-off: no lurch', k === 0, k);
 });
 test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels)', ['content', 'lint'], check => {
   const base = new URL('../assets/gl/', import.meta.url), man = JSON.parse(FS_.readFileSync(new URL('manifest.json', base), 'utf8'));

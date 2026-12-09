@@ -532,7 +532,7 @@ export class Renderer {
   /** fx.body: torque-reaction tilt (rev) on the DRAWN chassis (idle = still; exhaust wobble only) (and its shock / link mounts), after the camera: no screen shake. */
   _bodyFx(v, dt) {
     const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {}), hc = v.hardcore || {};
-    I.on = !!v.engineOn; I.cranking = !!hc.cranking; I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torque = v.engineTorque || 0;
+    I.on = !!v.engineOn; I.stalled = !!v.stalled; I.cranking = !!hc.cranking; I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torque = v.engineTorque || 0;
     I.torqueMax = v.engineTorqueMax; I.mass = (v.weightN || 0) / 9.81; I.speed = Math.abs(v.speed || 0);
     const o = bf.step(I, dt); this._idleW = o.idle;               // exhaust wobble signal (smoke emit)
     v.y += o.dy; v.angle += o.pitch; v.bodyRoll = (v.bodyRoll || 0) + o.roll;
@@ -542,7 +542,7 @@ export class Renderer {
   _draw(frame) {
     if (this._auto && this._autoTick()) this.resize();                // AUTO resolution step: re-size before painting this frame
     {                                                                 // lights follow the engine: on while running, ~0.15 s fade
-      const fv = frame.vehicle, on = fv && fv.engineOn && !(fv.falling || Math.abs(fv.roll || 0) > 0.15) ? 1 : 0, k = this._lampK ?? on;   // far-side fall: it drops behind the cliff, its lights must not shine through
+      const fv = frame.vehicle, on = fv && (fv.engineOn ? 1 : fv.stalled ? TUNING.fx.body.stallLamp : 0) * (fv.falling || Math.abs(fv.roll || 0) > 0.15 ? 0 : 1) || 0, k = this._lampK ?? on;   // far-side fall: it drops behind the cliff, its lights must not shine through
       this._lampK = k + (on - k) * Math.min(1, clamp(frame.dt || 0, 0, 0.05) * 15);
     }
     this._planks = frame.dyn && frame.dyn.planks;                    // bridge decks this frame (_deckY)

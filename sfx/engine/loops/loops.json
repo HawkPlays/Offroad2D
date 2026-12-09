@@ -1,0 +1,47 @@
+{
+ "engine/loops/brcuda_idle.ogg": {
+  "src": "engine/v8_plymth_brcuda_idle.mp3",
+  "a": 12.56,
+  "b": 13.1504,
+  "dur": 0.5904,
+  "f0": 77.24,
+  "match": 0.562,
+  "rmsDb": -10.88
+ },
+ "engine/loops/brcuda_rev.ogg": {
+  "src": "engine/v8_plymth_brcuda_rev.mp3",
+  "a": 3.05,
+  "b": 3.5945,
+  "dur": 0.5445,
+  "f0": 130.27,
+  "match": 0.305,
+  "rmsDb": -7.77
+ },
+ "engine/loops/brcuda_rev2.ogg": {
+  "src": "engine/v8_plymth_brcuda_rev2.mp3",
+  "a": 0.74,
+  "b": 1.244,
+  "dur": 0.504,
+  "f0": 128.81,
+  "match": 0.322,
+  "rmsDb": -10.99
+ },
+ "engine/loops/brcuda_roar.ogg": {
+  "src": "engine/v8_plymth_brcuda_roar.mp3",
+  "a": 0.07,
+  "b": 0.4358,
+  "dur": 0.3658,
+  "f0": 150.57,
+  "match": 0.203,
+  "rmsDb": -8.81
+ },
+ "engine/loops/fango_idle.ogg": {
+  "src": "engine/new_idle.ogg",
+  "a": 1.97,
+  "b": 2.7359,
+  "dur": 0.7659,
+  "f0": 60.13,
+  "match": 0.541,
+  "rmsDb": -16.17
+ }
+}
