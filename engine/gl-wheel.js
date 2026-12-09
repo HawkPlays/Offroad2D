@@ -25,14 +25,14 @@ function profile(p) {
   const w = p.width, r = p.radius, rh = r * (p.hole ?? 0.58), W = w / 2 + (p.bulge ?? 0), zb = w / 2 - beadSink(p);
   const c = Math.min(W - 0.02, (w / 2) * (p.crown ?? 0.72)), top = r - r * (p.crownDrop ?? 0.015), rm = rh + 0.5 * (r - rh), n = p.shoulderN ?? 3;
   const D = [], N = 240;
-  for (let k = 0; k <= N; k++) { const s = k / N; D.push([zb + (W - zb) * Math.sin(Math.PI / 2 * s), rh + (rm - rh) * s]); }   // lower wall: up off the bead flange, out to the widest
+  for (let k = 0; k <= N; k++) { const s = k / N; D.push([zb + (W - zb) * Math.sin(Math.PI / 2 * s) + (p.rib ?? 0) * Math.exp(-(((s - 0.13) / 0.045) ** 2)), rh + (rm - rh) * s]); }   // lower wall: up off the bead flange (+ the rim protector rib), out to the widest
   for (let k = 1; k <= N; k++) { const a = k / N * Math.PI / 2; D.push([c + (W - c) * spow(Math.cos(a), 2 / n), rm + (top - rm) * spow(Math.sin(a), 2 / n)]); }   // shoulder
   const iC = D.length - 1;
   for (let k = 1; k <= N / 4; k++) { const z = c * (1 - k / (N / 4)); D.push([z, r - (r - top) * (z / c) ** 2]); }   // convex crown
   const acc = [0]; for (let k = 1; k < D.length; k++) acc.push(acc[k - 1] + Math.hypot(D[k][0] - D[k - 1][0], D[k][1] - D[k - 1][1]));
   const nrm = k => { const a = D[Math.max(0, k - 1)], b = D[Math.min(D.length - 1, k + 1)], tz = b[0] - a[0], tr = b[1] - a[1], l = Math.hypot(tz, tr) || 1; return [tr / l, -tz / l]; };
   const cosS = Math.cos((p.splitDeg ?? 60) * Math.PI / 180);   // split: the normal turned this far from the axle direction
-  let iS = 0; while (iS < iC && nrm(iS)[0] > cosS) iS++;
+  let iS = N; while (iS < iC && nrm(iS)[0] > cosS) iS++;   // searched over the shoulder only (from the widest point)
   const at = s => { let k = 1; while (k < acc.length - 1 && acc[k] < s) k++; const f = (s - acc[k - 1]) / Math.max(1e-9, acc[k] - acc[k - 1]), a = D[k - 1], b = D[k];
     const na = nrm(k - 1), nb = nrm(k), z = a[0] + (b[0] - a[0]) * f, rho = a[1] + (b[1] - a[1]) * f, nz = na[0] + (nb[0] - na[0]) * f, nr = na[1] + (nb[1] - na[1]) * f, l = Math.hypot(nz, nr) || 1; return [z, rho, nz / l, nr / l]; };
   const SW = p.sideSeg || 16, SH = 8, TB = 4, side = [], band = [];
@@ -59,7 +59,7 @@ export function tyreGeometry(p) {
   B.forEach(([z, rho, nz, nr], k) => { const b = ring(z, rho, nz, nr, (a, i) => [i / seg * reps + u0, acc[k] / L], 1, acc[k] / L); if (prev >= 0) strip(prev, b, true); prev = b; });
   groups.push([s0, idx.length - s0, 0]);
   // sidewalls: bead -> split; the face art projected by the true radius (art ring [hole .. 0.985] over [bead .. split]); far mirrored
-  const s1 = idx.length, h = p.hole ?? 0.58, fMax = 0.985;
+  const s1 = idx.length, h = p.artHole ?? p.hole ?? 0.58, fMax = 0.985;
   for (const sd of [1, -1]) {
     prev = -1;
     for (const [z, rho, nz, nr, t] of P.side) {
@@ -73,6 +73,7 @@ export function tyreGeometry(p) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(pos.length).fill(1), 3));
+  g.setAttribute('dust', new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3), 1));
   g.setIndex(idx);
   for (const [s, n, m] of groups) g.addGroup(s, n, m);
   g.userData.params = { ...p, seg, reps, bandL: L, crownZ: P.c };
@@ -85,62 +86,106 @@ export function tyreGeometry(p) {
  *  (1 − lug height), deeper over the shoulders, none ever outward), sidewall grooves from the face art, cavity darkening
  *  (colour). Normals recomputed. */
 export function shapeTyre(g, p = g.userData.params) {
-  const Pa = g.attributes.position.array, R0 = g.userData.rest, K = g.userData.kind, UV = g.attributes.uv.array, PN = g.userData.pn, C = g.attributes.color.array;
-  const ld = p.lugDepth ?? 0.02, S = p.lugSample, F = p.faceSample, fr = p.faceRelief ?? 0, T = g.userData.t, AO = p.ao || {};
+  const Pa = g.attributes.position.array, R0 = g.userData.rest, K = g.userData.kind, UV = g.attributes.uv.array, PN = g.userData.pn, C = g.attributes.color.array, DU = g.attributes.dust.array;
+  const ld = p.lugDepth ?? 0.02, S = p.lugSample, F = p.faceSample, fr = p.faceRelief ?? 0, T = g.userData.t, AO = p.ao || {}, DS = p.dust || {};
   for (let i = 0, v = 0; i < Pa.length; i += 3, v++) {
-    let x = R0[i], y = R0[i + 1], z = R0[i + 2], d = 0, dark = 0;
+    let x = R0[i], y = R0[i + 1], z = R0[i + 2], d = 0, dark = 0, dust = 0;
     if (K[v] === 0) {   // sidewall: the face art's height (lugs, ribs) cuts grooves INTO the wall (tops stay on the surface)
       const t = T[v], w = (0.35 + 0.65 * sstep(0.5, 0.65, t)) * sstep(0.04, 0.2, t) * (1 - sstep(0.97, 1, t)), g0 = F && fr > 0 ? w * (1 - F(UV[2 * v], UV[2 * v + 1])) : 0;   // full depth on the upper wall (shoulder lugs), shallow on the lettering
-      d = fr * g0; dark = (AO.face ?? 0) * g0 + (AO.bead ?? 0) * (1 - sstep(0, 0.16, t));
+      d = fr * g0; dark = (AO.face ?? 0) * g0 + (AO.bead ?? 0) * (1 - sstep(0, 0.07, t)); dust = (DS.wall ?? 0) + (DS.face ?? 0) * g0 + (DS.bead ?? 0) * (1 - sstep(0.05, 0.3, t));
     } else if (S) {
       const cross = Math.abs(UV[2 * v + 1] - 0.5) * 2, g0 = 1 - S(UV[2 * v], UV[2 * v + 1]);   // cross: 0 centre .. 1 band edge
-      d = ld * (1 + 0.6 * clamp((cross - 0.6) / 0.4, 0, 1)) * g0; dark = (AO.lug ?? 0) * g0;
+      d = ld * (1 + 0.6 * clamp((cross - 0.6) / 0.4, 0, 1)) * g0; dark = (AO.lug ?? 0) * g0; dust = (DS.lug ?? 0) * sstep(0.25, 0.8, g0) + (DS.top ?? 0) * (1 - g0);
     }
     if (d > 0) { const rho = Math.hypot(x, y), nr = PN[2 * v + 1], q = Math.max(rho - d * nr, rho * 0.8) / rho; x *= q; y *= q; z -= PN[2 * v] * d; }
     Pa[i] = x; Pa[i + 1] = y; Pa[i + 2] = z;
-    C[i] = C[i + 1] = C[i + 2] = 1 - clamp(dark, 0, 0.9);
+    C[i] = C[i + 1] = C[i + 2] = 1 - clamp(dark, 0, 0.9); DU[v] = clamp(dust, 0, 0.8);
   }
-  g.attributes.position.needsUpdate = true; g.attributes.color.needsUpdate = true;
+  g.attributes.position.needsUpdate = true; g.attributes.color.needsUpdate = g.attributes.dust.needsUpdate = true;
   g.computeVertexNormals(); g.computeBoundingSphere();
   return g;
 }
-/** Rim geometry (both sides): bead flange at the sidewall's inner edge -> barrel -> dish sunk `inset` m inside the sidewall ->
- *  hub boss + lug nuts. uv = the wheel-face art planar (art radius = tyre radius) for art rims; colour attribute: dish vents dark. */
-export function rimGeometry(p) {
-  const r = p.radius, w = p.width, rh = r * (p.hole ?? 0.58), inset = p.inset ?? Math.max(0.05, w * 0.22), seg = 96, bz = w / 2 - beadSink(p), pos = [], uv = [], col = [], idx = [];
-  const nNuts = p.nuts || 6, vents = p.vents ?? 8;
-  for (const sd of [1, -1]) {
-    // lathe profile (z from the outer face of the tyre inward, rho): flange lip, barrel, dish (conical), hub boss, boss face
-    const zf = bz + 0.004, zd = zf - inset, pr = [
-      [zf + 0.004, rh * 1.035], [zf + 0.006, rh * 0.995], [zf - 0.01, rh * 0.965], [zd + 0.012, rh * 0.95], [zd, rh * 0.9],
-      [zd - 0.008, rh * 0.62], [zd - 0.012, rh * 0.42], [zd - 0.004, rh * 0.36], [zd + inset * 0.45, rh * 0.33], [zd + inset * 0.5, rh * 0.26], [zd + inset * 0.5, 0.0005],
-    ];
-    let prev = -1;
-    pr.forEach(([z, rho], k) => {
-      const base = pos.length / 3;
-      for (let i = 0; i <= seg; i++) {
-        const a = i / seg * TAU, ca = Math.cos(a), sa = Math.sin(a);
-        pos.push(ca * rho, sa * rho, sd * z); uv.push(0.5 + 0.5 * sd * rho / r * ca, 0.5 + 0.5 * rho / r * sa);
-        // vents: dark ovals on the dish between rh 0.45-0.8 at `vents` angles
-        let dark = 0; if (k === 5 || k === 6) { const g = Math.abs(Math.atan2(Math.sin(vents * a / 2 * 2), Math.cos(vents * a))) / Math.PI; dark = g < 0.18 ? 0.75 : 0; }
-        const s = k <= 2 ? 0.9 : k >= 8 ? 1.05 : 1 - dark; col.push(s, s, s);
-      }
-      if (prev >= 0) for (let i = 0; i < seg; i++) { const p0 = prev + i, p1 = p0 + 1, q0 = base + i, q1 = q0 + 1; if (sd > 0) idx.push(p0, p1, q0, p1, q1, q0); else idx.push(p0, q0, p1, p1, q0, q1); }
-      prev = base;
-    });
-    // lug nuts: small hex prisms on the boss ring
-    for (let n = 0; n < nNuts; n++) {
-      const a = n / nNuts * TAU + 0.3, cx = Math.cos(a) * rh * 0.3, cy = Math.sin(a) * rh * 0.3, nr = rh * 0.045, z0 = sd * (zd + inset * 0.47), z1 = sd * (zd + inset * 0.5 + 0.012);
-      const b = pos.length / 3;
-      for (const z of [z0, z1]) for (let i = 0; i < 6; i++) { const t = i / 6 * TAU; pos.push(cx + Math.cos(t) * nr, cy + Math.sin(t) * nr, z); uv.push(0.5, 0.5); col.push(1.15, 1.15, 1.15); }
-      for (let i = 0; i < 6; i++) { const i1 = (i + 1) % 6; if (sd > 0) idx.push(b + i, b + i1, b + 6 + i, b + i1, b + 6 + i1, b + 6 + i); else idx.push(b + i, b + 6 + i, b + i1, b + i1, b + 6 + i, b + 6 + i1); }
-      for (let i = 1; i < 5; i++) { if (sd > 0) idx.push(b + 6, b + 6 + i, b + 6 + i + 1); else idx.push(b + 6, b + 6 + i + 1, b + 6 + i); }
-    }
+/** Merge non-indexed copies of geometries (position, normal, color; uv planar 0.5) into one BufferGeometry. */
+function mergeParts(parts) {
+  const P = [], N = [], C = [];
+  for (const g0 of parts) {
+    const g = g0.index ? g0.toNonIndexed() : g0; if (!g.attributes.normal) g.computeVertexNormals();
+    const pa = g.attributes.position.array, na = g.attributes.normal.array, ca = g.attributes.color && g.attributes.color.array, k = g.userData.col ?? 1;
+    for (let i = 0; i < pa.length; i++) { P.push(pa[i]); N.push(na[i]); C.push(ca ? ca[i] : k); }
   }
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(P.length / 3 * 2).fill(0.5), 2));
+  return g;
+}
+/** Lathe around z: profile [[z, rho, colour]] walked inward (outer face normal = +z for sd > 0), mirrored for sd < 0. */
+function lathe(pr, sd, seg) {
+  const pos = [], col = [], idx = [];
+  pr.forEach(([z, rho, c]) => { for (let i = 0; i <= seg; i++) { const a = i / seg * TAU; pos.push(Math.cos(a) * rho, Math.sin(a) * rho, sd * z); col.push(c, c, c); } });
+  for (let k = 1; k < pr.length; k++) for (let i = 0; i < seg; i++) {
+    const p0 = (k - 1) * (seg + 1) + i, p1 = p0 + 1, q0 = k * (seg + 1) + i, q1 = q0 + 1;
+    if (sd > 0) idx.push(p0, p1, q0, p1, q1, q0); else idx.push(p0, q0, p1, p1, q0, q1);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
+/** Hex bolt heads / nuts: n on a circle (radius rc, phase a0) at z0 .. z1 (outward), across-flats size s. */
+function bolts(n, rc, a0, z0, z1, s, sd, col) {
+  const parts = [];
+  for (let k = 0; k < n; k++) {
+    const a = a0 + k / n * TAU, g = new THREE.CylinderGeometry(s, s, z1 - z0, 6, 1).rotateX(Math.PI / 2).rotateZ(a);
+    g.translate(Math.cos(a) * rc, Math.sin(a) * rc, sd * (z0 + z1) / 2); g.userData.col = col; parts.push(g);
+  }
+  return parts;
+}
+/** Rim geometry (both sides), a real wheel: rolled flange lip just inside the tyre bead -> barrel -> a pierced centre plate sunk
+ *  `inset` m inside the bead (style.kind 'holes': n round holes, 'spoke': n spoke windows; real cut-outs, bevelled edges) with
+ *  the dark barrel interior seen through it -> hub boss + centre cap + lug nuts, valve stem; `beadlock`: a bolted clamp ring
+ *  over the bead. One merged mesh (vertex colour: shading of the inner parts). */
+export function rimGeometry(p) {
+  const r = p.radius, w = p.width, rh = r * (p.hole ?? 0.58), inset = p.inset ?? Math.max(0.05, w * 0.22), seg = 96, bz = w / 2 - beadSink(p);
+  const st = p.style || { kind: 'holes', n: 8 }, zd = bz - inset, th = 0.007, rp = rh * 0.9, parts = [];
+  for (const sd of [1, -1]) {
+    // flange lip (rolled, catches the light) -> barrel -> conical step down to the plate's outer edge
+    parts.push(lathe([[bz - 0.006, rh * 1.02, 1], [bz + 0.005, rh * 1.015, 1.05], [bz + 0.009, rh * 0.995, 1.1], [bz + 0.007, rh * 0.972, 1], [bz - 0.004, rh * 0.962, 0.85],
+      [bz - inset * 0.45, rh * 0.952, 0.7], [zd + 0.012, rh * 0.93, 0.8], [zd + th, rp + 0.002, 0.9]], sd, seg));
+    // barrel interior behind the plate (dark) down to a dark backing disc (axle side): what the holes show
+    const zb2 = Math.max(0.004, zd - 0.06);
+    parts.push(lathe([[zd - th, rh * 0.93, 0.32], [zb2, rh * 0.93, 0.16], [zb2, rh * 0.5, 0.1], [zb2, 0.001, 0.08]], sd, 48));
+    // centre plate with real cut-outs (extruded, bevelled), hub bore left open for the boss
+    const sh = new THREE.Shape(); sh.absarc(0, 0, rp, 0, TAU, false);
+    const hole = (path) => sh.holes.push(path);
+    if (st.kind === 'spoke') {
+      const n = st.n || 6, r0 = rp * (st.r0 ?? 0.46), r1 = rp * (st.r1 ?? 0.83), hw = rp * (st.web ?? 0.085);   // spokes keep a constant width hw x 2
+      for (let k = 0; k < n; k++) {
+        const a0 = (k + 0.5) / n * TAU - Math.PI / n, a1 = a0 + TAU / n, P = new THREE.Path(), M = 10;
+        const o0 = a0 + Math.asin(hw / r1), o1 = a1 - Math.asin(hw / r1), i0 = a0 + Math.asin(Math.min(0.99, hw / r0)), i1 = a1 - Math.asin(Math.min(0.99, hw / r0));
+        for (let m = 0; m <= M; m++) { const a = o0 + (o1 - o0) * m / M; (m ? P.lineTo : P.moveTo).call(P, Math.cos(a) * r1, Math.sin(a) * r1); }
+        for (let m = 0; m <= M; m++) { const a = i1 + (i0 - i1) * m / M; P.lineTo(Math.cos(a) * r0, Math.sin(a) * r0); }
+        P.closePath(); hole(P);
+      }
+    } else {
+      const n = st.n || 8, rc = rp * (st.at ?? 0.66), hr = rp * (st.r ?? 0.1);
+      for (let k = 0; k < n; k++) { const a = (k + 0.5) / n * TAU, P = new THREE.Path(); P.absarc(Math.cos(a) * rc, Math.sin(a) * rc, hr, 0, TAU, true); hole(P); }
+    }
+    const bore = new THREE.Path(); bore.absarc(0, 0, rh * 0.21, 0, TAU, true); hole(bore);
+    const pl = new THREE.ExtrudeGeometry(sh, { depth: th, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 1, curveSegments: 16 });
+    pl.deleteAttribute('uv'); pl.translate(0, 0, zd - th);
+    if (sd < 0) pl.rotateY(Math.PI);
+    pl.userData.col = 1; parts.push(pl);
+    // hub boss -> centre cap dome; lug nuts on the bolt circle; valve stem by the barrel
+    parts.push(lathe([[zd - 0.002, rh * 0.215, 0.9], [zd + 0.018, rh * 0.21, 0.95], [zd + 0.024, rh * 0.19, 1.05], [zd + 0.026, rh * 0.15, 1.05], [zd + 0.031, rh * 0.145, 1.1],
+      [zd + 0.034, rh * 0.13, 1.1], [zd + 0.035, rh * 0.115, 1.1], [zd + 0.035, rh * 0.06, 1.1], [zd + 0.035, 0.0005, 1.1]], sd, 48));
+    parts.push(...bolts(p.nuts || 6, rh * 0.31, 0.3, zd - 0.002, zd + 0.016, rh * 0.042, sd, 1.15));
+    const vs = new THREE.CylinderGeometry(0.0045, 0.006, 0.03, 8, 1).rotateX(Math.PI / 2); vs.translate(Math.cos(2.2) * rh * 0.86, Math.sin(2.2) * rh * 0.86, sd * (zd + 0.012)); vs.userData.col = 0.35; parts.push(vs);
+    if (p.beadlock) {   // clamp ring over the bead, bolted
+      const ring = new THREE.Shape(); ring.absarc(0, 0, rh * 1.075, 0, TAU, false); const ih = new THREE.Path(); ih.absarc(0, 0, rh * 0.9, 0, TAU, true); ring.holes.push(ih);
+      const rg = new THREE.ExtrudeGeometry(ring, { depth: 0.012, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 1, curveSegments: 40 });
+      rg.deleteAttribute('uv'); rg.translate(0, 0, bz + 0.008); if (sd < 0) rg.rotateY(Math.PI); rg.userData.col = 1; parts.push(rg);
+      parts.push(...bolts(p.beadlockBolts || 20, rh * 0.99, 0, bz + 0.02, bz + 0.03, rh * 0.024, sd, 1.2));
+    }
+  }
+  const g = mergeParts(parts); g.computeBoundingSphere();
   g.userData = { rh, inset };
   return g;
 }
@@ -148,19 +193,23 @@ export function rimGeometry(p) {
 /** Tyre / rim material with a night-safe light floor + rim light + headlight spill (MeshStandard; uniforms on userData.tyre:
  *  uFloor (colour x albedo, never pure black), uRim (fresnel rim colour), uLamp (spill colour), uLampDir (view space)). */
 export function tyreMaterial(o) {
-  const { spec, f90, ...std } = o, m = new THREE.MeshStandardMaterial(std);
+  const { spec, f90, dust, ...std } = o, m = new THREE.MeshStandardMaterial(std);
   const U = { uFloor: { value: new THREE.Color(0, 0, 0) }, uRim: { value: new THREE.Color(0, 0, 0) }, uLamp: { value: new THREE.Color(0, 0, 0) }, uLampDir: { value: new THREE.Vector3(1, 0, 0) },
-    uSpec: { value: o.spec ?? 1 }, uF90: { value: o.f90 ?? 1 } };   // rubber: low specular (F0 x uSpec, grazing F90)
+    uSpec: { value: o.spec ?? 1 }, uF90: { value: o.f90 ?? 1 }, uDust: { value: dust || new THREE.Color(0, 0, 0) } };   // rubber: low specular (F0 x uSpec, grazing F90); dust: the albedo blends to uDust by the geometry's `dust` attribute
   m.userData.tyre = U;
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
+    if (dust) {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float dust; varying float vDust;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvDust = dust;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vDust; uniform vec3 uDust;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uDust, vDust);');
+    }
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uFloor, uRim, uLamp, uLampDir; uniform float uSpec, uF90;')
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= uSpec; material.specularF90 *= uF90;')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   { vec3 vd = normalize(vViewPosition); float fr = pow(1.0 - clamp(dot(normal, vd), 0.0, 1.0), 3.0);
     totalEmissiveRadiance += diffuseColor.rgb * uFloor + uRim * fr * (0.08 + diffuseColor.rgb) + uLamp * diffuseColor.rgb * max(0.0, dot(normal, uLampDir)); }`);
   };
-  m.customProgramCacheKey = () => 'o2d-tyre';
+  m.customProgramCacheKey = () => dust ? 'o2d-tyre-dust' : 'o2d-tyre';
   return m;
 }
 

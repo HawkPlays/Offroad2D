@@ -73,6 +73,11 @@ window.o2dTyre = async ({ i = -1, zoom = 6, q = 0.9, L = null } = {}) => {   // 
   const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
   return { w: c.width, h: c.height, r: +o.radius.toFixed(3), url: c.toDataURL('image/jpeg', q) };
 };
+window.o2dBench = async (n = 150) => {   // GL draw time (draw + 1-px readback = GPU finish), ms percentiles, current frame
+  await ready(); const G = S.R[1], gl = G.gl.getContext(), px = new Uint8Array(4), t = [];
+  for (let k = 0; k < n; k++) { const t0 = performance.now(); G.draw(S.f); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); t.push(performance.now() - t0); }
+  t.sort((a, b) => a - b); return { p50: +t[n >> 1].toFixed(2), p90: +t[Math.floor(n * 0.9)].toFixed(2), w: G.w, h: G.h };
+};
 window.o2dCompare = async (L) => {
   await ready();
   const { R, sr, f } = S, A = RendererGL.ATMOS[sr ? 'showroom' : R[1].atmoName];

@@ -792,18 +792,18 @@ export class RendererGL {
     const rimCol0 = lin(lk.rim || '#9aa0a8'), rl = 0.2126 * rimCol0.r + 0.7152 * rimCol0.g + 0.0722 * rimCol0.b, rimCol = rimCol0.clone().multiplyScalar(Math.min(1, G0.rimMaxLum / Math.max(1e-4, rl))), hole = fm ? fm.hole : 0.58, artRim = fm && !fm.hollow;
     const mkM = front => {
       const T2 = AT ? { tread: AT['wheel_tread' + ta], face: AT['wheel_face' + ta], tn: AT['wheel_tread' + ta + '_n'], fn: AT['wheel_face' + ta + '_n'] } : null;
-      const RB = G0.tyreRubber, rub = { roughness: RB.rough, metalness: 0, spec: RB.spec, f90: RB.f90, vertexColors: true };   // vertex colour = cavity darkening   // rubber: rough, low specular
+      const RB = G0.tyreRubber, rub = { roughness: RB.rough, metalness: 0, spec: RB.spec, f90: RB.f90, vertexColors: true, dust: lin(G0.tyreDust.col) };   // vertex colour = cavity darkening   // rubber: rough, low specular
       const M = T2 ? { tread: tyreMaterial({ map: T2.tread, normalMap: T2.tn, ...rub }), face: tyreMaterial({ map: T2.face, normalMap: T2.fn, ...rub }) }
         : { tread: tyreMaterial({ color: lin('#1d1d1f'), map: this.tex, ...rub }), face: tyreMaterial({ color: lin('#3a3a3e'), map: this.tex, ...rub }) };
       if (T2) { M.tread.normalScale.set(1.2, 1.2); M.face.normalScale.set(1.1, -1.1); }   // face uv: v up = art up (y flip in the art = −y)
       const RF = G0.rimFinish[lk.rimFinish] || G0.rimFinish.paint;   // metal / paint finish (look.rimFinish), reflections: _applyEnv
-      M.rim = tyreMaterial({ color: artRim ? 0xffffff : rimCol, map: artRim && T2 ? T2.face : null, vertexColors: true, roughness: artRim ? 0.6 : RF.rough, metalness: artRim ? 0.2 : RF.metal });
+      M.rim = tyreMaterial({ color: artRim ? 0xffffff : rimCol, map: artRim && T2 ? T2.face : null, vertexColors: true, side: THREE.DoubleSide, roughness: artRim ? 0.6 : RF.rough, metalness: artRim ? 0.2 : RF.metal });
       M.front = front; return M;
     };
     const tyreMats = [mkM(true), mkM(false)];
     this._tyreMats = tyreMats; this._envOn = null;                     // rims pick up the atmosphere env map on the next draw
     const steelM = new THREE.MeshLambertMaterial({ color: lin(pt.frame || '#2a2d33') });
-    const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, bulge: G0.bulge, crown: G0.crown, crownDrop: G0.crownDrop, shoulderN: G0.shoulderN, splitDeg: G0.splitDeg, ao: G0.tyreAO, bead: G0.tyreBead * tw, sideSeg: G0.sideSeg, hole, inset: G0.rimInset, lugDepth: G0.lugDepth * r,
+    const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, artHole: hole, rib: G0.tyreRib * r, dust: G0.tyreDust, style: G0.rimStyle[lk.rimFinish] || G0.rimStyle.steel, beadlock: !!lk.beadlock, bulge: G0.bulge, crown: G0.crown, crownDrop: G0.crownDrop, shoulderN: G0.shoulderN, splitDeg: G0.splitDeg, ao: G0.tyreAO, bead: G0.tyreBead * tw, sideSeg: G0.sideSeg, hole: Math.max(hole, G0.rimFrac), inset: G0.rimInset, lugDepth: G0.lugDepth * r,
       treadAspect: (tm && tm.aspect) || 4, treadReps: (tm && tm.reps) || 0, treadU0: (tm && tm.u0) || 0, lugSample: AT ? this._lugSampler(AT['wheel_tread' + ta]) : null,
       faceSample: AT ? this._faceSampler(AT['wheel_face' + ta], hole) : null, faceRelief: G0.faceRelief * r };
     const wheels = [], knuckleG = new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.12, 12, 1).rotateX(Math.PI / 2);

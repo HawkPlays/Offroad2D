@@ -45,7 +45,14 @@ export const TUNING = {
       // inside the bead (m); contact darkening blob per tyre (day / night opacity);
       // night: light floor (x albedo: never pure black), fresnel rim light, headlight spill on the front tyres (x night share)
       wheelSeg: 192, bulge: 0.03, crown: 0.72, crownDrop: 0.025, shoulderN: 3, splitDeg: 60, tyreBead: 0.09, sideSeg: 24, faceRelief: 0.05,
-      tyreAO: { lug: 0.45, face: 0.3, bead: 0.35 }, lugDepth: 0.05, rimInset: 0.075, blobTyre: 0.35, blobTyreNight: 0.7,
+      tyreAO: { lug: 0.5, face: 0.3, bead: 0.35 },
+      // tyre dust film (albedo blends to col; real dusty rubber, grooves stay dark): groove bottoms (lug), sidewall art grooves (face),
+      // whole wall, the lower wall by the bead, tread lug tops (top);
+      // rimFrac: drawn rim bead radius (x r, at least the face art's hole; real wheels 0.5-0.56); tyreRib: rim protector rib (x r)
+      tyreDust: { col: '#86786a', lug: 0, face: 0, wall: 0.07, bead: 0.1, top: 0.06 }, rimFrac: 0.52, tyreRib: 0.012,
+      // rim design per look.rimFinish: 'holes' (n round holes at `at` x plate radius, radius r) | 'spoke' (n windows r0 .. r1, spoke half-width web)
+      rimStyle: { steel: { kind: 'holes', n: 8, at: 0.66, r: 0.1 }, paint: { kind: 'holes', n: 10, at: 0.68, r: 0.085 }, matte: { kind: 'holes', n: 8, at: 0.66, r: 0.11 },
+        gunmetal: { kind: 'holes', n: 12, at: 0.7, r: 0.075 }, bronze: { kind: 'spoke', n: 6, r0: 0.46, r1: 0.83, web: 0.09 }, alloy: { kind: 'spoke', n: 8, r0: 0.44, r1: 0.84, web: 0.07 } }, lugDepth: 0.05, rimInset: 0.075, blobTyre: 0.35, blobTyreNight: 0.7,
       tyreNight: { floor: 0.05, rim: '#6f86a8', rimI: 0.16, lamp: '#ffe9c0', lampI: 0.28 },
       // tyre rubber (tread + face): roughness, specular F0 x spec (0.04 x 0.5 = 0.02), grazing F90 (1 = a white sheen at
       // grazing angles: the moonlit tread read blue-white)
