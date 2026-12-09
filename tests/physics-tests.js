@@ -3065,8 +3065,7 @@ test('webgl detail (headless, art + displacement): boulders, wood logs, rock-str
     const ph = new PhysicsWorld(LEVELS_P2.level01), car = new Vehicle(ph, cfg, LEVELS_P2.level01.spawn), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art;
     G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     const ty = G.truck.wheels[0].userData.spin.children.find(o => o.name === 'tyre'), g = ty.geometry, p = g.userData.params, Pp = g.attributes.position.array, K = g.userData.kind;
-    const e = Math.min(p.width * p.shoulder, p.radius * 0.3);
-    for (let v = 0; v < K.length; v++) { if (K[v] !== 1) continue; const k = 3 * v, q = Math.hypot(Pp[k], Pp[k + 1]) / p.radius - 1; W.ty[1] = Math.max(W.ty[1], q); if (Math.abs(Pp[k + 2]) < p.width / 2 - e) { W.ty[0]++; W.ty[2] = Math.min(W.ty[2], q); } }
+    for (let v = 0; v < K.length; v++) { if (K[v] !== 1) continue; const k = 3 * v, q = Math.hypot(Pp[k], Pp[k + 1]) / p.radius - 1; W.ty[1] = Math.max(W.ty[1], q); if (Math.abs(Pp[k + 2]) < p.crownZ) { W.ty[0]++; W.ty[2] = Math.min(W.ty[2], q); } }
     check(`${vid}: tyre art ${cfg.look && cfg.look.tyreArt || 'default'} in the manifest, rim built`, !!man['wheel_face' + (cfg.look && cfg.look.tyreArt ? '_' + cfg.look.tyreArt : '')] && !!ty.children.find(o => o.name === 'rim'));
   }
   const pc = x => (x * 100).toFixed(1);
@@ -3152,7 +3151,7 @@ test('webgl tyre treads: the tread lug count = the face shoulder lug count (whol
   for (const vid of Object.keys(VEH_P2)) {
     const cfg = VEH_P2[vid], k = cfg.look && cfg.look.tyreArt ? '_' + cfg.look.tyreArt : '', e = man['wheel_tread' + k], f = man['wheel_face' + k];
     if (!e || !f) { check(`${vid}: tyre art`, false, 'wheel_tread' + k); continue; }
-    const r = cfg.wheels.radius, w = Math.min(0.55, Math.max(0.32, r * 0.8)), base = { radius: r, width: w, seg: TW.wheelSeg, shoulder: TW.shoulder, bulge: TW.bulge, hole: f.hole, lugDepth: 0, treadAspect: e.aspect };
+    const r = cfg.wheels.radius, w = Math.min(0.55, Math.max(0.32, r * 0.8)), base = { radius: r, width: w, seg: TW.wheelSeg, bulge: TW.bulge, crown: TW.crown, crownDrop: TW.crownDrop, shoulderN: TW.shoulderN, splitDeg: TW.splitDeg, hole: f.hole, lugDepth: 0, treadAspect: e.aspect };
     const nat = GLW.tyreGeometry(base).userData.params.reps * (e.lugsStrip || 1);
     const g = GLW.tyreGeometry({ ...base, treadReps: e.reps, treadU0: e.u0 }), { reps } = g.userData.params;
     check(`${vid}: ${f.lugs} face lugs = ${reps} copies x ${e.lugsStrip} lugs`, f.lugs > 0 && Number.isInteger(e.reps) && reps === e.reps && reps * e.lugsStrip === f.lugs && e.u0 >= 0 && e.u0 < 1 / e.lugsStrip + 1e-6 && !e.stretch,
