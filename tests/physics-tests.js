@@ -1255,6 +1255,16 @@ test('tyre spring: one per tyre, shared by its contacts -- parked on a joint of 
   }
   check('the fixtures do park tyres on two contacts', two > 0, two);
 });
+test('overheated climb: limp power and missed slots sag the pull smoothly (no shoves); on loose scree easing the gas is what frees a spinning truck', ['damage', 'full'], check => {
+  const lv = { ground: [{ surface: 'scree', points: [[-60, 0], [0, 0], [400, 160]] }], surfaces: { scree: { mu: 0.5, rr: 0.04 } } };
+  const go = (gas, heat) => { const phys = new PhysicsWorld(lv), car = new Vehicle(phys, VEHICLES.crawler04, { x: 12, y: 4.8, angle: Math.atan(0.4) }), c = car.controls; car.startEngine(); c.gate = 'L+'; c.fourWD = c.lockF = c.lockR = true; c.brake = 1; run(phys, 1.5);
+    const x0 = car.getState().x; c.brake = 0; c.throttle = gas; car.hc.engine = heat; const pw = [], v = []; run(phys, 8, i => { if (i % Math.round(SPS / 10) === 0) { const s = car.getState(); pw.push(s.hardcore.power); v.push(s.speed); } }); return { dx: car.getState().x - x0, hot: car.hc.engineHot, pw, v }; };
+  const h = go(1, 0.98), step = a => Math.max(...a.slice(1).map((q, i) => Math.abs(q - a[i]))), acc = h.v.slice(8).map((q, i, a) => (i ? (q - a[i - 1]) * 10 : 0));
+  check('full gas at the boil: overheats, power never steps > 0.3 in 0.1 s, ends in limp', h.hot && step(h.pw) <= 0.3 && h.pw[h.pw.length - 1] < 0.5, `step ${n2(step(h.pw))}, end ${n2(h.pw[h.pw.length - 1])}`);
+  check('no shoves: acceleration never jumps > 1 m/s² between 0.1 s slots', step(acc) <= 1, n2(step(acc)));
+  const easy = Math.max(...[0.4, 0.45].map(g => go(g, 0).dx)), full = go(1, 0).dx;
+  check('cold: 40-45 % gas climbs further than full gas', easy > full + 1, `${n2(easy)} vs ${n2(full)} m`);
+});
 test('engine heat: load x rpm - cooling: floored 2WD wheelspin climb in L overheats (20-60 s), careful 4WD crawl up 15° and H cruising / flat out stay cold', ['damage', 'full'], check => {
   const drive = (id, lv, gate, w4, secs, gas) => { const phys = new PhysicsWorld(lv), car = new Vehicle(phys, VEHICLES[id], { x: 0, y: 0 }), c = car.controls; car.startEngine(); c.gate = gate; c.fourWD = c.lockR = w4; run(phys, 1);
     let hot = null, pk = 0; run(phys, secs, i => { const s = car.getState(); c.throttle = gas(s); pk = Math.max(pk, s.hardcore.engineHeat); if (s.hardcore.engineHot) hot = i / SPS; return hot == null; }); return { hot, pk }; };

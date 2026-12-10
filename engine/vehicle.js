@@ -76,7 +76,7 @@ export const FALL_DEPTH = 1.2;   // chassis this far under the trail ground whil
 //            m/s, or a tyre head-on into a near-vertical face >= crashWheel m/s) stalls a running engine (stall {cause 'impact'}).
 //            body damage cuts power (bodyPowerLoss); shock damage softens springs, kills damping, warps travel,
 //            sags the corner (shockSag) and makes its spring / damper flutter (shockFlutter, deterministic noise).
-//   misfire: throttle > 70 % with max(body, engine heat) > misfireFrom: ~0.1 s slots drop power by misfireCut
+//   misfire: throttle > 70 % with max(body, engine heat) > misfireFrom: ~0.1 s slots sag the power toward 1 - misfireCut
 //            (chance up to misfireMax); a damaged body also heats faster (x 1 + engineBody x body).
 //   fast lockers: above lockerFastSpeed on grip >= lockerFastGrip, axle stress builds lockerFastGain x faster.
 // ---------------------------------------------------------------------------------------------
@@ -91,7 +91,7 @@ export const DEFAULT_HARDCORE = {
   bodyHit: 2.2, bodyScale: 0.08, wheelHit: 3.0, wheelScale: 0.08, dropHit: 6.5, dropScale: 0.08, crashBody: 3.6, crashWheel: 3.8, reverseSpeed: 0.5, reverseMax: 3.0,
   rollDamage: 0.12, rollShockDamage: 0.06,
   bodyPowerLoss: 0.5, shockStiffnessLoss: 0.3, shockDampingLoss: 0.55, shockWarp: 0.4, shockSag: 0.35, shockFlutter: 0.12,
-  misfireFrom: 0.45, misfireMax: 0.35, misfireCut: 0.7,
+  misfireFrom: 0.45, misfireMax: 0.35, misfireCut: 0.7, misfireHot: 0.5, misfireTau: 0.15, limpTau: 1.2,
   lockerFastSpeed: 6.94, lockerFastGrip: 0.8, lockerFastGain: 1.4,
 };
 /** Deterministic hash noise in [-1, 1] (replaces Math.random so replays stay bit-identical). */
@@ -129,7 +129,7 @@ export const DEFAULT_FUEL = { idle: 0.00012, rev: 0.0036, spin: 0.005, spinRef: 
 const CP_SKIP = new Set(['off', 'stalled', 'crank', 'crankLen', 'crankFail', 'crankFails', 'crankCough', 'crankDead', 'startFails', 'noStart', 'lug', 'rolled']);
 const freshDamage = () => ({
   axle: [0, 0], axleBroken: [false, false], xfer: 0, xferHot: false, engine: 0, engineHot: false,
-  off: true, stalled: false, lug: 0, bog: 0, trans: 0, transHot: false, crank: 0, body: 0, shock: [0, 0, 0, 0], rolled: false, misfire: false, fuel: 1, dry: false,
+  off: true, stalled: false, lug: 0, bog: 0, trans: 0, transHot: false, crank: 0, body: 0, shock: [0, 0, 0, 0], rolled: false, misfire: false, cut: 0, derate: 1, fuel: 1, dry: false,
 });
 
 /** Drivable floor (respawn / tow): clears what blocks driving (snapped shafts, shaft / heat state, dry tank) and caps body + shock
@@ -137,7 +137,7 @@ const freshDamage = () => ({
 export function applyDriveFloor(hc, floor = {}) {
   const cap = floor.damage ?? 0.5;
   hc.axleBroken = [false, false]; hc.axle = [0, 0];
-  hc.xfer = 0; hc.xferHot = false; hc.engine = 0; hc.engineHot = false; hc.trans = 0; hc.transHot = false; hc.misfire = false; hc.bog = 0;
+  hc.xfer = 0; hc.xferHot = false; hc.engine = 0; hc.engineHot = false; hc.trans = 0; hc.transHot = false; hc.misfire = false; hc.cut = 0; hc.derate = 1; hc.bog = 0;
   hc.body = Math.min(hc.body || 0, cap); hc.shock = (hc.shock || [0, 0, 0, 0]).map(v => Math.min(v, cap));
   hc.fuel = Math.min(1, Math.max(hc.fuel ?? 1, floor.fuel ?? 0)); hc.dry = hc.fuel <= 0;
   return hc;
@@ -1289,7 +1289,11 @@ export class Vehicle {
     const steep = clamp((this._climb - Lg.sputterDeg) / Lg.sputterDeg, 0, 1);
     this.sputter = on && hiGear && connected && vk < Lg.lugKmh && a > Lg.sputterGas && steep > 0
       && (noise(slot, 3.3) * 0.5 + 0.5) < Lg.sputterChance * (0.4 + 0.6 * steep);
-    const power = (hc.dry ? 0 : 1) * (1 - H.bodyPowerLoss * hc.body) * (hc.engineHot ? H.enginePowerHot : 1) * (hc.misfire ? 1 - H.misfireCut : 1)
+    // what the wheels feel is smoothed by the flywheel: a missed slot sags the pull (misfireTau), it doesn't switch it off and on (an overheated
+    // Truggy climbed in shoves); the limp power of a boiled engine (its missed slots already half in it: misfireHot) fades in / out over limpTau
+    hc.derate += ((hc.engineHot ? H.enginePowerHot : 1) - hc.derate) * (1 - Math.exp(-dt / H.limpTau));
+    hc.cut += ((hc.misfire ? H.misfireCut * (hc.engineHot ? H.misfireHot : 1) : 0) - hc.cut) * (1 - Math.exp(-dt / H.misfireTau));
+    const power = (hc.dry ? 0 : 1) * (1 - H.bodyPowerLoss * hc.body) * hc.derate * (1 - hc.cut)
       * (this.sputter ? 1 - Lg.sputterCut : 1);
     this.power = power;
     // slipping coupling: Low launches like a clutch (launchRpm), High flashes the converter to its stall rpm
