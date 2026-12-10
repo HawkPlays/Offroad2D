@@ -21,7 +21,7 @@ jobs:
         run: |
           mkdir -p www
           mkdir -p www/assets && cp -r assets/gl www/assets/
-          cp -r index.html style.css content.json manifest.webmanifest engine fonts levels sfx vehicles www/
+          cp -r index.html style.css content.json manifest.webmanifest engine fonts levels sfx strings vehicles www/
 
       - name: Install Capacitor & configure landscape Android project
         run: |
@@ -29,6 +29,9 @@ jobs:
           npm install @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
           sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
+          # navigator.vibrate() in the WebView is silently dropped without this permission (engine/haptics.js)
+          sed -i 's#<application#<uses-permission android:name="android.permission.VIBRATE" />\n    <application#' android/app/src/main/AndroidManifest.xml
+          grep -q 'android.permission.VIBRATE' android/app/src/main/AndroidManifest.xml
           npx cap sync android
 
       - name: Decode signing keystore

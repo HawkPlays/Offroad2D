@@ -47,12 +47,12 @@
 - 198 px riveted plate at the RIGHT edge: FUEL + DMG vertical bars with icons (`scaleY`, no %), speed 23 px / gear 17 px, rig glyph 72×36. Bars + icons hue green→yellow→red (`hueBar` → `--h`).
 - FUEL `.low` < 20 % amber, `.crit` < 10 % red. DMG = `overallDamage(h)` (worst of body/worst shock/axle stress + ¼ the rest; `.crit`, `.hit`).
 - `.lamps` battery/oil/check-engine (all lit while cranking, battery+oil on failed start/stall, oil red when boiling, check at body > 0.5 or misfire).
-- Engine-catch SWEEP (`sweepT0` 0.9 s). `.speed` nowrap tabular, `.w3` for 3 digits (stops the gauge resizing).
+- Engine-catch SWEEP (`sweepT0` 0.9 s: the rpm bar jumps to full in 80 ms, then falls back). `.speed` nowrap tabular, `.w3` for 3 digits (stops the gauge resizing).
 - No text status line: warnings on the rig glyph (wheel spin/lock/air, shock dmg, axle stress/snap dashed red, `.rig-eng` warm/hot, `.rig-box` bog/t-hot/x-hot).
 - Winch row = hook + load bar + stall mark (rope red when snapped).
 
 ## Haptics (`engine/haptics.js`)
-- `navigator.vibrate`, Android only; crisp 7–16 ms pulses, STRONG doubles; kinds tick/toggle/commit/catch/cough/star/thump(k)/crash(k)/rope/bridge/stall/snap/crashStall with priority + cooldown. NOT on tipping or LEVEL FAILED.
+- `navigator.vibrate`, Android only (APK: needs the `VIBRATE` permission, added to the manifest in `build-apk.yml`; the WebView drops it silently without, and in Silent ringer mode); crisp 7–16 ms pulses, STRONG doubles; kinds tick/toggle/commit/catch/cough/star/thump(k)/crash(k)/rope/bridge/stall/snap/crashStall with priority + cooldown. NOT on tipping or LEVEL FAILED.
 - Steering: WHEEL = tick per `STEER_DETENT` 22° + `steerCenter` + `steerLock`; TILT = notch + lock + `steerResist`; `steerLoad` firms pulses. `tactile` kinds also fire `onTactile` → `audio.steerClick`.
 - Glue maps physics events (`HAPTIC`) + `renderer.onKick` trauma ≥ 0.12 → thump. `window.OffroadNativeHaptics` takes every cue.
 

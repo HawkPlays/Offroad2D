@@ -295,6 +295,8 @@ export const TUNING = {
       // stall cue (render only): fore-aft lurch = the drawn body pitches nose-down by ~stallDeg, then rocks back (spring stallHz / stallZeta);
       // stallLamp = headlight level while stalled (key off = 0)
       stallDeg: 2.2, stallHz: 2.4, stallZeta: 0.32, stallLamp: 0.65,
+      // catch cue (render only): body shake as the engine fires (deg / m peak swing, Hz, decay s; x engine size) + `catchPuff` smoke puffs
+      catchDeg: 1.5, catchLift: 0.022, catchHz: 6.5, catchTau: 0.22, catchPuff: 16,
       // starter draw: lamps at crankLamp while cranking, sagging crankDip more on each compression pulse (crankHz); lugging toward a
       // stall (hc.lug past lugFrom .. lugFull) the lamps flicker down by up to lugFlick (fx.js lampLevel; 0 at any rpm without lug)
       crankLamp: 0.5, crankDip: 0.16, crankHz: 5, lugFrom: 0.08, lugFull: 0.6, lugFlick: 0.28 },
@@ -342,8 +344,9 @@ export const TUNING = {
     // cdW tuned: 5 km/h axle-deep in L costs 0.15 / 0.9 / 0.3 km/h (Jeep / Truggy / Fango), ~2.8 / 3.3 (Bogger / Buggy: ~3-6 % pedal at 5 km/h)
 
   // -- audio --------------------------------------------------------------------------------------------------------------
-  //   gear whine: a straight-cut gear tone ∝ shaft speed, louder in the low gears (gain per gear), off in H / N
-  whine: { 'L-': 0.16, L: 0.115, 'L+': 0.07, R: 0.125, H: 0, N: 0, order: 31, maxHz: 2400 },
+  //   gear whine: a straight-cut gear tone from the DRIVELINE (audio.js whineMix): gain per gear (strong in low range, faint in H, none in N),
+  //           pitch = hz per m/s of driven tread speed, level rises to `full` x the gear's cap speed and with load (|wheel torque| / (weight x radius), full at `load`); `base` = share without load (coasting / decel)
+  whine: { 'L-': 0.16, L: 0.115, 'L+': 0.07, R: 0.125, H: 0.015, N: 0, hz: { 'L-': 370, L: 230, 'L+': 155, R: 230, H: 50 }, full: 0.7, base: 0.45, load: 0.35, maxHz: 2400 },
 };
 
 /** Gear config for a committed range + direction (reverse -> 'R', neutral -> 'N'). */

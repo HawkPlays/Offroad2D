@@ -898,7 +898,7 @@ export function createHud(root, handlers = {}) {
     lamp[k] = mk('lamp ' + k, '', lampBox); lamp[k].innerHTML = svg(ic); lamp[k].title = lbl;
   }
   let lampKey = '';
-  // engine-catch SWEEP (like a real dash self-test): rpm / speed digits / bars run up to full and back once (~0.9 s)
+  // engine-catch SWEEP (like a real dash self-test): rpm / speed digits / bars JUMP to full as it fires (80 ms), then fall back (~0.9 s)
   let sweepT0 = -1;
   const SWEEP_MS = 900, SWEEP_KMH = 140;
   const winchRow = mk('winch-row', '', g), winchTxt = mk('winch-txt', '', winchRow);   // hook icon (rope snapped: red rope icon) + load bar
@@ -1102,8 +1102,8 @@ export function createHud(root, handlers = {}) {
         committed = cg;
         for (const k of SLOTS) gateLbl[k].classList.toggle('cur', k === cg);
       }
-      let sw = 0;                                          // sweep 0 -> 1 -> 0
-      if (sweepT0 >= 0) { const k = (performance.now() - sweepT0) / SWEEP_MS; if (k >= 1) sweepT0 = -1; else sw = Math.sin(Math.PI * Math.min(1, k * 1.15)) ** 0.8; }
+      let sw = 0;                                          // sweep 0 -> 1 (jump) -> 0
+      if (sweepT0 >= 0) { const k = (performance.now() - sweepT0) / SWEEP_MS; if (k >= 1) sweepT0 = -1; else sw = k < 0.09 ? k / 0.09 : (1 - (k - 0.09) / 0.91) ** 1.6; }
       const sp = Math.max(Math.abs(v.speed * 3.6), sw * SWEEP_KMH).toFixed(0); if (speed.textContent !== sp) { speed.textContent = sp; const w3 = sp.length > 2; if (speed._w3 !== w3) { speed._w3 = w3; speed.classList.toggle('w3', w3); } }   // 3 digits: tighter, never wraps (sweep to 140 grew the gauge)
       const r = Math.max(sw, Math.min(1, v.rpm / redline));
       scaleX(rpmBar, r);

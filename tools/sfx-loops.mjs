@@ -10,14 +10,15 @@ import { textureLoop, flattenSweep } from '../engine/audio.js';
 const ROOT = new URL('../', import.meta.url).pathname, SFX = ROOT + 'sfx/';
 // out name: [source (sfx/), a, b, opt] -- opt: norm (target rms dB), f0 (Hz, known note: overrides the measured one), h (measured f0
 // x h = the firing note), sweep [fa, fb] (pitch-flatten a glide first), tex [dur s, join Hz] (too short to loop: stitched from random
-// grains on multiples of 1 / join Hz), drive (soft saturation: the roar layer from the engine's own rev). Picked with `analyse` (docs/audio.md, Engine loops)
+// grains on multiples of 1 / join Hz), long [dur s] (steady take without a clean repeat: longLoop), drive (soft saturation: the roar layer from the engine's own rev). Picked with `analyse` (docs/audio.md, Engine loops)
 export const MAP = {
   'engine/loops/brcuda_idle.ogg': ['engine/v8_plymth_brcuda_idle.mp3', 12.56, 13.16],   // lope only (no sweep), f0 ~77
   'engine/loops/brcuda_rev.ogg':  ['engine/v8_plymth_brcuda_rev.mp3', 3.05, 3.6],      // the one held top note (0.1-2.4 = blips)
   'engine/loops/brcuda_rev2.ogg': ['engine/v8_plymth_brcuda_rev2.mp3', 0.74, 1.24],    // before the -20 dB flutter at ~1.3 s
   'engine/loops/brcuda_roar.ogg': ['engine/v8_plymth_brcuda_roar.mp3', 0.07, 0.44],    // already steady (player-cut rev2 stretches)
   // Fango (crawler05): its own engine only (V8: cycle 14.5 Hz idle / 33.5 Hz rev, 8 firings per cycle)
-  'engine/loops/fango_idle.ogg':  ['engine/clean/fango_idle.ogg', 0.486, 0.974, { norm: -16 }],
+  // idle: the plain 0.49 s cut beat once per loop (2.5 dB bump at its wrap crossfade): 6 s long loop, pitch + level drift of the take removed
+  'engine/loops/fango_idle.ogg':  ['engine/clean/fango_idle.ogg', 0.02, 1.03, { sweep: [119.6, 111.6], long: [6], norm: -16 }],
   'engine/loops/fango_rev.ogg':   ['engine/clean/fango_rev.ogg', 0.07, 0.517, { h: 8, norm: -16 }],
   'engine/loops/fango_roar.ogg':  ['engine/clean/fango_rev.ogg', 0.3, 0.75, { h: 8, norm: -13, drive: 3 }],
   // Buggy (crawler03): new_idle2 + new_rev (a level but gliding top note, 179 -> 209 Hz: flattened), gap filled from the same engine's new_rev.mp3
@@ -140,7 +141,44 @@ function stitch(src, a, b, out, o) {
   encode(y, out);
   return { src, a, b, dur: o.tex[0], f0: +f.toFixed(2), stitched: true, rmsDb };
 }
+/** Crossfade gains [out, in] at k 0..1 for two signals with correlation r: equal power whatever r (a plain equal-power fade of two
+ *  alike signals swells by up to 3 dB at the middle = a beat once per loop). */
+export const xfGain = (k, r) => { const c = Math.cos(k * Math.PI / 2), s = Math.sin(k * Math.PI / 2), g = 1 / Math.sqrt(1 + 2 * Math.max(0, r) * c * s); return [c * g, s * g]; };
+/** `dur` s loop from a short steady take x (mono): slow level drift levelled out, then 0.16-0.32 s pieces joined where the waveforms match
+ *  best (normalised correlation over the 30 ms crossfade, xfGain), never the spot just used; the wrap is joined the same way. */
+export function longLoop(x, dur, seed = 5) {
+  const N = x.length, W = Math.round(0.12 * SR), X = Math.round(0.03 * SR), y = new Float32Array(N), all = rmsOf(x);
+  const E = new Float64Array(N + 1); for (let i = 0; i < N; i++) E[i + 1] = E[i] + x[i] * x[i];
+  for (let i = 0; i < N; i++) { const p = Math.max(0, i - W), q = Math.min(N, i + W); y[i] = x[i] * all / Math.sqrt((E[q] - E[p]) / (q - p)); }
+  const ncc = (A, i, B, j, st = 2) => { let c = 0, p = 0, q = 0; for (let k = 0; k < X; k += st) { c += A[i + k] * B[j + k]; p += A[i + k] ** 2; q += B[j + k] ** 2; } return c / Math.sqrt(p * q + 1e-12); };
+  let r = seed * 9301 + 49297; const rnd = () => (r = (r * 9301 + 49297) % 233280) / 233280;
+  const L = Math.round(dur * SR), out = new Float32Array(L + SR), used = [];
+  let pos = 0, src = 0, first = true;
+  const join = (o, B, j) => { const c = ncc(out, o, B, j, 1); for (let k = 0; k < X; k++) { const [a, b] = xfGain((k + 0.5) / X, c); out[o + k] = out[o + k] * a + B[j + k] * b; } };
+  while (pos < L + SR / 2) {
+    const len = Math.round((0.16 + 0.16 * rnd()) * SR);
+    if (!first) {
+      let best = -9; for (let s = 0; s + len + X < N; s += 3) { let v = ncc(out, pos, y, s, 4); for (let u = 0; u < used.length; u++) if (Math.abs(used[u] - s) < 0.05 * SR) v -= 0.3 / (used.length - u); if (v > best) { best = v; src = s; } }
+      join(pos, y, src);
+    }
+    used.push(src); if (used.length > 5) used.shift();
+    const i0 = first ? 0 : X; for (let k = i0; k < len + X && pos + k < out.length; k++) out[pos + k] = y[src + k];
+    pos += len; first = false;
+  }
+  let e0 = L, best = -9; for (let e = L - Math.round(0.1 * SR); e < L + Math.round(0.1 * SR); e++) { const v = ncc(out, e, out, 0, 4); if (v > best) { best = v; e0 = e; } }
+  const c = ncc(out, e0, out, 0, 1), z = out.slice(0, e0);                  // wrap: the loop's first X s = what followed the end, faded into the start
+  for (let k = 0; k < X; k++) { const [a, b] = xfGain((k + 0.5) / X, c); z[k] = out[e0 + k] * a + out[k] * b; }
+  return { y: z, match: best };
+}
+function long(src, a, b, out, o) {
+  let x = decode(SFX + src).slice(Math.round(a * SR), Math.round(b * SR)), f = o.f0 || 0;
+  if (o.sweep) { const s = flattenSweep(fakeCtx, asBuf(x), 0, x.length / SR, ...o.sweep); x = s.b.getChannelData(0); f = s.f; }
+  const r = longLoop(x, o.long[0]), rmsDb = finish(r.y, o);
+  encode(r.y, out);
+  return { src, a, b, dur: +(r.y.length / SR).toFixed(4), f0: +(f || f0Of(x, 0, x.length / SR).f0).toFixed(2), match: +r.match.toFixed(3), long: true, rmsDb };
+}
 function cut(src, a, b, out, o = {}) {
+  if (o.long) return long(src, a, b, out, o);
   if (o.tex) return stitch(src, a, b, out, o);
   const x = decode(SFX + src), f0 = o.f0 || f0Of(x, a, b).f0 * (o.h || 1), P = f0 ? SR / f0 : SR * 0.02;
   const s0 = Math.round(a * SR), X = Math.round(0.06 * SR), M = Math.round(0.03 * SR);

@@ -41,5 +41,5 @@
     "mount": [2.65, 0.12], "maxLength": 20, "minLength": 0.8, "reelSpeed": 0.36,
     "maxPull": 45000, "breakTension": 60000, "stiffness": 300000, "damping": 22000
   },
-  "hardcore": { "crankTime": 1.5, "bogAngle": 22, "tcStallRpm": 2100, "lockSpeed": 5.5, "transGain": 0.3, "transSteepGain": 2.5 }
+  "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2100, "lockSpeed": 5.5, "transGain": 0.3, "transSteepGain": 2.5 }
 }

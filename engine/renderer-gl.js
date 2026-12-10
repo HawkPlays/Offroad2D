@@ -912,7 +912,8 @@ export class RendererGL {
     const q = this._bq || (this._bq = new THREE.Quaternion());
     root.rotation.set(v.roll || 0, -(v.yaw || 0), 0, 'YXZ');
     root.quaternion.multiply(q.setFromRotationMatrix(M));
-    K.body.rotation.set(clamp(v.bodyRoll || 0, -0.45, 0.45), 0, this._lurch || 0);   // stall lurch (fx body, render only)
+    K.body.rotation.set(clamp(v.bodyRoll || 0, -0.45, 0.45), 0, this._lurch || 0);   // stall lurch / catch shake (fx body, render only)
+    K.body.position.y = this._bob || 0;
     root.updateMatrixWorld(true);
     const inv = this._inv || (this._inv = new THREE.Matrix4()), H = this._H || (this._H = new THREE.Vector3());
     inv.copy(root.matrixWorld).invert();
@@ -1016,11 +1017,11 @@ export class RendererGL {
     this._placeCamera(ox, oy, v ? v.z || 0 : 0);
     this._light(SR ? ATMOS.showroom : this.atmo);
     if (v && this.truck) {
-      if (!SR) {                                                      // fx body: only the stall lurch is drawn here (render only)
+      if (!SR) {                                                      // fx body: the stall lurch + engine-catch shake are drawn here (render only)
         const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {});
-        I.on = !!v.engineOn; I.stalled = !!v.stalled; I.cranking = !!(v.hardcore && v.hardcore.cranking); I.rpm = v.rpm; I.idleRpm = v.idleRpm;
-        this._lurch = bf.step(I, dt).lurch;
-      } else this._lurch = 0;
+        I.on = !!v.engineOn; I.stalled = !!v.stalled; I.cranking = !!(v.hardcore && v.hardcore.cranking); I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torqueMax = v.engineTorqueMax;
+        const o = bf.step(I, dt); this._lurch = o.lurch; this._bob = o.bob; if (o.caught) this._catchPuff = TUNING.fx.body.catchPuff;
+      } else this._lurch = this._bob = 0;
       this._poseTruck(v);
       const on = !SR && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? lampLevel(v, this._lampT = (this._lampT || 0) + dt) : 0;   // stalled: dimmed, cranking: dips, lugging: flickers
       this._lampK += (on - this._lampK) * Math.min(1, dt * lampRate(v));
@@ -1549,6 +1550,11 @@ export class RendererGL {
         else this.dust.spawn(o.x + back * 0.2, y, o.z + (rnd() - 0.5) * 0.3, back * (0.3 + rnd() * 0.8) + (v.vx || 0) * 0.2, 0.5 + rnd() * 0.9, (rnd() - 0.5) * 0.8, c, 0.45, 1.1 + rnd() * 0.8);
       }
     }
+    if (this._catchPuff > 0 && this.truck) {                          // engine just caught: one thick puff out of the pipe
+      const K = this.truck, p = new THREE.Vector3(K.stack.x, K.stack.y, K.stack.z).applyMatrix4(K.root.matrixWorld);
+      for (let i = 0; i < this._catchPuff; i++) this.smoke.spawn(p.x, p.y, p.z, (v.vx || 0) * 0.3 - 0.8 - rnd() * 2.2, 0.7 + rnd() * 1.6, (rnd() - 0.3) * 0.8, c.copy(SMOKEC).lerp(DUSTC, i % 4 ? 0.6 : 0.2), 0.85, 1.1 + rnd() * 0.8);
+    }
+    this._catchPuff = 0;
     if (v.engineOn && this.truck) {
       const red = (this.shape && this.shape.redlineRpm) || 3000, k = clamp((v.rpm || 0) / red, 0, 1), K = this.truck;
       acc[4] += dt * (5 + 30 * k * k);

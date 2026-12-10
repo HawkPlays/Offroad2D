@@ -37,11 +37,12 @@
  },
  "engine/loops/fango_idle.ogg": {
   "src": "engine/clean/fango_idle.ogg",
-  "a": 0.486,
-  "b": 0.9737,
-  "dur": 0.4877,
-  "f0": 113.09,
-  "match": 0.921,
+  "a": 0.02,
+  "b": 1.03,
+  "dur": 5.9623,
+  "f0": 115.53,
+  "match": 0.769,
+  "long": true,
   "rmsDb": -16
  },
  "engine/loops/fango_rev.ogg": {

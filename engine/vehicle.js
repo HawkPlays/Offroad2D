@@ -48,8 +48,9 @@ export const FALL_DEPTH = 1.2;   // chassis this far under the trail ground whil
 //   bind   = throttle * power * min(1 + |v| / bindSpeed, bindCap) * grip(contact mu in bindMu range, min of the pair)
 //   axle   : locked diff on a driven axle; stress grows by (bind - axleFree) * axleGain / s, snaps at 1
 //   xfer   : 4WD centre lock (both axles gripping); heat at 1 -> forced 2WD until it cools to xferRecover
-//   engine : rpm > engineHotRpm * redline at > 70 % throttle heats it (low ranges x engineLowGain: crawling at the
-//            governor is normal, ~90 s floored before limp); at 1 power x enginePowerHot
+//   engine : heat / s = engineGain x load x rpm share - cooling (engineFan x (0.5 + 0.5 rpm share) + engineAir x m/s). load = engine torque share x (engineBase +
+//            engineSpin x wheelspin share + engineLug x climb / engineLugDeg, <= 1): floored wheelspin / lugging in low range at walking pace
+//            boils it in ~35 s, a careful crawl and H cruising stay cold; at 1 power x enginePowerHot until engineRecover
 //   torque converter (High range / 4H, automatic): the engine never stalls. With the driven tread slower than
 //            bogSpeed under > 25 % throttle the converter sits at stall: engine rpm clamps to tcStallRpm and wheel
 //            torque is capped at the grade-holding torque of a bogAngle° slope (mass * g * sin * radius). The cap
@@ -76,21 +77,21 @@ export const FALL_DEPTH = 1.2;   // chassis this far under the trail ground whil
 //            body damage cuts power (bodyPowerLoss); shock damage softens springs, kills damping, warps travel,
 //            sags the corner (shockSag) and makes its spring / damper flutter (shockFlutter, deterministic noise).
 //   misfire: throttle > 70 % with max(body, engine heat) > misfireFrom: ~0.1 s slots drop power by misfireCut
-//            (chance up to misfireMax); body damage also lowers the engine-hot rpm (engineHotBody) and heats faster.
+//            (chance up to misfireMax); a damaged body also heats faster (x 1 + engineBody x body).
 //   fast lockers: above lockerFastSpeed on grip >= lockerFastGrip, axle stress builds lockerFastGain x faster.
 // ---------------------------------------------------------------------------------------------
 export const DEFAULT_HARDCORE = {
   bindMu: [0.7, 1.0], bindSpeed: 3, bindCap: 3.5,
   axleFree: 0.8, axleGain: 0.12, axleCool: 0.08,
   xferFree: 1.1, xferGain: 0.05, xferCool: 0.06, xferRecover: 0.4,
-  engineHotRpm: 0.88, engineGain: 0.045, engineLowGain: 0.25, engineCool: 0.03, engineRecover: 0.55, enginePowerHot: 0.4,
+  engineGain: 0.13, engineBase: 0.4, engineSpin: 0.6, engineLug: 0.3, engineLugDeg: 25, engineBody: 0.5, engineFan: 0.052, engineAir: 0.004, engineRecover: 0.55, enginePowerHot: 0.4,
   tcStallRpm: 2250, bogAngle: 22, bogSpeed: 0.6, lockSpeed: 5, tcRollback: 0.6,
   transGain: 0.18, transSteepDeg: 25, transSteepGain: 1.5, transCool: 0.1, transRecover: 0.7,
-  crankTime: 1.2, crankMin: 0.2, crankFails: 2, crankFailTime: 0.75, hotNoStart: 0.55, lugGain: 0.8, lugCool: 1.0, stallBack: 0.5, stallBackRef: 1.0, transHotLug: 0.25,
+  crankTime: 0.84, crankMin: 0.2, crankFails: 2, crankFailTime: 0.52, hotNoStart: 0.55, lugGain: 0.8, lugCool: 1.0, stallBack: 0.5, stallBackRef: 1.0, transHotLug: 0.25,
   bodyHit: 2.2, bodyScale: 0.08, wheelHit: 3.0, wheelScale: 0.08, dropHit: 6.5, dropScale: 0.08, crashBody: 3.6, crashWheel: 3.8, reverseSpeed: 0.5, reverseMax: 3.0,
   rollDamage: 0.12, rollShockDamage: 0.06,
   bodyPowerLoss: 0.5, shockStiffnessLoss: 0.3, shockDampingLoss: 0.55, shockWarp: 0.4, shockSag: 0.35, shockFlutter: 0.12,
-  misfireFrom: 0.45, misfireMax: 0.35, misfireCut: 0.7, engineHotBody: 0.12,
+  misfireFrom: 0.45, misfireMax: 0.35, misfireCut: 0.7,
   lockerFastSpeed: 6.94, lockerFastGrip: 0.8, lockerFastGain: 1.4,
 };
 /** Deterministic hash noise in [-1, 1] (replaces Math.random so replays stay bit-identical). */
@@ -1835,9 +1836,13 @@ export class Vehicle {
       hc.trans += H.transGain * thr * hc.bog * (this._climb > H.transSteepDeg ? H.transSteepGain : 1) * dt;
       if (hc.trans >= 1) { hc.trans = 1; hc.transHot = true; this._event('overheat', { part: 'trans' }); }
     } else hc.trans = Math.max(0, hc.trans - H.transCool * (1 - 0.6 * thr) * dt);
-    // engine: sustained high rpm under heavy throttle
-    const e = this.cfg.engine, hot = on && thr > 0.7 && this.rpm > (H.engineHotRpm - H.engineHotBody * hc.body) * e.redlineRpm;
-    hc.engine = hot ? hc.engine + H.engineGain * (this.range() !== 'H' ? H.engineLowGain : 1) * (1 + hc.body) * thr * dt : Math.max(0, hc.engine - H.engineCool * (1 - 0.6 * thr) * dt);
+    // engine: heat = load x rpm - cooling (fan + airspeed). Load = torque share asked of the engine x how hard it is made to work: free-
+    // running work is mild (engineBase), wheelspin and lugging uphill the full thing; a low-range climb has next to no airflow
+    const e = this.cfg.engine, va = Math.abs(this.forwardSpeed()), vt = Math.abs(this.shaftSpeed()) * this.cfg.wheels.radius;
+    const spin = this.neutral ? 0 : clamp((vt - va) / Math.max(vt, 0.5), 0, 1), lugE = this.neutral ? 0 : clamp(this._climb / H.engineLugDeg, 0, 1);
+    const loadE = on ? this.engineTorque / (this._teMax ?? (this._teMax = Math.max(...e.torqueCurve.map(p => p[1])))) * Math.min(1, H.engineBase + H.engineSpin * spin + H.engineLug * lugE) : 0;
+    const rs = on ? Math.min(1, this.rpm / e.redlineRpm) : 0;
+    hc.engine = Math.max(0, hc.engine + (H.engineGain * (1 + H.engineBody * hc.body) * loadE * rs - H.engineFan * (0.5 + 0.5 * rs) - H.engineAir * va) * dt);
     if (!hc.engineHot && hc.engine >= 1) { hc.engine = 1; hc.engineHot = true; this._event('overheat', { part: 'engine' }); }
     else if (hc.engineHot && hc.engine <= H.engineRecover) { hc.engineHot = false; this._event('cooled', { part: 'engine' }); }
     if (hc.engine > 1) hc.engine = 1;

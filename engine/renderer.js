@@ -381,7 +381,7 @@ export class Renderer {
     this.segs = TR.segs; this.gTab = TR.gTab;
     this.cam.ready = false;
     // per-surface particle colours + roost kind
-    this.palette = ['#26272a', '#55575c', '#ff7a12', '#ffc23a', 'rgba(150,200,225,1)'];   // 0 smoke 1 smoke-lt 2,3 spark 4 drop
+    this.palette = ['#26272a', '#55575c', '#ff7a12', '#ffc23a', 'rgba(150,200,225,1)', '#b4b8bc'];   // 0 smoke 1 smoke-lt 2,3 spark 4 drop 5 engine-catch puff
     this.surfFx = {};
     for (const name in level.surfaces) {
       const c = this._surfColor(name), kind = ROOST.find(r => r[1].test(name))[0];
@@ -534,7 +534,7 @@ export class Renderer {
     const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {}), hc = v.hardcore || {};
     I.on = !!v.engineOn; I.stalled = !!v.stalled; I.cranking = !!hc.cranking; I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torque = v.engineTorque || 0;
     I.torqueMax = v.engineTorqueMax; I.mass = (v.weightN || 0) / 9.81; I.speed = Math.abs(v.speed || 0);
-    const o = bf.step(I, dt); this._idleW = o.idle;               // exhaust wobble signal (smoke emit)
+    const o = bf.step(I, dt); this._idleW = o.idle; if (o.caught) this._catchPuff = TUNING.fx.body.catchPuff;   // exhaust wobble signal + catch puff (smoke emit)
     v.y += o.dy; v.angle += o.pitch; v.bodyRoll = (v.bodyRoll || 0) + o.roll;
     for (const w of v.wheels) { w.mountY += o.dy; w.linkY += o.dy; }
   }
@@ -3767,6 +3767,12 @@ export class Renderer {
           0.9 + R() * 0.6, 0.05 + R() * 0.03, 0.22 + thr * 0.12, (0.05 + thr * 0.09 + lug * 0.14) * (hc.engineHot ? 1.3 : 1), zs, (R() - 0.5) * 0.3);
       }
     } else f.acc[4] = 0;
+    if (st && this._catchPuff > 0) {                                  // engine just caught: one thick grey puff out of the pipe (light enough for night)
+      const tx = v.x + ca * st.x - sa * st.y1, ty = v.y + sa * st.x + ca * st.y1;
+      for (let k = 0; k < this._catchPuff; k++) this._spawn(K.SMOKE, 1, k % 4 ? 5 : 1, tx, ty, v.vx * 0.4 - ca * (0.8 + R() * 2.6), v.vy * 0.4 + 0.8 + R() * 2,
+        1 + R() * 0.8, 0.12 + R() * 0.1, 0.6, 0.55, zs, (R() - 0.3) * 0.8);
+    }
+    this._catchPuff = 0;
     // misfire: backfire pop (dark puff burst + a spit of flame) on each new misfire slot
     if (st && hc.misfire && !this._misPrev) {
       const tx = v.x + ca * st.x - sa * st.y1, ty = v.y + sa * st.x + ca * st.y1;

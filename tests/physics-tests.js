@@ -1149,20 +1149,23 @@ test('audio lint: zone engine (pre-cut steady loops): files + loops.json f0, pit
   check('note rises with rpm everywhere, <= 0.7 % per 10 rpm (continuous, no zone step)', mono && jump < 0.007, `max step ${(jump * 100).toFixed(2)} %`);
   check('zone crossfade is equal power (sum of gain^2 = 1)', ep < 1e-9, ep);
   const K = AUDM.roarK, sweep = t => { let p = -1, ok = true; for (let r = 0; r <= 1; r += 0.02) { const k = K(t, r); if (k < p) ok = false; p = k; } return ok; };
-  check('roar = high gas AND high rpm: 0 at full gas below 45 % rpm, 0 at redline off the gas, rises with rpm, full at the limiter', K(1, 0.4) === 0 && K(0.4, 1) === 0 && K(1, 0.7) > 0.3 && K(1, 0.7) < 0.7 && K(1, 1) > 0.999 && sweep(1) && AUDM.zoneMix(Z, 1200, idle, red, 1, B.pitchExp).roar === 0, `${K(1, 0.7).toFixed(2)}`);
+  check('roar = high gas AND the top of the rev range: 0 at full gas up to 75 % of redline, 0 at redline off the gas, rises with rpm, full at the limiter', K(1, 0.75) === 0 && K(0.5, 1) === 0 && K(1, 0.86) > 0.3 && K(1, 0.86) < 0.7 && K(1, 1) > 0.999 && sweep(1) && AUDM.zoneMix(Z, 0.74 * red, idle, red, 1, B.pitchExp).roar === 0 && AUDM.zoneMix(Z, red, idle, red, 1, B.pitchExp).roar > 0.99, `${K(1, 0.86).toFixed(2)}`);
+  check('limiter = an rpm bounce, not a gate: 10-20 Hz, level dip <= 3 dB, every glide >= 10 ms', AUDM.LIMIT.hz >= 10 && AUDM.LIMIT.hz <= 20 && AUDM.LIMIT.cut >= 0.7 && AUDM.LIMIT.dn >= 0.01 && AUDM.LIMIT.up >= 0.01 && AUDM.LIMIT.cents <= -60);
+  const WM = AUDM.whineMix;
+  check('gear whine: none in N or standing, follows driveline speed + load, still there without load (decel), stronger in low range', WM('N', 3, 3, 1).gain === 0 && WM('L', 0, 2.8, 1).gain === 0 && WM('L', 2, 2.8, 1).gain > WM('L', 1, 2.8, 1).gain && WM('L', 2, 2.8, 0.35).gain > WM('L', 2, 2.8, 0).gain && WM('L', 2, 2.8, 0).gain > 0.03 && WM('L-', 1.2, 1.7, 0.2).gain > 5 * WM('H', 10, 15, 0.2).gain && WM('L', 2, 2.8, 0).f > WM('L', 1, 2.8, 0).f);
   const L = AUDM.atLimiter;
   check('limiter: only at the redline under gas (hysteresis), N at full free rev; never at part gas / below', L(1, 1, false) && !L(0.95, 1, false) && L(0.97, 1, false, true) && !L(1, 0.4, false) && L(0.92, 1, true) && !L(0.92, 0.8, true));
   const VJ = id => JSON.parse(FS_.readFileSync(new URL(`../vehicles/${id}.json`, import.meta.url), 'utf8')), PF = id => AUDM.profileFor(id, VJ(id));
   const F = PF('crawler05'), files = P => [...(P.zones || []), ...(P.zoneRoar ? [P.zoneRoar] : [])].map(e => e[0]).concat(P.crank);
-  check('Fango (crawler05): its own idle / rev / roar / crank only, all cut from fango_* takes, no pops', files(F).every(f => /fango/.test(f)) && files(F).filter(f => meta[f]).every(f => /clean\/fango_(idle|rev)/.test(meta[f].src)) && !F.pops && files(F).length === 4, files(F).join());
-  check('no loop is shared between rigs; pops only on the Buggy + Truggy', new Set(['crawler02', 'crawler03', 'crawler04', 'crawler05'].flatMap(id => PF(id).zones.map(z => z[0]))).size === ['crawler02', 'crawler03', 'crawler04', 'crawler05'].reduce((n, id) => n + PF(id).zones.length, 0)
-    && ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => PF(id).pops).join() === 'crawler03,crawler04');
+  check('Fango (crawler05): its own idle / rev / roar / crank only, all cut from fango_* takes', files(F).every(f => /fango/.test(f)) && files(F).filter(f => meta[f]).every(f => /clean\/fango_(idle|rev)/.test(meta[f].src)) && files(F).length === 4, files(F).join());
+  check('no loop is shared between rigs; pops only on the Buggy, Truggy + Fango', new Set(['crawler02', 'crawler03', 'crawler04', 'crawler05'].flatMap(id => PF(id).zones.map(z => z[0]))).size === ['crawler02', 'crawler03', 'crawler04', 'crawler05'].reduce((n, id) => n + PF(id).zones.length, 0)
+    && ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => PF(id).pops).join() === 'crawler03,crawler04,crawler05');
   for (const id of ['crawler02', 'crawler03', 'crawler04', 'crawler05']) {          // every loop audible in its zone plays near its own pitch
     const P = PF(id), e = VJ(id).engine, z = P.zones.map(([, f, at]) => ({ f, at })); let lo = 9, hi = 0;
     for (let rpm = e.idleRpm; rpm <= e.redlineRpm; rpm += 20) { const m = AUDM.zoneMix(z, rpm, e.idleRpm, e.redlineRpm, 1, P.pitchExp, P.voice.rate, P.voice.maxRate); m.gain.forEach((g, i) => { if (g > 0.5) { lo = Math.min(lo, m.rate[i]); hi = Math.max(hi, m.rate[i]); } }); }
     check(`${id}: audible loops stay within rate 0.5-2.1`, lo >= 0.5 && hi <= 2.1, `${lo.toFixed(2)}-${hi.toFixed(2)}`);
     const C = AUDM.CRANKS[P.crank], ct = VJ(id).hardcore.crankTime;
-    check(`${id}: crankTime 1-1.5 s, crank file has start < loop < catch`, ct >= 1 && ct <= 1.5 && C && C.start < C.loop[1] && C.loop[0] < C.loop[1] && C.loop[1] <= C.catch[0] + 1e-9, `${ct}`);
+    check(`${id}: crankTime 0.8-1.1 s, crank file has start < loop < catch`, ct >= 0.8 && ct <= 1.1 && C && C.start < C.loop[1] && C.loop[0] < C.loop[1] && C.loop[1] <= C.catch[0] + 1e-9, `${ct}`);
   }
   { const n = 48000, d = Float32Array.from({ length: n }, (_, i) => Math.sin(i / 20)), buf = { sampleRate: 48000, numberOfChannels: 1, length: n, getChannelData: () => d };
     const c = AUDM.crankLoop({ createBuffer: (ch, len, sr) => { const o = new Float32Array(len); return { length: len, sampleRate: sr, duration: len / sr, getChannelData: () => o }; } }, buf, 0.4, 0.9), o = c.b.getChannelData(0);
@@ -1170,7 +1173,7 @@ test('audio lint: zone engine (pre-cut steady loops): files + loops.json f0, pit
   const G = AUDM.groanDrive, H = AUDM.clinkHit;
   check('suspension: groans need twist + motion, grow with load, silent airborne; clinks only above the rate threshold or on bottom-out, silent airborne; heavier = deeper',
     G(0.4, 1, 1) > 0.4 && G(0.4, 0, 1) === 0 && G(0.05, 2, 1) === 0 && G(0.4, 1, 1.3) > G(0.4, 1, 1) && G(0.4, 1, 1, false) === 0
-    && H(3, 0.6, 0.5) === 0 && H(8, 0.6, 0.5) > 0 && H(2, 0.97, 0.9) >= 0.5 && H(8, 0.97, 0.9, false) === 0 && AUDM.suspPitch(2300) < AUDM.suspPitch(1400) && AUDM.suspPitch(900) > 1);
+    && H(2, 0.6, 0.5) === 0 && H(3, 0.6, 0.5) > 0 && H(8, 0.6, 0.5) > 0 && H(2, 0.97, 0.9) >= 0.5 && H(8, 0.97, 0.9, false) === 0 && AUDM.suspPitch(2300) < AUDM.suspPitch(1400) && AUDM.suspPitch(900) > 1);
   for (const id of Object.keys(LEVELS_P2)) { const pal = (LEVELS_P2[id].scenery || {}).pal || 'forest';
     const A = AUDM.AMBIENT[pal]; check(`${id}: ambient biome '${pal}': wind 10-15 %, birds 20-25 % of engine, every 8-30 s`, A && A.wind >= 0.1 && A.wind <= 0.15 && A.birds >= 0.2 && A.birds <= 0.25 && A.every[0] >= 8 && A.every[1] <= 30); }
 });
@@ -1186,6 +1189,14 @@ test('fx lint: stall lurch (render only) -- running -> stalled kicks a nose-down
   for (let i = 0; i < 30; i++) K.step(J, 1 / 60);
   J.on = false; let k = 0; for (let i = 0; i < 60; i++) k = Math.max(k, Math.abs(K.step(J, 1 / 60).lurch));
   check('key-off: no lurch', k === 0, k);
+});
+test('fx lint: engine catch (render only) -- cranking -> running kicks a body shake + one puff flag, gone in 1.5 s; an instant start (respawn) does not', ['fx', 'lint'], check => {
+  const T = TUNING.fx.body, D = Math.PI / 180, go = crank => { const F = FXMOD.createBodyFx(), I = { on: false, cranking: crank, rpm: 300, idleRpm: 800, torque: 0, torqueMax: 400, mass: 1500 }; let puffs = 0, pk = 0, bob = 0, o;
+    for (let i = 0; i < 30; i++) F.step(I, 1 / 60); I.on = true; I.cranking = false; I.rpm = 800;
+    for (let i = 0; i < 90; i++) { o = F.step(I, 1 / 60); if (o.caught) puffs++; pk = Math.max(pk, Math.abs(o.lurch)); bob = Math.max(bob, Math.abs(o.bob)); } return { puffs, pk: pk / D, bob, end: Math.abs(o.lurch) / D }; };
+  const c = go(true), r = go(false);
+  check('caught: 1 puff, rock 0.6-1x catchDeg, bounce > 1 cm, settled < 0.05 deg', c.puffs === 1 && c.pk > 0.6 * T.catchDeg && c.pk <= T.catchDeg && c.bob > 0.01 && c.end < 0.05, JSON.stringify(c));
+  check('no crank: nothing', r.puffs === 0 && r.pk === 0 && r.bob === 0, JSON.stringify(r));
 });
 test('fx lint: lamp level -- 1 running at any rpm, 65 % stalled, dips while cranking, flickers only while lugging toward a stall', ['fx', 'lint'], check => {
   const L = FXMOD.lampLevel, v = (o, h = {}) => ({ engineOn: true, stalled: false, rpm: 900, ...o, hardcore: { lugStall: 0, cranking: false, ...h } });
@@ -1214,6 +1225,16 @@ test('key + spawn: the key must be held crankTime to start (early release = shor
     if (Math.abs(d) > 0.03 || rev < 1.5 * cfg.engine.idleRpm || roll > -0.5) bad.push(`${id}: held ${n3(d)} m, rev ${n2(rev)}, N later ${n2(roll)} m`);
   }
   check('held key starts, early release does not; N spawn holds', !bad.length, bad.join('; '));
+});
+test('engine heat: load x rpm - cooling: floored 2WD wheelspin climb in L overheats (20-60 s), careful 4WD crawl up 15° and H cruising / flat out stay cold', ['damage', 'full'], check => {
+  const drive = (id, lv, gate, w4, secs, gas) => { const phys = new PhysicsWorld(lv), car = new Vehicle(phys, VEHICLES[id], { x: 0, y: 0 }), c = car.controls; car.startEngine(); c.gate = gate; c.fourWD = c.lockR = w4; run(phys, 1);
+    let hot = null, pk = 0; run(phys, secs, i => { const s = car.getState(); c.throttle = gas(s); pk = Math.max(pk, s.hardcore.engineHeat); if (s.hardcore.engineHot) hot = i / SPS; return hot == null; }); return { hot, pk }; };
+  const climb = (surface, deg) => ({ ground: [{ surface, points: [[-60, 0], [8, 0], [900, 892 * Math.tan(deg * Math.PI / 180)]] }] });
+  for (const id of ['crawler01', 'crawler04']) {
+    const a = drive(id, climb('mud', 20), 'L', false, 70, () => 1), b = drive(id, climb('rock', 15), 'L-', true, 40, s => (s.speed < 1.1 ? 0.5 : 0.1)), h = drive(id, flat('dirt'), 'H', false, 40, () => 1);
+    check(`${id}: wheelspin climb hot in 20-60 s`, a.hot >= 20 && a.hot <= 60, `${a.hot} s`);
+    check(`${id}: careful crawl <= 0.1, H flat out <= 0.1`, b.pk <= 0.1 && h.pk <= 0.1, `${n2(b.pk)} ${n2(h.pk)}`);
+  }
 });
 test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels)', ['content', 'lint'], check => {
   const base = new URL('../assets/gl/', import.meta.url), man = JSON.parse(FS_.readFileSync(new URL('manifest.json', base), 'utf8'));
@@ -2929,7 +2950,7 @@ test('part 3 audio + controls: impact sounds (bump thud / strap clunk / rock), m
   audio.setMuted(true); const m = snd('bump'); audio.setMuted(false);
   check('mute silences impacts; unmute restores', m.r === false && m.n === 0 && snd('bump').r === true);
   const W = TUNING.whine;
-  check('gear whine: clearly different per gear, louder in the low gears, silent in H / N', W['L-'] > W.L && W.L > W['L+'] && W['L+'] > 0 && W.H === 0 && W.N === 0 && W['L-'] / W['L+'] > 1.8, `L- ${W['L-']} L ${W.L} L+ ${W['L+']} H ${W.H}`);
+  check('gear whine: clearly different per gear, louder in the low gears, faint in H, silent in N', W['L-'] > W.L && W.L > W['L+'] && W['L+'] > 4 * W.H && W.N === 0 && W['L-'] / W['L+'] > 1.8, `L- ${W['L-']} L ${W.L} L+ ${W['L+']} H ${W.H}`);
   // lock gating (vehicle is the authority; HUD mirrors it): F needs 4WD, R free; engage event; auto-out > offKmh, back < onKmh
   const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, VEH_P2.crawler02); run(phys, 1);
   const L = TUNING.locks, ev = []; const grab = () => { for (const e of phys.events.splice(0)) ev.push(e.type); };

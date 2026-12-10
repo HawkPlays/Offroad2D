@@ -88,8 +88,10 @@ for (let i = 1; i <= 4; i++) SFX['suspC' + i] = `vehicle/susp/clink_${i}.ogg`;  
 //   clinks: per wheel, only above CLINK_RATE travel/s of compression or on bottom-out; both silent for an airborne wheel
 const SUSP_GROANS = [['suspG1', 0.64, 1.95], ['suspG2', 0.8, 2.4], ['suspG3', 0.15, 1.08], ['suspG4', 0.05, 1.95], ['suspG5', 0.15, 1.45], ['suspG6', 1.06, 4.3]];
 const SUSP_CLINKS = [['suspC1', 1.64, 0.26], ['suspC2', 0.34, 0.24], ['suspC3', 0.56, 0.24], ['suspC3', 1.09, 0.25], ['suspC4', 0.48, 0.22]];
-export const SUSP = { twist0: 0.12, twist1: 0.55, rate1: 0.5, groan: 0.55, groanLp: 3200, clinkRate: 4.5, clinkSpan: 8, bottom: 0.95, clink: 0.8, clinkLp: 5200,
-  cool: [0.3, 0.5], pitch: 0.15, massRef: 1400, massExp: 0.35 };
+// levels: groan / clink x AMB_REF = rms at the mixer (full groan ~ -20 dBFS, clinks -24 .. -17: over a crawling engine's ~ -28); measured crawls
+// peak at ~4 travel/s, 99.9 % < 2.5, so clinkRate 2.2 = only the hard hits
+export const SUSP = { twist0: 0.12, twist1: 0.55, rate1: 0.5, groan: 1.9, groanExp: 0.55, groanLp: 4500, clinkRate: 2.2, clinkSpan: 4, bottom: 0.95, clink: 2.0, clinkGain: [0.45, 1.1], clinkLp: 7500,
+  cool: [0.5, 0.9], groanCool: [0.8, 1.8], pitch: 0.15, massRef: 1400, massExp: 0.35 };
 /** Pitch factor by truck mass (heavier = deeper), 0.8 .. 1.12. */
 export const suspPitch = (mass, S = SUSP) => Math.max(0.8, Math.min(1.12, Math.pow(S.massRef / (mass || S.massRef), S.massExp)));
 /** Groan drive 0..1 of one axle (pure): twist = |compression L - R| (travel share), rate = how fast it changes (1/s), load = axle load /
@@ -166,15 +168,18 @@ const RPM_FALL_GAS = 0.55, PEAK_TAU = 1.4, PEAK_HOLD = 0.7;
 // x gas of headroom (converter slip under load): sliding the pedal sweeps the note up / down like a real engine.
 // (the push is small: full gas at low rpm, e.g. L- crawling up a rock, stays a low note -- the roar needs rpm AND gas, roarK)
 const INTENT_LIFT = 0.6, INTENT_PUSH = 0.12;
-// Rev limiter (sound only): rpm at the redline under gas for LIMIT.on s -> rapid fuel cuts: hz per second (+-jit), each dips the engine
-// sub-mix to `cut` for `len` s with a pitch sag of `cents`. N tops out at 92 % of the band (free rev): nGas / nRn open it there.
-export const LIMIT = { rn: 0.985, off: 0.965, gas: 0.6, nGas: 0.95, nRn: 0.9, on: 0.1, hz: 14, jit: 0.15, cut: 0.22, len: 0.03, cents: -70 };
+// Rev limiter (sound only): rpm at the redline under gas for LIMIT.on s -> a fast rpm bounce, hz per second (+-jit): the pitch sags by
+// `cents` over `len` s (glide taus dn / up s) and recovers, with only a small smooth level dip to `cut` -- never a hard gate. N tops out at 92 % of the band (free rev): nGas / nRn open it there.
+export const LIMIT = { rn: 0.985, off: 0.965, gas: 0.6, nGas: 0.95, nRn: 0.9, on: 0.1, hz: 13, jit: 0.12, cut: 0.8, len: 0.03, dn: 0.012, up: 0.02, cents: -120 };
 /** At the limiter? (pure) was = last answer (hysteresis). */
 export const atLimiter = (rn, thr, neutral, was = false, L = LIMIT) => (thr > L.gas && rn >= (was ? L.off : L.rn)) || (!!neutral && thr > L.nGas && rn >= L.nRn);
-/** Roar 0..1 (pure): needs high gas AND high rpm, full at the rev limiter; 0 at low rpm whatever the gas. */
-export function roarK(thr, rn) {
+// Backfire (profile.pops): lift-off = gas > gasHi within the last `win` s, now < gasLo, with the PEAK rpm share of that window > rn (in N the rpm
+// is already half gone when the pedal reads off); chance p0 at rn rising to 1 at `full`, `cool` s apart; at the limiter one every `lim` s. The take plays as recorded.
+export const POP = { win: 0.5, gasHi: 0.6, gasLo: 0.2, rn: 0.7, full: 0.95, p0: 0.2, cool: [1.5, 3], lim: [0.8, 2.2], two: 0.3, gain: 1.5, limGain: 1.1 };
+/** Roar 0..1 (pure): rr = rpm / redline. Needs high gas AND the top of the rev range: 0 below 75 % of redline, full by 97 %, in any gear. */
+export function roarK(thr, rr) {
   const sm = u => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
-  return sm((thr - 0.5) / 0.4) * sm((rn - 0.45) / 0.53);
+  return sm((thr - 0.55) / 0.35) * sm((rr - 0.75) / 0.22);
 }
 const PEDAL_TAU = 0.5, HELD_UP = 0.6, HELD_DN = 1.6, HELD_PK_TAU = 3, HELD_PK = 0.95;
 const EP_IN = new Float32Array(32).map((_, i) => Math.sin(i / 31 * Math.PI / 2)), EP_OUT = EP_IN.slice().reverse();
@@ -209,7 +214,7 @@ export function voiceFor(id, cfg = {}) {
 // A vehicle picks one by id (VEHICLE_PROFILE) or with `sound { profile: 'name' | {inline} | null }` in its JSON (legacy
 // inline `{file, idle: [a, b], drive?, driveRef?, rev?}` still works).
 // CRANKS: start = first-play offset, loop = pulse section that repeats while the key is held, catch = the fire-up take, gain = starter level (recorded quiet), rate = playback so
-// the file's own start -> catch time fits the rig's crankTime (vehicle JSON hardcore.crankTime: 1-1.5 s). One continuous source.
+// the starter turns at a natural speed. Catching cuts in at any point of the loop, so crankTime (vehicle JSON hardcore, 0.85-1.05 s) is free. One source.
 export const CRANKS = {
   'engine/engine_crank.mp3': { start: 0.08, loop: [0.45, 1.7], catch: [1.72, 3.26], rate: 1.09, gain: 2.5 },
   // v2: starter engages 0.08, pulses every ~0.105 s (loop trough -> trough), fires 1.97; the tail is still loud at the file end
@@ -218,9 +223,9 @@ export const CRANKS = {
   // Fango: fango_crank_new.ogg with its faint starter raised (level only); fires at 0.79
   'engine/loops/fango_crank.ogg': { start: 0.02, loop: [0.169, 0.678], catch: [0.78, 1.8], release: 0.4 },
 };
-// Backfire / overrun pop: [file, [[a, b] s, ...]] -- now and then on a lift-off from high rpm (popCheck). Only rigs it fits: the Buggy
-// (same engine family) and the open-header V8 Truggy; not the mild Jeep, the low-revving Bogger or the Fango (own engine takes only)
-const BF_POPS = ['engine/new_rev_backfire.ogg', [[0, 0.18]]];
+// Backfire / overrun pop file, played as recorded on a lift-off from high rpm and now and then at the limiter (popCheck): the Buggy, the
+// open-header V8 Truggy and the Fango (performance engines); not the mild Jeep or the low-revving Bogger
+const BF_POPS = ['engine/new_rev_backfire.ogg'];
 export const ENGINE_PROFILES = {
   // zone engines (profile.zones): steady constant-pitch loops cut from the takes (tools/sfx-loops.mjs -> sfx/engine/loops).
   // Entry [file, f0 Hz, zone centre (rpm share 0 idle .. 1 redline), gain]; zoneRoar = [file, f0, gain] layered by roarK.
@@ -228,10 +233,10 @@ export const ENGINE_PROFILES = {
   rally:     { zones: [['engine/loops/buggy_idle.ogg', 60.2, 0, 1], ['engine/loops/buggy_mid1.ogg', 90.5, 0.15, 0.95], ['engine/loops/buggy_mid2.ogg', 141.8, 0.485, 0.95], ['engine/loops/buggy_rev.ogg', 193.4, 0.95, 1]],
                zoneRoar: ['engine/loops/buggy_roar.ogg', 193.4, 0.95], pitchExp: 0.6, pops: BF_POPS, crank: 'engine/engine_crank.mp3', crankRate: 1.2,
                voice: { rate: 1, rpmExp: 0.6, maxRate: 2, lp: 1.2, q: 0.8, gain: 1.25, synth: 0.45, sub: 1.2, floor: 0.75, lpIdle: 0.4 } },   // sport 4-cyl buggy
-  // Fango GT: one engine only (fango_*_new takes). rate 0.8 = the idle take (a fast 1700 rpm idle) brought down to a 900 rpm idle
-  fango:     { zones: [['engine/loops/fango_idle.ogg', 113.1, 0, 1], ['engine/loops/fango_rev.ogg', 268.6, 0.42, 1]],
-               zoneRoar: ['engine/loops/fango_roar.ogg', 267.7, 0.95], pitchExp: 0.6, crank: 'engine/loops/fango_crank.ogg',
-               voice: { rate: 0.8, rpmExp: 0.6, maxRate: 2.2, lp: 1.4, q: 0.7, gain: 1.35, synth: 0.35, sub: 0.8, floor: 0.85, lpIdle: 0.5 } },
+  // Fango GT: one engine only (fango_*_new takes). rate 0.854 = the idle take (a fast 1700 rpm idle) brought down to a 900 rpm idle, ~99 Hz
+  fango:     { zones: [['engine/loops/fango_idle.ogg', 115.5, 0, 1], ['engine/loops/fango_rev.ogg', 268.6, 0.42, 1]],
+               zoneRoar: ['engine/loops/fango_roar.ogg', 267.7, 0.95], pitchExp: 0.6, crank: 'engine/loops/fango_crank.ogg', pops: BF_POPS,
+               voice: { rate: 0.854, rpmExp: 0.6, maxRate: 2.2, lp: 1.4, q: 0.7, gain: 1.35, synth: 0.35, sub: 0.8, floor: 0.85, lpIdle: 0.5 } },
   jeep:      { idle: ['engine/thar_jeep_driving.mp3', 16.4, 19.8], rev: ['engine/thar_jeep_driving.mp3', 3.0, 6.2], revPitch: 1.4,
                crank: 'engine/engine_crank.mp3', voice: { rate: 1, rpmExp: 0.5, maxRate: 2.2, lp: 1.1, q: 0.8, gain: 1.15, synth: 0.6 } },  // utility jeep
   // heavy V8 bogger: the Dodge Charger set (idle2 = a cam lope, rev; both ~rate 1 at their end of the 700-4200 rpm band)
@@ -360,7 +365,13 @@ export function zoneMix(Z, rpm, idle, red, thr, pitchExp = 0.5, rate = 1, maxRat
   return { note, rn,
     rate: Z.map(z => Math.max(0.5, Math.min(maxRate, note / z.f))),
     gain: Z.map((_, k) => (k === i ? Math.cos(x * Math.PI / 2) : k === j && j !== i ? Math.sin(x * Math.PI / 2) : 0)),
-    roar: roarK(thr, rn) };
+    roar: roarK(thr, rpm / red) };
+}
+/** Gear whine (pure): gear key, driven tread speed (m/s), the gear's cap (m/s), load = |wheel torque| / (weight x radius) -> { f Hz, gain }.
+ *  0 in N and at a standstill; `base` of the level needs no load, so a coasting / engine-braked descent whines too. */
+export function whineMix(gear, v, vCap, load, W = TUNING.whine) {
+  const lvl = W[gear] || 0, k = clamp01(v / (W.full * vCap));
+  return { f: Math.min(W.maxHz, 60 + (W.hz[gear] || 0) * v), gain: v < 0.05 ? 0 : lvl * Math.pow(k, 0.8) * (W.base + (1 - W.base) * clamp01(load / W.load)) };
 }
 const SLIP_OF_CAT = { stones: 'rock', gravel: 'dirt', mud: 'mud', wood: 'wood', water: 'water' };
 const SOLO_MAX = 2.0, SOLO_SYNTH = 1.7, BLIP_COOL = 0.6;   // rev loop off: idle pitch cap, synth growl x; s between stab blips
@@ -778,6 +789,8 @@ export function createAudio(opts = {}) {
     return src;
   }
   const jitter = (a = 0.06) => 1 + (Math.random() * 2 - 1) * a;
+  const between = r => r[0] + (r[1] - r[0]) * Math.random();
+  const trig = { lift: 0, pop: 0, limiter: 0, limPop: 0, groan: 0, clink: 0, last: null };   // trigger counts since load (api.triggers)
 
   // ---- one-shots ------------------------------------------------------------------------------
   const env = (param, t, peak, attack, decay) => {
@@ -1153,27 +1166,31 @@ export function createAudio(opts = {}) {
     sx.rpmS = sx.rpmPk = rpm;                            // no smoothing lag: the note drops with the engine
     return { ...v, engineOn: true, rpm, throttle: 0, hardcore: { ...h, misfire: d.stall && k > 0.3 } };
   }
+  /** Gear whine (whineMix): pitch + level follow the DRIVELINE (tread speed of the driven wheels, wheel torque), not the engine rpm. */
   function whine(v, eng, t) {
-    const W = TUNING.whine, lvl = W[v.gearKey || v.gear] || 0, red = eng.redlineRpm || 5000;
-    const on = lvl > 0 && v.engineOn && !muted, rn = clamp01((v.rpm || 0) / red);
-    const f = Math.min(W.maxHz, 60 + (v.rpm || 0) / 60 * W.order / 4);
-    g.whineOsc.frequency.setTargetAtTime(f, t, 0.05); g.whineBP.frequency.setTargetAtTime(f, t, 0.05);
-    g.whineGain.gain.setTargetAtTime(on ? lvl * rn * (0.35 + 0.65 * clamp01(v.throttle || 0)) : 0, t, 0.08);
+    const ws = v.wheels || []; let s = 0, n = 0;
+    for (const w of ws) if (w.axle === 1 || v.fourWDOn) { s += Math.abs(w.omega || 0) * (w.radius || 0.45); n++; }
+    const M = whineMix(v.gearKey || v.gear, n ? s / n : 0, v.vCap || 3, Math.abs(v.wheelTorque || 0) / ((v.weightN || 15000) * ((ws[0] && ws[0].radius) || 0.45)));
+    if (M.gain > 0) { g.whineOsc.frequency.setTargetAtTime(M.f, t, 0.05); g.whineBP.frequency.setTargetAtTime(M.f, t, 0.05); }
+    g.whineGain.gain.setTargetAtTime(muted ? 0 : M.gain, t, 0.08);
   }
-  /** Rev limiter bounce: while the sim rpm sits at the redline under gas, fuel cuts are scheduled a little ahead on the audio clock
-   *  (not per frame: steady stutter at any fps); lifting off cancels them at once. */
+  /** Rev limiter bounce (LIMIT): while the sim rpm sits at the redline under gas, the engine note (loops + synth) dips and recovers ~13 x a
+   *  second with a small smooth level dip, scheduled a little ahead on the audio clock (steady at any fps); lifting off cancels it at once. */
   function limiter(v, t, idle, red) {
     const L = LIMIT, p = g.engLim.gain, rn = ((v.rpm || 0) - idle) / (red - idle);
+    const bend = fn => { for (const n of ENG_LOOPS) if (vox[n] && vox[n].src.detune) fn(vox[n].src.detune, 0); fn(g.oscA.detune, -14); fn(g.oscB.detune, 17); fn(g.sub.detune, 0); };
     const on = v.engineOn !== false && atLimiter(rn, clamp01(v.throttle || 0), (v.gearKey || v.gear) === 'N', sx.lim);
     if (on && !sx.lim) sx.limT = t + L.on;
-    if (!on && sx.lim) { p.cancelScheduledValues(t); p.setTargetAtTime(1, t, 0.01); for (const n of ENG_LOOPS) { const d = vox[n] && vox[n].src.detune; if (d) { d.cancelScheduledValues(t); d.setTargetAtTime(0, t, 0.01); } } }
+    if (!on && sx.lim) { p.cancelScheduledValues(t); p.setTargetAtTime(1, t, L.up); bend((d, c0) => { d.cancelScheduledValues(t); d.setTargetAtTime(c0, t, L.up); }); }
+    if (on && !sx.lim) trig.limiter++;
     sx.lim = on;
     if (!on) return;
     if (sx.limT < t) sx.limT = t;
     while (sx.limT < t + 0.12) {
       const a = sx.limT, len = L.len * jitter(L.jit);
-      p.setTargetAtTime(L.cut, a, 0.004); p.setTargetAtTime(1, a + len, 0.007);
-      for (const n of ENG_LOOPS) { const d = vox[n] && vox[n].src.detune; if (d) { d.setTargetAtTime(L.cents, a, 0.01); d.setTargetAtTime(0, a + len, 0.012); } }
+      p.setTargetAtTime(L.cut, a, L.dn); p.setTargetAtTime(1, a + len, L.up);
+      const c = L.cents * jitter(0.25);
+      bend((d, c0) => { d.setTargetAtTime(c0 + c, a, L.dn); d.setTargetAtTime(c0, a + len, L.up); });
       sx.limT += jitter(L.jit) / L.hz;
     }
   }
@@ -1190,6 +1207,7 @@ export function createAudio(opts = {}) {
       : Math.min(red, idle + (rpmPhys - idle) * lerp(INTENT_LIFT, 1, thrRaw) + INTENT_PUSH * thrRaw * (red - idle) * (1 - clamp01((rpmPhys - idle) / (red - idle))));
     const rpmRaw = rpmInt;
     const ease = (s, x, up, dn) => (s == null ? x : s + (x - s) * (1 - Math.exp(-dtE / (x > s ? up : dn))));
+    const rr = sx.rrS = ease(sx.rrS, rpmPhys / red, ZONE_TAU, ZONE_TAU);   // physical rpm / redline (the roar must not follow the shaped rpm)
     const thr = sx.thrS = ease(sx.thrS, thrRaw, THR_UP, THR_DN);
     sx.thrAvg = ease(sx.thrAvg, thrRaw, PEDAL_TAU, PEDAL_TAU);
     const held = thr * thr * (1 - clamp01(4 * Math.abs(thrRaw - sx.thrAvg)));   // 1 = gas held steady, 0 = pedal moving / off
@@ -1233,7 +1251,7 @@ export function createAudio(opts = {}) {
       const sm = u => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
       // roarIntro: while the stab's build-up plays, the loop waits; it comes in fast just before the build-up ends
       const intro = prof.roarIntro && sx.flareSrc, early = intro && t - sx.flareT < (sx.flareLen || 0) - 0.15;
-      const hgT = vox.roar && running && !early ? roarK(thr, rn) : 0;
+      const hgT = vox.roar && running && !early ? roarK(thr, rr) : 0;
       const hg = sx.roarG = ease(sx.roarG ?? 0, hgT, intro ? 0.06 : 0.3, 0.16), gi = Math.cos(x * Math.PI / 2) * Math.cos(hg * Math.PI / 2);
       if (vox.roar) {
         const rr = prof.roarRate || [1, 1.3], cR = LOOP.roar;
@@ -1255,7 +1273,7 @@ export function createAudio(opts = {}) {
         revV.src.playbackRate.setTargetAtTime(Math.max(0.4, rate / (prof.revPitch || 1)), t, 0.05);
         revV.f.frequency.setTargetAtTime(P.lp * expLerp(cr.f0, cr.f1, 0.25 + 0.4 * thr + 0.45 * rn), t, 0.06);   // full gas + high rpm = wide open
         revV.f.Q.setTargetAtTime(Math.min(P.q, 0.9), t, 0.1);
-        revV.g.gain.setTargetAtTime(lvl * gr * cr.gain / c.gain * (prof.revGain ?? 1) * (1 + 0.3 * roarK(thr, rn)), t, 0.06);
+        revV.g.gain.setTargetAtTime(lvl * gr * cr.gain / c.gain * (prof.revGain ?? 1) * (1 + 0.3 * roarK(thr, rr)), t, 0.06);
       }
     }
     // flare: profile free-rev blip only on a genuine stab (< 40 % -> > 85 % within 0.5 s, below 50 % rpm, jabs ~BLIP_COOL apart, a new jab cuts the last) -- never repeated
@@ -1336,23 +1354,23 @@ export function createAudio(opts = {}) {
     }
   }
 
-  /** Backfire / overrun pops (profile.pops): lifting off from high revs (gas > 60 % within the last 0.4 s, now < 15 %,
-   *  rpm > 60 % of the band) now and then fires 1-2 takes 90-220 ms apart -- chance grows with rpm, never twice within ~4 s. */
+  /** Backfire / overrun pops (profile.pops, POP): 1-2 takes on a lift-off from high revs, one now and then while bouncing off the limiter. */
   function popCheck(thrRaw, rn, t, dt) {
     const pp = prof && prof.pops, b = pp && fileBuf(pp[0]);
-    sx.gasHi = thrRaw > 0.6 ? 0.4 : Math.max(0, (sx.gasHi || 0) - dt);
-    cool.pop = (cool.pop || 0) - dt;
-    if (!b || muted || cool.pop > 0 || thrRaw > 0.15 || !(sx.gasHi > 0) || rn < 0.6) return;
-    sx.gasHi = 0;
-    cool.pop = 3 + 2 * Math.random();
-    if (Math.random() > 0.7 * rn) return;                             // often it just burbles down
-    const n = Math.random() < 0.35 ? 2 : 1, P = profVoice();
-    let d = 0.06 + 0.06 * Math.random();
-    for (let k = 0; k < n; k++) {
-      const r = pp[1][Math.floor(Math.random() * pp[1].length)], rate = jitter(0.12);
-      shot(b, (0.45 + 0.4 * rn) * (k ? 0.75 : 1) * (P.gain || 1), { offset: r[0], dur: (r[1] - r[0]) / rate, rate, delay: d, attack: 0.004, release: 0.06 });
-      d += 0.09 + 0.13 * Math.random();
-    }
+    if (rn >= (sx.rnHi || 0) || t - (sx.rnT || 0) > POP.win) { sx.rnHi = rn; sx.rnT = t; }
+    const was = sx.gasHi || 0;
+    sx.gasHi = thrRaw > POP.gasHi ? POP.win : Math.max(0, was - dt);
+    cool.pop = (cool.pop || 0) - dt; sx.limPop = sx.lim ? (sx.limPop ?? between(POP.lim)) - dt : null;
+    if (!b || muted) return;
+    const pop = (k, delay) => shot(b, k * (profVoice().gain || 1), { delay });
+    if (sx.lim && sx.limPop <= 0) { sx.limPop = between(POP.lim); if (pop(POP.limGain, 0)) trig.limPop++; return; }
+    if (thrRaw > POP.gasLo || !(sx.gasHi > 0)) return;
+    const r = sx.rnHi; sx.gasHi = 0; sx.rnHi = rn;
+    trig.lift++; trig.last = { rn: +r.toFixed(2), why: r < POP.rn ? 'low rpm' : cool.pop > 0 ? 'cooldown' : 'chance' };
+    if (r < POP.rn || cool.pop > 0 || Math.random() > POP.p0 + (1 - POP.p0) * clamp01((r - POP.rn) / (POP.full - POP.rn))) return;
+    cool.pop = between(POP.cool);
+    if (pop(POP.gain * (0.6 + 0.4 * r), 0.04 + 0.05 * Math.random())) { trig.pop++; trig.last.why = 'pop'; }
+    if (Math.random() < POP.two) pop(POP.gain * 0.7, 0.2 + 0.12 * Math.random());
   }
 
   /** Ambient bed + birds (setAmbient). Wind loop at its biome level; a bird every `every` s (random take of `set`, never
@@ -1575,8 +1593,8 @@ export function createAudio(opts = {}) {
       const c = SUSP_CLINKS[Math.floor(Math.random() * SUSP_CLINKS.length)];
       if (!buf[c[0]]) continue;
       const rate = jitter(S.pitch) * mk;
-      shot(c[0], S.clink * AMB_REF * (ambNorm[c[0]] || 0) * hitGain(k, 0.35, 1.6), { offset: c[1], dur: c[2] / rate, rate, lp: S.clinkLp * (0.7 + 0.3 * k), attack: 0.002, release: 0.1 });
-      q.cool = S.cool[0] + (S.cool[1] - S.cool[0]) * Math.random();
+      shot(c[0], S.clink * AMB_REF * (ambNorm[c[0]] || 0) * hitGain(k, ...S.clinkGain), { offset: c[1], dur: c[2] / rate, rate, lp: S.clinkLp * (0.7 + 0.3 * k), attack: 0.002, release: 0.1 });
+      q.cool = between(S.cool); trig.clink++;
     }
     for (let a = 0; a + 1 < ws.length; a += 2) {
       const l = ws[a], r = ws[a + 1], q = sx.groan[a >> 1] || (sx.groan[a >> 1] = { d: 0, cool: 0, src: null, last: -1, r0: 1 });
@@ -1589,13 +1607,14 @@ export function createAudio(opts = {}) {
         q.last = n; q.r0 = jitter(S.pitch) * mk; q.n = ambNorm[G[0]] || 0;
         const src = shot(G[0], 0.0001, { offset: G[1], dur: 0, rate: q.r0, lp: S.groanLp });
         if (!src) continue;
+        trig.groan++;
         q.end = t + (G[2] - G[1]) / (q.r0 * 1.1); src.stop(q.end);
-        q.src = src; src.addEventListener('ended', () => { if (q.src === src) { q.src = null; q.cool = S.cool[0] + (S.cool[1] - S.cool[0]) * Math.random(); } });
+        q.src = src; src.addEventListener('ended', () => { if (q.src === src) { q.src = null; q.cool = between(S.groanCool); } });
       }
       if (q.src) {                                          // volume + pitch swell with the drive
-        q.src._gain.gain.setTargetAtTime(q.end - t < 0.18 ? 0 : S.groan * AMB_REF * q.n * Math.pow(q.d, 0.8), t, 0.05);
+        q.src._gain.gain.setTargetAtTime(q.end - t < 0.18 ? 0 : S.groan * AMB_REF * q.n * Math.pow(q.d, S.groanExp), t, 0.05);
         q.src.playbackRate.setTargetAtTime(q.r0 * (0.94 + 0.16 * Math.min(1, q.d)), t, 0.08);
-        if (q.d < 0.02) { stopShot(q.src, t); q.src = null; q.cool = S.cool[0]; }
+        if (q.d < 0.02) { stopShot(q.src, t); q.src = null; q.cool = S.groanCool[0]; }
       }
     }
   }
@@ -1676,6 +1695,8 @@ export function createAudio(opts = {}) {
       hornCfg = HORNS[cfg.sound?.horn || cfg.look?.style] || HORNS.truggy;   // per-rig horn voice   // profile defaults: V8s idle-only + blip, Jeep rev loop
       if (g) { loadOverrides(vid); loadProfile(); }
     },
+    /** Debug: trigger counts (backfire lift-offs + why the last one did / did not pop, limiter, suspension groans / clinks). */
+    get triggers() { return { ...trig }; },
     /** Debug: current gain of every running sample loop + synth engine / slip (console: offroad.audio.voices). */
     get voices() {
       const o = {}; for (const n in vox) o[n] = +vox[n].g.gain.value.toFixed(3);
@@ -1862,7 +1883,7 @@ export function createAudio(opts = {}) {
       if (ctx && crankSrc) { stopShot(crankSrc, ctx.currentTime); crankSrc = null; }
       if (ctx && sx.cooldownSrc) { stopShot(sx.cooldownSrc, ctx.currentTime); sx.cooldownSrc = null; }
       if (ctx && sx.clinkSrc) { stopShot(sx.clinkSrc, ctx.currentTime); sx.clinkSrc = null; }
-      sx.cranking = false; sx.catch = null; sx.on = false; sx.die = null; sx.dieDown = false; if (g) { g.engDie.gain.cancelScheduledValues(ctx.currentTime); g.engDie.gain.setValueAtTime(1, ctx.currentTime); } sx.rpmS = null; sx.rpmPk = null; sx.rpmZ = null; sx.thrS = null; sx.thrAvg = null; sx.load = null; sx.susp.length = 0; sx.bottomK = 0; sx.slamK = 0; sx.thrLow = 0;
+      sx.cranking = false; sx.catch = null; sx.on = false; sx.die = null; sx.dieDown = false; if (g) { g.engDie.gain.cancelScheduledValues(ctx.currentTime); g.engDie.gain.setValueAtTime(1, ctx.currentTime); } sx.rpmS = null; sx.rpmPk = null; sx.rpmZ = null; sx.rrS = null; sx.rnHi = 0; sx.gasHi = 0; sx.thrS = null; sx.thrAvg = null; sx.load = null; sx.susp.length = 0; sx.bottomK = 0; sx.slamK = 0; sx.thrLow = 0;
       gear = null;                                                      // new run / teleport: re-prime, no shift sounds
       if (ctx && sx.shiftSrc) { stopShot(sx.shiftSrc, ctx.currentTime); } sx.shiftSrc = null;
     },

@@ -40,7 +40,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 ## Hardcore rules (always on; per truck `hardcore {}` = keys of `DEFAULT_HARDCORE`)
 - Bind: a locked diff on gripping rock (`bindMu`) at high throttle/speed builds axle stress → 1 snaps the shaft (`axle-snap`). No bind load while L- engine drag holds back (gas held on a descent: delivered torque against the drive ≥ half the engine-drag torque).
 - 4WD centre bind heats the transfer case → 2WD until cool.
-- Redline > 70 % gas heats the engine → limp (low ranges ×`engineLowGain` 0.25). Overheat steam rises off the bonnet.
+- Engine heat / s = `engineGain` 0.13 × (1 + 0.5 body) × load × rpm share − (`engineFan` 0.052 × (0.5 + 0.5 rpm share) + `engineAir` 0.004 × m/s). Load = torque share × min(1, 0.4 + 0.6 × wheelspin share + 0.3 × climb / 25°). Floored 2WD wheelspin climb in L: limp in ~30–50 s when stuck (longer while it still climbs); careful crawl and H cruising / flat out: cold. At 1 → limp until < `engineRecover`. Overheat steam rises off the bonnet. Test 'engine heat'.
 - Torque converter (4H): tread < `bogSpeed` under > 25 % gas → bog: rpm = `tcStallRpm`, wheel torque ≤ grade-holding torque of `bogAngle`° (×(1+`tcRollback`) rolling back), k² blend to full 4H at `lockSpeed`. Bog heats `transTemp` (×`transSteepGain` > `transSteepDeg`); at 1 4H drive = 0 until < `transRecover`.
 - Lug meter `hc.lug` → `stall` {cause}: Low / R back-driven against the gear's own direction > `stallBack` (`lug`; R rolling backward never lugs, gas or not, test 'ignition'), Low brake+gas > 50 % (`brake`: Low out-pulls brakes), 4H transHot floored in a bog (`trans`), dry (`fuel`). GAS never restarts, only the key.
 
@@ -53,8 +53,8 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - Test 'winch wall': 55° × 1.8 m wall, Jeep rope-only ~48 s with the anchor 7 m past the crest (~41 s at 10 m; near its stall pull, so a few % of angle loss costs a lot), + gas faster, 29° side pull slower; no snaps.
 
 ## Ignition
-- Engine OFF on spawn/`reset()` (`hc.off`). Key = `controls.ignition` counter change / `ignition()` → crank `crankTime` (per rig, 1–1.5 s, from its crank recording; vehicle JSON `hardcore`) → run (`start`/`restart`; dry → `no-start`). Running → `shutdown`. The key is HELD to crank: `controls.keyHeld === false` after ≥ `crankMin` 0.2 s aborts (`crank-abort`, no start); undefined (tests / bots) = held. Test 'key + spawn'.
-- Hard starts are MANUAL: bad = max(body, 0.8·engine heat, hot) ≥ 0.15 → the first key turn rolls `hc.startFails` 1..`crankFails` 2 failing turns. Each: crankTime + `crankFailTime` 0.75 s, one `crank-cough`, then `no-start` {cause 'stumble'}, no toast.
+- Engine OFF on spawn/`reset()` (`hc.off`). Key = `controls.ignition` counter change / `ignition()` → crank `crankTime` (per rig, 0.85–1.05 s; vehicle JSON `hardcore`) → run (`start`/`restart`; dry → `no-start`). Running → `shutdown`. The key is HELD to crank: `controls.keyHeld === false` after ≥ `crankMin` 0.2 s aborts (`crank-abort`, no start); undefined (tests / bots) = held. Test 'key + spawn'.
+- Hard starts are MANUAL: bad = max(body, 0.8·engine heat, hot) ≥ 0.15 → the first key turn rolls `hc.startFails` 1..`crankFails` 2 failing turns. Each: crankTime + `crankFailTime` 0.52 s, one `crank-cough`, then `no-start` {cause 'stumble'}, no toast.
 - Any failed turn sets `hc.noStart` → HUD KEY red until the next turn. Overheated: a catching turn may still not fire (≤ `hotNoStart`, cause 'hot').
 - Deterministic per key turn (`_crankN`). `startEngine()` = instant (tests/bots/respawn).
 
