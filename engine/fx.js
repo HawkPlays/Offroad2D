@@ -170,3 +170,19 @@ export function createBodyFx(T = TUNING.fx.body) {
     },
   };
 }
+
+/** Headlight level 0..1 from the truck state (both renderers; render only): running 1, key off 0, stalled `stallLamp`, cranking
+ *  `crankLamp` sagging with each compression pulse (starter draw), and a subtle irregular flicker DOWN while the engine lugs toward a
+ *  stall (hardcore.lugStall): an early warning. Exactly 1 whenever it is not lugging, whatever the rpm. t = render clock (s). */
+export function lampLevel(v, t, B = TUNING.fx.body) {
+  const h = (v && v.hardcore) || {};
+  if (!v) return 0;
+  if (h.cranking) return B.crankLamp - B.crankDip * (0.5 + 0.5 * Math.sin(2 * Math.PI * B.crankHz * t));
+  if (!v.engineOn) return v.stalled ? B.stallLamp : 0;
+  const x = Math.max(0, Math.min(1, ((h.lugStall || 0) - B.lugFrom) / (B.lugFull - B.lugFrom))), k = x * x * (3 - 2 * x);
+  if (k <= 0) return 1;
+  const n = 0.5 + 0.25 * Math.sin(47 * t) + 0.25 * Math.sin(29.3 * t + 1.7 * Math.sin(7.1 * t));   // 0..1, no visible beat
+  return 1 - B.lugFlick * k * n;
+}
+/** Lamp follow rate (1/s): fast enough to show the starter pulses / flicker, the old ~0.15 s fade otherwise. */
+export const lampRate = v => (v && v.hardcore && (v.hardcore.cranking || (v.engineOn && v.hardcore.lugStall > TUNING.fx.body.lugFrom)) ? 45 : 15);

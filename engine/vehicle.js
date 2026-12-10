@@ -5,7 +5,7 @@
 // planck x-y plane. Wheels sit at their rotated (x, z): the WheelJoint anchors slide along chassis x by
 // lx(cos yaw - 1) - lz sin yaw (left side leads when turning right), and each wheel's lane follows its own z.
 import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
-import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope } from './trail.js';
+import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope, ropeRowZ } from './trail.js';
 import { TUNING, kmh, hardGround } from './tuning.js';
 
 const Vec2 = planck.Vec2;
@@ -32,7 +32,8 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 //   tipH      centre-of-mass height for the edge tip-over (m): the truck pivots about the rim edge once its centre is past it
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 30 * DEG, crawlV0: 1.0, crawlV1: 3.0, slowYaw: 35 * DEG, slowV0: 1.5 / 3.6, slowV1: 4 / 3.6, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
+const WINCH_SIDE = Math.tan(25 * Math.PI / 180);   // cap on the far-edge offset's share of the rope angle (_winchAngle)
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 30 * DEG, crawlV0: 6 / 3.6, crawlV1: 3.0, slowYaw: 35 * DEG, slowV0: 3.5 / 3.6, slowV1: 6 / 3.6, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
 // committed fall (after the tip-over, _lateral / _startFall): released at commit·rollMax of roll (far side rollMaxFar: tipping
 // away from the camera shows the underside -- less); the roll keeps its rate, then eases to a stop at rollMax (decel ≥ rollDecel
 // rad/s², a heavy truck drops nearly straight down tilted onto its side: the 2.5D frame can't draw a body rolled past ~60°).
@@ -85,7 +86,7 @@ export const DEFAULT_HARDCORE = {
   engineHotRpm: 0.88, engineGain: 0.045, engineLowGain: 0.25, engineCool: 0.03, engineRecover: 0.55, enginePowerHot: 0.4,
   tcStallRpm: 2250, bogAngle: 22, bogSpeed: 0.6, lockSpeed: 5, tcRollback: 0.6,
   transGain: 0.18, transSteepDeg: 25, transSteepGain: 1.5, transCool: 0.1, transRecover: 0.7,
-  crankTime: 0.9, crankFails: 2, crankFailTime: 0.75, hotNoStart: 0.55, lugGain: 0.8, lugCool: 1.0, stallBack: 0.5, stallBackRef: 1.0, transHotLug: 0.25,
+  crankTime: 1.2, crankMin: 0.2, crankFails: 2, crankFailTime: 0.75, hotNoStart: 0.55, lugGain: 0.8, lugCool: 1.0, stallBack: 0.5, stallBackRef: 1.0, transHotLug: 0.25,
   bodyHit: 2.2, bodyScale: 0.08, wheelHit: 3.0, wheelScale: 0.08, dropHit: 6.5, dropScale: 0.08, crashBody: 3.6, crashWheel: 3.8, reverseSpeed: 0.5, reverseMax: 3.0,
   rollDamage: 0.12, rollShockDamage: 0.06,
   bodyPowerLoss: 0.5, shockStiffnessLoss: 0.3, shockDampingLoss: 0.55, shockWarp: 0.4, shockSag: 0.35, shockFlutter: 0.12,
@@ -473,6 +474,7 @@ export class Vehicle {
     this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
     this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Ts: 0, alpha: 0 };   // per-step drive request, applied per sub-step
     this._creep = false;              // idle governor creep (TUNING.engDrag creepG) active
+    this._spawnHold = 1;                             // spawn in N: held until the first gear (2 = N seen)
     this._startHold = false; this._flat = true; this.holding = false;   // gas-off brake hold (TUNING.hold): after a key start / flat / past the rim
   }
 
@@ -914,7 +916,9 @@ export class Vehicle {
   /** True while the engine runs (not off / stalled / cranking). */
   engineRunning() { return !this.hc.off && this.hc.crank <= 0; }
 
-  /** Key turn: a running engine shuts off ('shutdown'); an off / stalled one cranks ('crank'), catching after crankTime. */
+  /** Key turn: a running engine shuts off ('shutdown'); an off / stalled one cranks ('crank'), catching after crankTime (per rig,
+   *  from its crank recording). controls.keyHeld === false (the driver let go of START) aborts a crank ('crank-abort', no start)
+   *  after at least crankMin s; undefined (tests / bots) = held. */
   ignition() {
     const hc = this.hc;
     if (hc.crank > 0) return;                        // already cranking
@@ -1052,7 +1056,7 @@ export class Vehicle {
       const xs = x + e0 + (e1 - e0) * i / 12, g = P.groundAt(xs);
       for (const zz of [-hw, 0, hw]) y = Math.max(y, g + laneOffset(TRAIL, Z, xs, g, zz) - t * (xs - x));
     }
-    this._teleport(x, y + 0.03, ang);
+    this._teleport(x, y + 0.03, ang); this._spawnHold = c.gate === 'N' ? 1 : 0;
     this._edgeClear();
     this._grace = RECOVER.grace;
   }
@@ -1215,7 +1219,11 @@ export class Vehicle {
     this._flat = gDeg < HO.flatDeg - (this._flat ? 0 : HO.flatHyst);
     let pastRim = false;
     for (const w of this.wheels) if (Math.abs(w.z) + this._hwT() > TRAIL.rim) { pastRim = true; break; }
-    const holdOn = !this.neutral && pedal <= 0.001 && (this._startHold || this._flat || pastRim);
+    // spawned in N (glue: start gate N): the brakes hold until the first gear (whatever the gas: it only revs), then the start hold
+    // carries on to the first gas; picking N later rolls free as ever
+    if (this._spawnHold && !this.neutral) { if (this._spawnHold === 2 && pedal <= 0.001) this._startHold = true; this._spawnHold = 0; }
+    else if (this._spawnHold) this._spawnHold = 2;
+    const holdOn = this.neutral ? !!this._spawnHold : pedal <= 0.001 && (this._startHold || this._flat || pastRim);
     this.holding = holdOn;
     // a taut rope pulling (tension builds past a slack reel) eases the holds out over `winchN`: they would only fight the winch
     const wn0 = this.winch, kW = wn0 && wn0.attached && wn0.reel > 0 ? 1 - clamp(wn0.tension / HO.winchN, 0, 1) : 1;
@@ -1240,6 +1248,9 @@ export class Vehicle {
     // ignition key: each change of controls.ignition = one key turn; a crank catches after crankTime (dry tank: no-start)
     const ik = c.ignition | 0;
     if (ik !== this._key) { this._key = ik; this.ignition(); }
+    if (hc.crank > 0 && c.keyHeld === false && hc.crankLen - hc.crank >= H.crankMin) {   // key let go before the engine caught
+      hc.crank = 0; hc.crankFail = false; hc.crankDead = false; this._event('crank-abort');
+    }
     if (hc.crank > 0) {
       hc.crank = Math.max(0, hc.crank - dt);
       const el = (hc.crankLen || H.crankTime) - hc.crank;                         // stumbles: one per crankFailTime after ~0.6 s
@@ -1411,14 +1422,17 @@ export class Vehicle {
     this._winchAngle();
   }
 
-  /** Winch pull efficiency (TUNING winch note): the motor pulls x cos(rope angle off the heading) in plan view (anchor at trail
-   *  z 0 vs the bumper's z): a bad angle is slow (stalls at a lower tension), never a snap (only shock loading snaps the rope). */
+  /** Winch pull efficiency (TUNING winch note): the motor pulls x cos(rope angle off the heading) in plan view (anchor at
+   *  ropeRowZ, the far-edge row the drawn and the physics rope run to, vs the bumper's z): a bad angle is slow (stalls at a lower tension), never a snap (only shock loading snaps the rope). */
   _winchAngle() {
     const wn = this.winch;
     wn.mz = this.z;                                                   // rope path (physics Winch.path): runs from the truck's trail z like the drawn rope
     if (!wn.attached) { wn.pullK = 1; return; }
     const m = wn.mountWorld(), a = wn.anchorWorld(), arm = this.cfg.winch.mount[0] - this._rearLx;
-    const mz = this.z + Math.sin(this.yaw) * arm, d = Math.atan2(-mz, Math.max(1e-3, Math.abs(a.x - m.x))) - this.yaw;
+    const mz = this.z + Math.sin(this.yaw) * arm, dz = ropeRowZ(TRAIL) - mz;
+    // near the anchor the plan angle of the far-edge offset is capped at 25° (WINCH_SIDE, within ~5.5 m): the x-y rope can't pull sideways, so a
+    // pull fading to 0 there would leave the taut rope pinning a truck that has already arrived
+    const d = Math.atan2(dz, Math.max(Math.abs(dz) / WINCH_SIDE, Math.abs(a.x - m.x))) - this.yaw;
     wn.pullK = Math.max(0, Math.cos(d));
   }
 

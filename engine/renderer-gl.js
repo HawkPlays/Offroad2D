@@ -9,7 +9,7 @@
 import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { BRIDGE } from './physics.js';
-import { createBodyFx } from './fx.js';
+import { createBodyFx, lampLevel, lampRate } from './fx.js';
 import { edgeDrop, ropeHull, ropeRowZ } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
@@ -1022,8 +1022,8 @@ export class RendererGL {
         this._lurch = bf.step(I, dt).lurch;
       } else this._lurch = 0;
       this._poseTruck(v);
-      const on = !SR && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? (v.engineOn ? 1 : v.stalled ? TUNING.fx.body.stallLamp : 0) : 0;   // stalled: dimmed, not off
-      this._lampK += (on - this._lampK) * Math.min(1, dt * 15);
+      const on = !SR && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? lampLevel(v, this._lampT = (this._lampT || 0) + dt) : 0;   // stalled: dimmed, cranking: dips, lugging: flickers
+      this._lampK += (on - this._lampK) * Math.min(1, dt * lampRate(v));
       const A = this.atmo, lk = this._lampK * (0.35 + 0.65 * A.night);
       this.truck.spot.intensity = this._lampK * lerp(G.lampI, G.lampNightI, A.night);
       this.truck.lampM.color.setRGB(0.25 + lk * 0.75, 0.24 + lk * 0.7, 0.2 + lk * 0.55);

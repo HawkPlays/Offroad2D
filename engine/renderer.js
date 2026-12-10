@@ -9,8 +9,8 @@ import { TUNING } from './tuning.js';
 import { str } from './strings.js';
 import { roughAt } from './rough.js';
 import { buildProps, PROP_KINDS } from './levelx.js';
-import { springStep, omegaForLag, squashTarget, createBodyFx } from './fx.js';
-import { Terrain, zoomStep, camFollow, camHeave, viewOrigin } from './render-math.js';
+import { springStep, omegaForLag, squashTarget, createBodyFx, lampLevel, lampRate } from './fx.js';
+import { Terrain, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis } from './render-math.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -542,8 +542,8 @@ export class Renderer {
   _draw(frame) {
     if (this._auto && this._autoTick()) this.resize();                // AUTO resolution step: re-size before painting this frame
     {                                                                 // lights follow the engine: on while running, ~0.15 s fade
-      const fv = frame.vehicle, on = fv && (fv.engineOn ? 1 : fv.stalled ? TUNING.fx.body.stallLamp : 0) * (fv.falling || Math.abs(fv.roll || 0) > 0.15 ? 0 : 1) || 0, k = this._lampK ?? on;   // far-side fall: it drops behind the cliff, its lights must not shine through
-      this._lampK = k + (on - k) * Math.min(1, clamp(frame.dt || 0, 0, 0.05) * 15);
+      const fv = frame.vehicle, on = fv && lampLevel(fv, this._lampT = (this._lampT || 0) + clamp(frame.dt || 0, 0, 0.05)) * (fv.falling || Math.abs(fv.roll || 0) > 0.15 ? 0 : 1) || 0, k = this._lampK ?? on;   // far-side fall: it drops behind the cliff, its lights must not shine through
+      this._lampK = k + (on - k) * Math.min(1, clamp(frame.dt || 0, 0, 0.05) * lampRate(fv));
     }
     this._planks = frame.dyn && frame.dyn.planks;                    // bridge decks this frame (_deckY)
     const SR = this.showroom && frame.showroom;
@@ -1684,23 +1684,30 @@ export class Renderer {
 
   _z(z) { this.ctx.setTransform(this.ppm, 0, 0, -this.ppm, this._ox + z * C30 * this.ppm, this._oy + z * S30 * this.ppm); }
 
-  /** Truck frame at local depth lz: pitched chassis coords (world x, y as the 2D view draws them) -> yawed, z-offset screen. */
+  /** Truck frame at local depth lz: pitched chassis coords (world x, y as the 2D view draws them) -> yawed, z-offset screen. The body
+   *  lies on the physics chassis plane (render-math bodyBasis, same as the GL renderer), still affine in (x, y, lz): see _truckLin. */
   _tz(lz) {
-    const t = this._T;
+    const t = this._T, m = t.m;
     this._z(0);
-    if (!t.sr) { this.ctx.transform(t.a, t.b, 0, 1, t.xc * (1 - t.a) + t.zc * C30 + lz * t.bx, -t.b * t.xc - t.zc * S30 + lz * t.by + t.dy); return; }
-    // edge tip-over roll r about the truck's long axis at chassis height yA: y' = yA + (y - yA)cos r - lz sin r, depth' = lz cos r + (y - yA) sin r;
-    // + dy (vehicle rollDy): the axis drops as the truck pivots about the rim edge
-    const sr = t.sr, cr = t.cr, yA = t.yA, e0 = t.xc * (1 - t.a) + t.zc * C30, f0 = -t.b * t.xc - t.zc * S30 + t.dy, d = cr + sr * t.by;
-    this.ctx.transform(t.a, t.b, sr * t.bx, d, e0 + lz * cr * t.bx - yA * sr * t.bx, f0 + yA - lz * sr + lz * cr * t.by - yA * d);
+    this.ctx.transform(m[0], m[3], m[1], m[4], t.xc + t.zc * C30 - m[0] * t.xc - m[1] * t.yA + lz * m[2],
+      t.yA + t.dy - t.zc * S30 - m[3] * t.xc - m[4] * t.yA + lz * m[5]);
   }
 
-  /** Rolled frame (t.sr / t.cr set): the extrusion vector must map (through _tz's linear part [[a, C], [b, d]]) onto the
-   *  rolled depth axis (cr·bx, −sr + cr·by), else every prism collapses flat and depth-offset decor drifts off its face. */
-  _rollDz(t) {
-    const C = t.sr * t.bx, d = t.cr + t.sr * t.by, det = t.a * d - t.b * C;
-    const X = t.cr * t.bx, Y = -t.sr + t.cr * t.by;
-    if (Math.abs(det) > 1e-3) { t.Dx = (d * X - C * Y) / det; t.Dy = (t.a * Y - t.b * X) / det; }
+  /** Linear part of the truck frame, t.m = [du/dx, du/dy, du/dlz, dw/dx, dw/dy, dw/dlz] for pre-transform offsets from the chassis
+   *  origin (x, y already pitched by angle): un-pitch -> body basis B -> roll (t.sr / t.cr: edge roll + body roll) -> yaw -> 2.5D
+   *  projection (u = x + z cos30, w = y - z sin30). Also the local depth vector (t.Dx, t.Dy) in pre-transform coords: the extrusion
+   *  vector must map onto the depth axis, else every prism collapses flat and depth-offset decor drifts off its face. */
+  _truckLin(t) {
+    const B = t.B, ca = t.ca, sa = t.sa, m = t.m;
+    for (let k = 0; k < 3; k++) {
+      let X, Y, Z;
+      if (k === 2) { X = B[6]; Y = B[7]; Z = B[8]; }
+      else { const p = k ? sa : ca, q = k ? ca : -sa; X = p * B[0] + q * B[3]; Y = p * B[1] + q * B[4]; Z = p * B[2] + q * B[5]; }
+      const Y2 = Y * t.cr - Z * t.sr, Z2 = Y * t.sr + Z * t.cr;
+      m[k] = t.a * X + t.bx * Z2; m[3 + k] = t.b * X + Y2 + t.by * Z2;
+    }
+    const det = m[0] * m[4] - m[1] * m[3];
+    if (Math.abs(det) > 1e-3) { t.Dx = (m[4] * m[2] - m[1] * m[5]) / det; t.Dy = (m[0] * m[5] - m[3] * m[2]) / det; }
   }
 
   /** Per frame: affine coefficients of the truck frame from heading yaw and trail z (see _tz). */
@@ -1708,10 +1715,10 @@ export class Renderer {
     const y = v.yaw || 0, c = Math.cos(y), s = Math.sin(y), t = this._T || (this._T = {});
     t.yaw0 = y;
     t.a = c + s * C30; t.b = -s * S30; t.bx = C30 * c - s; t.by = -c * S30; t.xc = v.x; t.zc = v.z || 0;
-    t.Dx = t.bx / t.a; t.Dy = t.by - t.b * t.Dx;                     // local depth vector in pre-transform coords
+    t.B = bodyBasis(v, t.B); t.ca = Math.cos(v.angle); t.sa = Math.sin(v.angle); t.m = t.m || new Array(6);
     t.cy = c; t.sy = s; t.ang = v.angle;
     const r = v.roll || 0; t.r = r; t.sr = Math.abs(r) > 1e-4 ? Math.sin(r) : 0; t.cr = Math.cos(r); t.yA = v.y; t.dy = v.rollDy || 0;   // edge tip-over roll (_tz)
-    if (t.sr) this._rollDz(t);
+    this._truckLin(t);
     // body roll (render only: physics is planar): solid axles tilt with the lane heights under their tyres (left vs right
     // hub height); the sprung body follows BODY_ROLL of the mean axle tilt. Far side (lz < 0) higher = positive roll.
     let n = 0, d = 0;
@@ -2800,10 +2807,10 @@ export class Renderer {
     // ribbon, a crest it is high-centred on) is all painted first. Near tyres yawed inside that face wait for the body.
     const zBody = Math.min(zc + dm.B * tf.cy, dm.D);
     // silhouette (z = 0 frame) of a truck part from pre-transform truck-frame points (see _tz(0)), + its box
-    const e = tf.xc * (1 - tf.a) + tf.zc * C30, f = -tf.b * tf.xc - tf.zc * S30;
+    const tm = tf.m, e = tf.xc + tf.zc * C30 - tm[0] * tf.xc - tm[1] * tf.yA, f = tf.yA + tf.dy - tf.zc * S30 - tm[3] * tf.xc - tm[4] * tf.yA;
     const sil = (it, F) => {
       if (!it) return;
-      for (let i = 0; i < F.length; i += 2) { const u = F[i], w = F[i + 1]; F[i] = tf.a * u + e; F[i + 1] = tf.b * u + w + f; }
+      for (let i = 0; i < F.length; i += 2) { const u = F[i], w = F[i + 1]; F[i] = tm[0] * u + tm[1] * w + e; F[i + 1] = tm[3] * u + tm[4] * w + f; }
       const H = it.hull = hull(F), hb = it.hb = [Infinity, Infinity, -Infinity, -Infinity];
       for (let i = 0; i < H.length; i += 2) { hb[0] = Math.min(hb[0], H[i]); hb[1] = Math.min(hb[1], H[i + 1]); hb[2] = Math.max(hb[2], H[i]); hb[3] = Math.max(hb[3], H[i + 1]); }
     };
@@ -2829,10 +2836,10 @@ export class Renderer {
         ctx.beginPath(); ctx.moveTo(x + a * tf.Dx, y + a * tf.Dy); ctx.lineTo(x + b * tf.Dx, y + b * tf.Dy); ctx.stroke(); ctx.lineCap = 'round';
         ctx.fillStyle = '#3a3c41'; ctx.beginPath(); ctx.arc(x, y, 0.17, 0, TAU); ctx.fill();
       }
-      const sr0 = tf.sr, cr0 = tf.cr, Dx0 = tf.Dx, Dy0 = tf.Dy;      // body roll: the sprung parts tilt, hubs / axles don't
-      if (tf.br) { const rb = (tf.r || 0) + tf.br; tf.sr = Math.sin(rb); tf.cr = Math.cos(rb); tf.Dx = Dx0; tf.Dy = Dy0; this._rollDz(tf); this._dz = [tf.Dx, tf.Dy]; }
+      const sr0 = tf.sr, cr0 = tf.cr;      // body roll: the sprung parts tilt, hubs / axles don't
+      if (tf.br) { const rb = (tf.r || 0) + tf.br; tf.sr = Math.sin(rb); tf.cr = Math.cos(rb); this._truckLin(tf); this._dz = [tf.Dx, tf.Dy]; }
       if (!this._hid('body')) this._body3(v);                        // (rolled depth vector: caps, rig decor and the window agree)
-      tf.sr = sr0; tf.cr = cr0; tf.Dx = Dx0; tf.Dy = Dy0;
+      tf.sr = sr0; tf.cr = cr0; this._truckLin(tf);
       this._dz = D0; this._z(0);
     }, 0);
     if (body) {                                                      // body: chassis panels at ±B, axle ends, stack tip
@@ -2848,7 +2855,7 @@ export class Renderer {
     }
     if (wn.attached) {
       // drum: truck frame (lz 0) -> equivalent world point at the truck's z; rope runs z = zc (drum) -> zA (anchor)
-      const sx = tf.a * wn.mx + tf.xc * (1 - tf.a) + zc * C30, sy = wn.my + tf.b * (wn.mx - tf.xc) - zc * S30;
+      const sx = tm[0] * wn.mx + tm[1] * wn.my + e, sy = tm[3] * wn.mx + tm[4] * wn.my + f;
       const mx = sx - zc * C30, my = sy + zc * S30, zA = dm.zA;
       const d = Math.hypot(wn.ax - mx, wn.ay - my), sag = Math.sqrt(Math.max(0, wn.length - d) * Math.max(d, 0.01)) * 0.45;
       const cx = (mx + wn.ax) / 2, cy = (my + wn.ay) / 2 - sag * 2, t = Math.min(1, wn.tension / wn.breakTension);

@@ -243,7 +243,7 @@
   "damping": 12000
  },
  "hardcore": {
-  "bogAngle": 16,
+  "crankTime": 1.35, "bogAngle": 16,
   "tcStallRpm": 2400,
   "lockSpeed": 6,
   "transGain": 0.3,

@@ -707,7 +707,7 @@ testNoFlatHold('torque converter: 4H bogs (no stall) on steep climbs, transTemp 
   check('GAS release + tap does NOT restart a stalled engine', R.car.getState().stalled && !R.car.getState().engineOn);
   R.car.controls.brake = 1; R.car.controls.ignition++; run(R.phys, 0.1);
   check('key turn cranks (crank event, still not running)', R.car.getState().hardcore.cranking && !R.car.getState().engineOn && ev(R.phys, 'crank').length === 1);
-  R.car.controls.throttle = 0; run(R.phys, 1.5);
+  R.car.controls.throttle = 0; run(R.phys, CFG.hardcore.crankTime + 0.6);
   check('engine catches after crankTime, back at idle', R.car.getState().engineOn && !R.car.getState().stalled && ev(R.phys, 'restart').length === 1
     && Math.abs(R.car.getState().rpm - CFG.engine.idleRpm) < 150, `rpm ${R.car.getState().rpm.toFixed(0)}`);
 });
@@ -739,7 +739,7 @@ test('ignition: spawns engine-off, key cranks to idle / shuts off; Low lugging +
     s = car.getState();
     check('key turn: cranks (starter rpm below idle, crank event)', s.hardcore.cranking && !s.engineOn && s.rpm > 50 && s.rpm < CFG.engine.idleRpm && ev(phys, 'crank').length === 1,
       `rpm ${s.rpm.toFixed(0)} after 0.3 s`);
-    run(phys, 1.2);
+    run(phys, CFG.hardcore.crankTime + 0.3);
     s = car.getState();
     check('catches after crankTime -> idle (start event)', s.engineOn && ev(phys, 'start').length === 1 && Math.abs(s.rpm - CFG.engine.idleRpm) < 120, `rpm ${s.rpm.toFixed(0)}`);
     car.controls.throttle = 1; run(phys, 2);
@@ -759,7 +759,7 @@ test('ignition: spawns engine-off, key cranks to idle / shuts off; Low lugging +
     car.controls.brake = 0;
     for (let k = 0; k < 3; k++) { car.controls.throttle = 0; run(phys, 0.4); car.controls.throttle = 1; run(phys, 0.4); }
     check('stalled: GAS taps never restart it', car.getState().stalled && !car.getState().engineOn && car.getState().engineTorque === 0);
-    car.controls.throttle = 0; car.controls.ignition++; run(phys, 1.5);
+    car.controls.throttle = 0; car.controls.ignition++; run(phys, CFG.hardcore.crankTime + 0.6);
     check('key crank restarts it (restart event)', car.getState().engineOn && ev(phys, 'restart').length === 1);
     car.controls.throttle = 0.6; run(phys, 4);
     check('restarted in Low: crawls, no new stall', car.getState().speed > 1 && ev(phys, 'stall').length === 1, `v ${n2(car.getState().speed)} m/s`);
@@ -805,7 +805,7 @@ test('ignition: spawns engine-off, key cranks to idle / shuts off; Low lugging +
     const { phys, car } = make(flat('rock'));
     car.hc.fuel = 1e-6; car.controls.throttle = 1; run(phys, 0.5);
     check('running dry kills the engine (stall + out-of-fuel)', car.getState().stalled && ev(phys, 'out-of-fuel').length === 1 && ev(phys, 'stall').some(x => x.cause === 'fuel'));
-    car.controls.ignition++; run(phys, 1.5);
+    car.controls.ignition++; run(phys, CFG.hardcore.crankTime + 0.6);
     check('dry: key cranks but no-start', !car.getState().engineOn && ev(phys, 'no-start').length === 1);
   }
 });
@@ -1128,7 +1128,7 @@ test('lint: every sfx file named in engine/audio.js exists (sfx/<category>/...)'
   check('no loose samples in sfx/ root', loose.length === 0, loose.join(','));
 });
 const AUDM = await import('../engine/audio.js'), FXMOD = await import('../engine/fx.js');
-test('audio lint: zone engine (pre-cut steady loops): files + loops.json f0, pitch follows rpm continuously, equal-power zones, roar by gas; Fango own idle + crank; ambient per biome', ['audio', 'lint'], check => {
+test('audio lint: zone engine (pre-cut steady loops): files + loops.json f0, pitch follows rpm continuously, equal-power zones, roar by gas x rpm; Fango own set only; limiter, pops, cranks, suspension rules; ambient per biome', ['audio', 'lint'], check => {
   const meta = JSON.parse(FS_.readFileSync(new URL('../sfx/engine/loops/loops.json', import.meta.url), 'utf8'));
   for (const [name, P] of Object.entries(AUDM.ENGINE_PROFILES)) {
     for (const e of [...(P.zones || []), ...(P.zoneRoar ? [P.zoneRoar] : []), ...(P.bank || []).filter(e => e[0].startsWith('engine/loops/'))]) {
@@ -1148,10 +1148,29 @@ test('audio lint: zone engine (pre-cut steady loops): files + loops.json f0, pit
   }
   check('note rises with rpm everywhere, <= 0.7 % per 10 rpm (continuous, no zone step)', mono && jump < 0.007, `max step ${(jump * 100).toFixed(2)} %`);
   check('zone crossfade is equal power (sum of gain^2 = 1)', ep < 1e-9, ep);
-  const lo = AUDM.zoneMix(Z, 4800, idle, red, 0.3, B.pitchExp).roar, hi = AUDM.zoneMix(Z, 4800, idle, red, 0.8, B.pitchExp).roar, mid = AUDM.zoneMix(Z, 4800, idle, red, 0.6, B.pitchExp).roar;
-  check('roar layer: none at 30 % gas, partial at 60 %, full from ~75 % (high rpm)', lo === 0 && mid > 0.2 && mid < 0.9 && hi > 0.99, `${lo} / ${mid.toFixed(2)} / ${hi.toFixed(2)}`);
-  const F = AUDM.profileFor('crawler05', JSON.parse(FS_.readFileSync(new URL('../vehicles/crawler05.json', import.meta.url), 'utf8')));
-  check('Fango (crawler05): own idle loop (new_idle.ogg cut) + new_crank_2.ogg with a CRANKS entry', F && F.bank[0][0] === 'engine/loops/fango_idle.ogg' && F.crank === 'engine/new_crank_2.ogg' && !!AUDM.CRANKS[F.crank]);
+  const K = AUDM.roarK, sweep = t => { let p = -1, ok = true; for (let r = 0; r <= 1; r += 0.02) { const k = K(t, r); if (k < p) ok = false; p = k; } return ok; };
+  check('roar = high gas AND high rpm: 0 at full gas below 45 % rpm, 0 at redline off the gas, rises with rpm, full at the limiter', K(1, 0.4) === 0 && K(0.4, 1) === 0 && K(1, 0.7) > 0.3 && K(1, 0.7) < 0.7 && K(1, 1) > 0.999 && sweep(1) && AUDM.zoneMix(Z, 1200, idle, red, 1, B.pitchExp).roar === 0, `${K(1, 0.7).toFixed(2)}`);
+  const L = AUDM.atLimiter;
+  check('limiter: only at the redline under gas (hysteresis), N at full free rev; never at part gas / below', L(1, 1, false) && !L(0.95, 1, false) && L(0.97, 1, false, true) && !L(1, 0.4, false) && L(0.92, 1, true) && !L(0.92, 0.8, true));
+  const VJ = id => JSON.parse(FS_.readFileSync(new URL(`../vehicles/${id}.json`, import.meta.url), 'utf8')), PF = id => AUDM.profileFor(id, VJ(id));
+  const F = PF('crawler05'), files = P => [...(P.zones || []), ...(P.zoneRoar ? [P.zoneRoar] : [])].map(e => e[0]).concat(P.crank);
+  check('Fango (crawler05): its own idle / rev / roar / crank only, all cut from fango_* takes, no pops', files(F).every(f => /fango/.test(f)) && files(F).filter(f => meta[f]).every(f => /clean\/fango_(idle|rev)/.test(meta[f].src)) && !F.pops && files(F).length === 4, files(F).join());
+  check('no loop is shared between rigs; pops only on the Buggy + Truggy', new Set(['crawler02', 'crawler03', 'crawler04', 'crawler05'].flatMap(id => PF(id).zones.map(z => z[0]))).size === ['crawler02', 'crawler03', 'crawler04', 'crawler05'].reduce((n, id) => n + PF(id).zones.length, 0)
+    && ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => PF(id).pops).join() === 'crawler03,crawler04');
+  for (const id of ['crawler02', 'crawler03', 'crawler04', 'crawler05']) {          // every loop audible in its zone plays near its own pitch
+    const P = PF(id), e = VJ(id).engine, z = P.zones.map(([, f, at]) => ({ f, at })); let lo = 9, hi = 0;
+    for (let rpm = e.idleRpm; rpm <= e.redlineRpm; rpm += 20) { const m = AUDM.zoneMix(z, rpm, e.idleRpm, e.redlineRpm, 1, P.pitchExp, P.voice.rate, P.voice.maxRate); m.gain.forEach((g, i) => { if (g > 0.5) { lo = Math.min(lo, m.rate[i]); hi = Math.max(hi, m.rate[i]); } }); }
+    check(`${id}: audible loops stay within rate 0.5-2.1`, lo >= 0.5 && hi <= 2.1, `${lo.toFixed(2)}-${hi.toFixed(2)}`);
+    const C = AUDM.CRANKS[P.crank], ct = VJ(id).hardcore.crankTime;
+    check(`${id}: crankTime 1-1.5 s, crank file has start < loop < catch`, ct >= 1 && ct <= 1.5 && C && C.start < C.loop[1] && C.loop[0] < C.loop[1] && C.loop[1] <= C.catch[0] + 1e-9, `${ct}`);
+  }
+  { const n = 48000, d = Float32Array.from({ length: n }, (_, i) => Math.sin(i / 20)), buf = { sampleRate: 48000, numberOfChannels: 1, length: n, getChannelData: () => d };
+    const c = AUDM.crankLoop({ createBuffer: (ch, len, sr) => { const o = new Float32Array(len); return { length: len, sampleRate: sr, duration: len / sr, getChannelData: () => o }; } }, buf, 0.4, 0.9), o = c.b.getChannelData(0);
+    check('held crank: plays the file unchanged up to the loop tail, loops at the FILE times, seamless wrap', o[1000] === d[1000] && Math.abs(c.loopStart - 0.4) < 1e-4 && Math.abs(c.loopEnd - 0.9) < 1e-4 && Math.abs(o[o.length - 1] - d[Math.round(0.4 * 48000) - 1]) < 0.03); }
+  const G = AUDM.groanDrive, H = AUDM.clinkHit;
+  check('suspension: groans need twist + motion, grow with load, silent airborne; clinks only above the rate threshold or on bottom-out, silent airborne; heavier = deeper',
+    G(0.4, 1, 1) > 0.4 && G(0.4, 0, 1) === 0 && G(0.05, 2, 1) === 0 && G(0.4, 1, 1.3) > G(0.4, 1, 1) && G(0.4, 1, 1, false) === 0
+    && H(3, 0.6, 0.5) === 0 && H(8, 0.6, 0.5) > 0 && H(2, 0.97, 0.9) >= 0.5 && H(8, 0.97, 0.9, false) === 0 && AUDM.suspPitch(2300) < AUDM.suspPitch(1400) && AUDM.suspPitch(900) > 1);
   for (const id of Object.keys(LEVELS_P2)) { const pal = (LEVELS_P2[id].scenery || {}).pal || 'forest';
     const A = AUDM.AMBIENT[pal]; check(`${id}: ambient biome '${pal}': wind 10-15 %, birds 20-25 % of engine, every 8-30 s`, A && A.wind >= 0.1 && A.wind <= 0.15 && A.birds >= 0.2 && A.birds <= 0.25 && A.every[0] >= 8 && A.every[1] <= 30); }
 });
@@ -1167,6 +1186,34 @@ test('fx lint: stall lurch (render only) -- running -> stalled kicks a nose-down
   for (let i = 0; i < 30; i++) K.step(J, 1 / 60);
   J.on = false; let k = 0; for (let i = 0; i < 60; i++) k = Math.max(k, Math.abs(K.step(J, 1 / 60).lurch));
   check('key-off: no lurch', k === 0, k);
+});
+test('fx lint: lamp level -- 1 running at any rpm, 65 % stalled, dips while cranking, flickers only while lugging toward a stall', ['fx', 'lint'], check => {
+  const L = FXMOD.lampLevel, v = (o, h = {}) => ({ engineOn: true, stalled: false, rpm: 900, ...o, hardcore: { lugStall: 0, cranking: false, ...h } });
+  const span = q => { let a = 9, b = -9; for (let t = 0; t < 4; t += 1 / 60) { const k = L(q, t); a = Math.min(a, k); b = Math.max(b, k); } return [a, b]; };
+  check('running: exactly 1 at every rpm', [700, 900, 3000, 6000].every(rpm => { const [a, b] = span(v({ rpm })); return a === 1 && b === 1; }));
+  check('stalled 0.65, key off 0', L(v({ engineOn: false, stalled: true }), 1) === 0.65 && L(v({ engineOn: false }), 1) === 0);
+  const c = span(v({ engineOn: false, stalled: true }, { cranking: true })), g = span(v({}, { lugStall: 0.6 })), g0 = span(v({}, { lugStall: 0.05 }));
+  check('cranking: below the stall level, pulsing', c[1] < 0.65 && c[1] - c[0] > 0.1, c.join(' - '));
+  check('lugging: subtle flicker (dips <= 30 %), none below the lug threshold', g[0] >= 0.7 && g[1] - g[0] > 0.1 && g0[0] === 1, g.join(' - '));
+});
+test('key + spawn: the key must be held crankTime to start (early release = short crank, no start, latched for bots); spawn in N holds on a 20° slope until the first gas in gear; N picked later rolls', ['drivetrain', 'smoke'], check => {
+  const D = Math.PI / 180, bad = [];
+  for (const [id, cfg] of Object.entries(VEHICLES)) {
+    const phys = new PhysicsWorld(flat()), car = new Vehicle(phys, cfg, { x: 0, y: 0 }), c = car.controls, T = cfg.hardcore.crankTime; run(phys, 0.3);
+    const ev = t => phys.events.splice(0).filter(e => e.type === t).length;
+    c.keyHeld = true; c.ignition++; run(phys, 0.5 * T); c.keyHeld = false; run(phys, 2);
+    if (car.getState().engineOn || car.getState().hardcore.cranking || phys.events.filter(e => e.type === 'crank-abort').length !== 1) bad.push(`${id}: early release`);
+    ev(''); c.keyHeld = true; c.ignition++; let t = 0; run(phys, 3, i => { t = i / SPS; return !car.getState().engineOn; });
+    if (Math.abs(t - T) > 0.05) bad.push(`${id}: caught after ${n2(t)} s, want ${T}`);
+    run(phys, 1); if (!car.getState().engineOn) bad.push(`${id}: still holding the key shut it off`);
+  }
+  for (const [id, cfg] of Object.entries(VEHICLES)) {
+    const tn = Math.tan(20 * D), x = SLOPE_X0 + 20, phys = new PhysicsWorld(slope(20)), car = new Vehicle(phys, cfg, { x, y: (x - SLOPE_X0) * tn, angle: 20 * D }), c = car.controls;
+    c.gate = 'N'; run(phys, 1); const x0 = car.getState().x; c.ignition++; run(phys, 2.5); c.throttle = 0.6; run(phys, 1); const rev = car.getState().rpm; c.throttle = 0; run(phys, 0.5); c.gate = 'L'; run(phys, 2);
+    const d = car.getState().x - x0; c.gate = 'N'; run(phys, 2); const roll = car.getState().x - x0;
+    if (Math.abs(d) > 0.03 || rev < 1.5 * cfg.engine.idleRpm || roll > -0.5) bad.push(`${id}: held ${n3(d)} m, rev ${n2(rev)}, N later ${n2(roll)} m`);
+  }
+  check('held key starts, early release does not; N spawn holds', !bad.length, bad.join('; '));
 });
 test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels)', ['content', 'lint'], check => {
   const base = new URL('../assets/gl/', import.meta.url), man = JSON.parse(FS_.readFileSync(new URL('manifest.json', base), 'utf8'));
@@ -1648,7 +1695,7 @@ test('winch slack take-up: slack reels ~3x the loaded speed, eases down with no 
   check('re-attach keeps the paid-out line (slack stays slack)', W.length >= dNow + 1.95, `${n2(W.length)} m vs span ${n2(dNow)} m`);
 });
 
-test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the rope alone in 20-40 s; gas helps (no snap from gas); a rope off the heading pulls x cos (slower, no snap); only a shock load snaps it; > maxLength never hooks', ['winch', 'full'], check => {
+test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the rope alone in 20-55 s; gas helps (no snap from gas); a rope off the heading pulls x cos (slower, no snap); only a shock load snaps it; > maxLength never hooks', ['winch', 'full'], check => {
   const W = 20, H = 1.8, run1 = H / Math.tan(55 * Math.PI / 180), top = W + run1;
   const lvl = { ground: [{ surface: 'rock', points: [[-200, 0], [W, 0], [top, H], [W + 200, H]] }], anchors: [{ x: top + 7, y: H + 0.6 }] };
   const OLD = { crawler01: 24000, crawler02: 36000, crawler03: 20000, crawler04: 22000, crawler05: 27000 };
@@ -1672,7 +1719,7 @@ test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the ro
   };
   const a = go(0), b = go(0.3), c = go(1), d = go(0, 0.5);
   const f = o => `${o.t ? n2(o.t) + ' s' : 'no pass'}${o.snap ? ' SNAP' : ''}`;
-  check('winch only (no gas): attaches, climbs past the wall top in 20-40 s, rope intact', a.att && a.t >= 20 && a.t <= 40 && !a.snap, f(a));
+  check('winch only (no gas): attaches, climbs past the wall top in 20-55 s (far-edge rope angle), rope intact', a.att && a.t >= 20 && a.t <= 55 && !a.snap, f(a));
   check('winch + gas 0.3 / full gas: faster, no snap (gas never snaps the rope by itself)', b.t != null && b.t < a.t && !b.snap && !c.snap, `0.3 ${f(b)}, full ${f(c)}`);
   check('rope ~29° off the heading (yaw 0.5 rad): pull x cos (<= 0.9), slower than straight, no snap', !d.snap && d.k < 0.9 && (d.t == null || d.t > a.t), `${f(d)}, pullK ${n2(d.k)}`);
   check('no gas / angle snap keys left (TUNING.winch gone)', !TUNING.winch);   // slack take-up lives in TUNING.winchSlack
@@ -2779,7 +2826,7 @@ test('tilt: gravity roll is screen-relative, recline-independent, either landsca
 const FX = await import('../engine/fx.js');
 const HUD_M = await import('../engine/hud.js');
 const P3 = (() => {   // renderer on a stub canvas (no DOM in node): pool / impact / squash logic only
-  const noop = () => {}, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : (k === 'measureText' ? () => ({ width: 10 }) : /Gradient/.test(k) ? () => ({ addColorStop: noop }) : noop), set: (t, k, v) => { t[k] = v; return true; } });
+  const noop = () => {}, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : (k === 'measureText' ? () => ({ width: 10 }) : k === 'createImageData' ? (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) : /Gradient/.test(k) ? () => ({ addColorStop: noop }) : noop), set: (t, k, v) => { t[k] = v; return true; } });
   return { noop, ctx, cv: { getContext: () => ctx, width: 800, height: 400, style: {}, getBoundingClientRect: () => ({ width: 800, height: 400 }), addEventListener: noop } };
 })();
 if (isNode) Object.assign(globalThis, { window: globalThis, devicePixelRatio: 1, document: { createElement: () => ({ getContext: () => P3.ctx, width: 8, height: 8, style: {} }), documentElement: { clientWidth: 800 } } });
@@ -3230,7 +3277,7 @@ test('winch rope bends: over a ledge crest and over an obstacle (wood log, bould
     check(`${cs.name}: the pull leaves the truck above the straight chord (it runs up over the bend)`, P.uy > chordUy + 0.02, `pull uy ${n3(P.uy)} vs chord ${n3(chordUy)}`);
     // rope only (a log taller than ~ the tyre radius: winch + gas 0.4): reels the truck over, never snaps
     let t = null, Tmax = 0; car.controls.throttle = cs.gas || 0;
-    run(phys, 45, i => { Tmax = Math.max(Tmax, wn.tension); if (wn.broken) return false; const s = car.getState(); if (Math.min(...s.wheels.map(w => w.x)) > cs.past) { t = (i + 1) * FIXED_DT; return false; } });
+    run(phys, 60, i => { Tmax = Math.max(Tmax, wn.tension); if (wn.broken) return false; const s = car.getState(); if (Math.min(...s.wheels.map(w => w.x)) > cs.past) { t = (i + 1) * FIXED_DT; return false; } });
     rows.push(`${cs.name} ${t ? n2(t) + ' s' : 'no pass'}${wn.broken ? ' SNAP' : ''} Tmax ${n2(Tmax / 1000)} kN`);
     check(`${cs.name}: the winch (${cs.gas ? 'gas ' + cs.gas : 'rope only'}) gets every wheel past it, no snap`, t != null && !wn.broken, rows.at(-1));
   }
@@ -3445,8 +3492,27 @@ test('crawl yaw: below ~4 km/h the heading may reach 30° (35° walking pace, se
   check('draws at +-30° without errors; the right-side tyres stay the near side (the ~49° far-side flip is past the cap)',
     out.every(o => !o.err) && out.every(o => !o.farNear), out.map(o => `${o.yw}: ${o.err ? o.err.message : 'ok'} right-side far ${o.farNear}`).join(', '));
 });
-// ---- walking-pace yaw: slowYaw (35°) below ~1.5 km/h, back to 30° by ~4 km/h, every rig -------------------------------------
-test('walking-pace yaw: every rig at full lock below ~1.5 km/h reaches the slowYaw cap (35°) with no tyre / chassis in the ground (physics lanes + the drawn body pose), lanes and wall shelves respected, deterministic; speeding up eases back inside the cap; turning away from a boulder clears it', ['steering', 'full'], check => {
+test('winch angle + yaw band: pull efficiency uses the far-edge rope row (ropeRowZ) like the drawn rope; L- at ~3 km/h (no brake) reaches 35°; canvas truck frame = bodyPoint', ['steering', 'smoke'], check => {
+  const { phys, car } = make({ ...flat('rock'), anchors: [{ x: 12, y: 1 }] }, { x: 0, y: 0 }), zA = TRAILMOD.ropeRowZ(TRAIL), bad = [];
+  for (const [dx, z, yaw] of [[12, 0, 0], [6, 1.2, 0.3], [6, -1.2, -0.3], [5, 0, -0.4], [0.3, 0, 0]]) {
+    car.z = z; car.yaw = yaw; car._lateralSync(); const m = car.winch.mountWorld(); car.winch.attach({ x: m.x + dx, y: 1 }); car._winchAngle();
+    const mz = z + Math.sin(yaw) * (car.cfg.winch.mount[0] - car._rearLx), w = Math.max(0, Math.cos(Math.atan2(zA - mz, Math.max(dx, Math.abs(zA - mz) / Math.tan(25 * Math.PI / 180))) - yaw));
+    if (Math.abs(car.winch.pullK - w) > 1e-6) bad.push(`dx ${dx} z ${z} yaw ${yaw}: ${n3(car.winch.pullK)} want ${n3(w)}`); car.winch.detach();
+  }
+  check('pullK = cos(angle to the far-edge row)', zA < -2 && !bad.length, bad.join('; '));
+  const S = car.steerCfg, D = Math.PI / 180, q = make(flat('rock'), { x: 0, y: 0, z: -1.2 }, VEHICLES.crawler01); run(q.phys, 0.5); shiftTo(q.car, 'L-');
+  Object.assign(q.car.controls, { range: 'L-', throttle: 0.4, steer: 1, fourWD: true }); let ym = 0, vm = 0;
+  run(q.phys, 12, () => { const s = q.car.getState(); ym = Math.max(ym, s.yaw); if (s.yaw > 34 * D) vm = Math.max(vm, Math.abs(s.speed) * 3.6); return s.z < 1.5; });
+  check('band: 35° to 3.5 km/h, 30° at 6 km/h; unbraked L- crawl reaches > 34°', Math.abs(S.slowV0 * 3.6 - 3.5) < 1e-9 && Math.abs(S.slowV1 * 3.6 - 6) < 1e-9 && S.crawlV0 >= S.slowV1 - 1e-9 && ym > 34 * D && vm > 2.5, `${n2(ym / D)}°, held to ${n2(vm)} km/h`);
+  const C30 = Math.cos(Math.PI / 6); let T = null, e = 0; const R = Object.assign(Object.create(Object.getPrototypeOf(P3R)), { _z() {}, ctx: { transform: (...a) => { T = a; } }, _fdt: 0 });
+  for (const angle of [0, 0.4, -0.5]) for (const yaw of [0, 0.6, -0.6]) for (const roll of [0, 0.3]) {
+    const v = { x: 5, y: 2, z: -0.7, yaw, roll, rollDy: roll ? -0.2 : 0, angle, bodyRoll: 0, wheels: [] }, ca = Math.cos(angle), sa = Math.sin(angle); R._truckFrame(v);
+    for (const [lx, ly, lz] of [[1, 0.5, 0.8], [-1.4, -0.3, -0.9]]) { R._tz(lz); const X = v.x + lx * ca - ly * sa, Y = v.y + lx * sa + ly * ca, P = RM.bodyPoint(v, lx, ly, lz); e = Math.max(e, Math.abs(T[0] * X + T[2] * Y + T[4] - P[0] - P[2] * C30), Math.abs(T[1] * X + T[3] * Y + T[5] - P[1] + P[2] * 0.5)); }
+  }
+  check('canvas truck frame = the physics body plane (GL pose)', e < 1e-9, e);
+});
+// ---- walking-pace yaw: slowYaw (35°) below ~3.5 km/h, back to 30° by ~6 km/h, every rig -------------------------------------
+test('walking-pace yaw: every rig at full lock below ~3.5 km/h reaches the slowYaw cap (35°) with no tyre / chassis in the ground (physics lanes + the drawn body pose), lanes and wall shelves respected, deterministic; speeding up eases back inside the cap; turning away from a boulder clears it', ['steering', 'full'], check => {
   const RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id)), rows = [], bad = [];
   const D = Math.PI / 180, T = TRAIL;
   // signed distance from a wheel centre to its own lane chain (planck: the collider it rests on), minus the radius = penetration
@@ -3861,7 +3927,7 @@ test('lip crossing: crawling slowly over the edge lip, the tyre height moves < 5
           const w = car.wheels[wi], o = st.wheels[wi], Q = rh[j];
           if (!on(w)) { Q.length = 0; return; }
           const X = o.hx + o.lz * t.Dx, Y = o.hy + o.lz * t.Dy;
-          Q.push(t.b * X + Y - t.b * t.xc - t.zc * S30 + t.dy); const n = Q.length;
+          Q.push(t.yA + t.m[3] * (X - t.xc) + t.m[4] * (Y - t.yA) - t.zc * S30 + t.dy); const n = Q.length;
           if (n >= 2) m.ren = Math.max(m.ren, Math.abs(Q[n - 1] - Q[n - 2]));
           if (n >= 3) m.ren2 = Math.max(m.ren2, Math.abs(Q[n - 1] - 2 * Q[n - 2] + Q[n - 3]));
         });

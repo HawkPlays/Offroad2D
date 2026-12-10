@@ -85,7 +85,7 @@ export function scoreRun({ time, par, burned, fuel = 1, tank = 1, fuelRef, damag
  * @returns { state, resetControls(), update(vehicleState), toast(text), hint(text, ms?), showFinish(run), hideFinish(),
  *            pause(open?), paused, ui, dodge {top, right} (left-cluster box, CSS px, for the debug overlay), destroy() }
  *   state = { gas, brake (0..1 analog: touch slide / key = 1), winch, left, right (0|1 momentary), steer (-1..1: wheel angle + right - left), reverse, fourWD, lockF, lockR, range, low,
- *             ignition (key-turn counter: tap KEY / key K; each change = one turn -> vehicle cranks an off engine / shuts a running one),
+ *             ignition (key-turn counter: KEY / key K; each change = one turn -> vehicle cranks an off engine / shuts a running one), keyHeld (key down: cranking goes on),
  *             debug, mute (pause-panel switches, keys G / M), cam ('2.5D'|'2D', key C; steering switches to 2.5D) }
  */
 export function createHud(root, handlers = {}) {
@@ -340,7 +340,7 @@ export function createHud(root, handlers = {}) {
   on(shifter, 'pointerup', shUp); on(shifter, 'pointercancel', shUp); on(shifter, 'lostpointercapture', shUp);
   on(window, 'resize', () => requestAnimationFrame(() => { if (!drag) knobTo(state.gate); }));   // vmin-sized gate: re-measure
   let committed = null;                                   // last v.gate seen by update() (null = fresh run: no commit haptic)
-  // IGNITION KEY (left of 4WD): tap / key K = one key turn (state.ignition++): engine off or stalled -> crank, running -> shut off.
+  // IGNITION KEY (left of 4WD): press / key K = one key turn (state.ignition++): off or stalled -> cranks while HELD, running -> shut off.
   // update() sets .off (pulsing amber: engine off / stalled), .crank (key turned, starter running) or .run (green); icon only.
   const keyBtn = els.ignition = mk('btn key off', '', zones.bc);
   zones.bc.insertBefore(keyBtn, zones.bc.firstChild);
@@ -353,13 +353,21 @@ export function createHud(root, handlers = {}) {
     + '<g class="key-ico"><path d="M18.3 7.4h3.4a3.1 3.1 0 0 1 3.1 3.1v3.8a3.1 3.1 0 0 1-3.1 3.1v1.3h.9v1.3h-.9v1.5h-1.2l1.2 1.4v1.5h-1.2l1.2 1.4v1.5h-1.2l1.2 1.4v1.8l-1.7 2.1-1.7-1.5V20h-.9v-1.3h.9v-1.3a3.1 3.1 0 0 1-3.1-3.1v-3.8a3.1 3.1 0 0 1 3.1-3.1z"/>'
     + '<circle class="key-hole" cx="20" cy="11.4" r="1.7"/><path class="key-grip" d="M19.6 21.2v8.6"/></g></svg>';
   let keyMode = 'off';
+  // HOLD to crank: state.keyHeld while the button / K is down; letting go before the engine catches aborts the crank (vehicle)
+  let keyPid = null;
+  const keyUp = () => { keyPid = null; state.keyHeld = false; };
   const turnKey = () => {
-    state.ignition = (state.ignition | 0) + 1;
+    state.ignition = (state.ignition | 0) + 1; state.keyHeld = true;
     keyBtn.classList.remove('turn'); void keyBtn.offsetWidth; keyBtn.classList.add('turn');
     shiftHook('key', { n: state.ignition, mode: keyMode });
-    buzz('toggle'); tutUsed('key');
+    buzz('toggle');
   };
-  on(keyBtn, 'pointerdown', e => { e.preventDefault(); turnKey(); });
+  on(keyBtn, 'pointerdown', e => {
+    e.preventDefault(); if (keyPid !== null) return;
+    keyPid = e.pointerId; try { keyBtn.setPointerCapture(keyPid); } catch (_) { /* synthetic pointers */ }
+    turnKey();
+  });
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) on(keyBtn, t, e => { if (e.pointerId === keyPid) keyUp(); });
   // level control locks -> DOM (dim classes) + state (a locked control that is engaged is forced off: safety at load)
   const lockEls = id => id === '4wd' ? [els.fourWD] : id === 'winch' ? [els.winch] : id === 'lockF' || id === 'lockR' ? [locks] : [shifter];
   function syncLockUi() {
@@ -376,7 +384,7 @@ export function createHud(root, handlers = {}) {
   // fresh run / new truck: 2WD, lockers open, range H, engine-off key, pause panel closed; DOM classes synced immediately (sync ring cleared).
   // DEBUG / MUTE / CAM / sizes are settings and survive runs.
   const resetControls = () => {
-    state.ignition = 0;
+    state.ignition = 0; state.keyHeld = false; keyPid = null;
     for (const t of TOGGLES) { state[t.id] = false; els[t.id].classList.remove('on', 'pending', 'blink'); }
     state.lockF = state.lockR = false; syncLocks(); locks.classList.remove('nof');
     shifter.classList.remove('sync');
@@ -715,7 +723,7 @@ export function createHud(root, handlers = {}) {
   for (const m of MOMENTARY) held[m.id] = new Set();
   const keyPress = (id, down) => { if (pedals[id]) setPedal(id, 'key', down ? 1 : 0); else press(id, down, 'key'); };
   const keyHold = (id, code, down) => { const h = held[id]; down ? h.add(code) : h.delete(code); keyPress(id, h.size > 0); };
-  const releaseKeys = () => { for (const m of MOMENTARY) { held[m.id].clear(); keyPress(m.id, false); } setHorn('key', false); };
+  const releaseKeys = () => { for (const m of MOMENTARY) { held[m.id].clear(); keyPress(m.id, false); } setHorn('key', false); keyUp(); };
   const drawPedal = (id, val) => {
     const u = pedalUi[id], x = Math.round(Math.min(1, Math.max(0, +val || 0)) * 100) / 100;
     if (x !== u.v) { u.v = x; u.fill.style.transform = `scaleY(${x})`; }
@@ -952,7 +960,7 @@ export function createHud(root, handlers = {}) {
   const tTime = ftile('time', 'clock', 'time'), tFuel = ftile('fuel', 'pump', 'fuel left'), tDmg = ftile('dmg', 'wrench', 'damage'), tCans = ftile('cans', 'can', 'jerry cans');
   const fScore = mk('fin-score', '', fp);
   mk('sc-l', '', fScore);
-  const scV = mk('sc-v', '', fScore), scStars = mk('sc-stars', '', fScore), scB = mk('sc-b', '', fScore);
+  const scV = mk('sc-v', '', fScore), scBox = mk('sc-box', '', fScore), scStars = mk('sc-stars', '', scBox), scTicks = mk('sc-ticks', '', scBox), scB = mk('sc-b', '', fScore);
   const finishBtns = mk('fin-btns', '', fp);
   const again = mk('fin-go', '   ', finishBtns);
   again.dataset.glyph = 'reset'; again.setAttribute('role', 'button'); again.setAttribute('aria-label', 'play again (Enter)');
@@ -1036,6 +1044,7 @@ export function createHud(root, handlers = {}) {
   on(window, 'keyup', e => {
     if (e.code === 'KeyH') setHorn('key', false);
     if (e.code === 'KeyT') act.key('KeyT', false, false);
+    if (e.code === 'KeyK' || e.code === 'KeyI') keyUp();
     if (e.key === 'Meta' || e.key === 'OS') { releaseKeys(); return; }
     const mom = momOf(e.code);
     if (mom) keyHold(mom.id, e.code, false);
@@ -1158,12 +1167,12 @@ export function createHud(root, handlers = {}) {
           + ((h.body || 0) > 0.5 || h.misfire ? 'eng ' : '');
         if (lk !== lampKey) { lampKey = lk; for (const k in lamp) lamp[k].classList.toggle('on', lk.includes(k + ' ') || (k === 'oil' && lk.includes('oilhot'))); lamp.oil.classList.toggle('hot', lk.includes('oilhot')); }
         if (mode !== keyMode) {
-          if (keyMode === 'crank' && mode === 'run') sweepT0 = performance.now();   // engine caught: dash self-test sweep
+          if (keyMode === 'crank' && mode === 'run') { sweepT0 = performance.now(); tutUsed('key'); }   // engine caught: dash self-test sweep, the KEY glow is done
           keyMode = mode;
           keyBtn.classList.toggle('off', mode === 'off'); keyBtn.classList.toggle('crank', mode === 'crank'); keyBtn.classList.toggle('run', mode === 'run');
           keyBtn.classList.toggle('fail', mode === 'fail');
           keyBtn.classList.toggle('stalled', !!h.stalled);
-          keyBtn.title = mode === 'crank' ? 'cranking' : mode === 'fail' ? 'did not start: turn the key again (K)' : mode === 'off' ? 'start engine (K)' : 'stop engine (K)';
+          keyBtn.title = mode === 'crank' ? 'cranking' : mode === 'fail' ? 'did not start: hold the key again (K)' : mode === 'off' ? 'hold to start (K)' : 'stop engine (K)';
         }
       }
     },
@@ -1220,11 +1229,13 @@ export function createHud(root, handlers = {}) {
       scStars.textContent = ''; scStars.dataset.n = sc.stars;
       starT.forEach(clearTimeout); starT.length = 0;
       for (let i = 0; i < 3; i++) {
-        const got = earned ? !!earned[i] : i < sc.stars;
+        const got = i < sc.stars;                                              // filled left to right by COUNT; which goals = the ticks below
         const st = mk('st' + (got ? ' on' : ''), got ? '★' : '☆', scStars, 'span');
         st.style.setProperty('--i', i);
         if (!fail && got) starT.push(setTimeout(() => buzz('star'), 380 + 260 * i));
       }
+      // category ticks under the stars: finish / fuel / par, green + check when earned, dim when not
+      scTicks.innerHTML = !fail && earned ? ['flag', 'pump', 'clock'].map((ic, i) => `<span class="tk${earned[i] ? ' on' : ''}" aria-label="${['finish', 'fuel', 'par time'][i]}${earned[i] ? ' earned' : ' missed'}">${svg(ic)}${earned[i] ? svg('check', 'ck') : ''}</span>`).join('') : '';
       scB.innerHTML = [['clock', sc.time], ['pump', sc.fuel], ['wrench', sc.condition]].map(([ic, n]) => `<span>${svg(ic)}${n}</span>`).join('');
       fNext.classList.toggle('dis', !run.hasNext);
       finishEl.classList.add('show');
@@ -1259,6 +1270,8 @@ export function createHud(root, handlers = {}) {
       syncLockUi();
     },
     get locked() { return [...locked]; },
+    /** Run start: the shifter rests in N when the level leaves it unlocked (no H-gate slot locked), else in H. Returns the slot. */
+    startGate() { setGate(SLOTS.some(isLk) ? 'H' : 'N', true); return state.gate; },
     /** Checkpoint respawn: set the drive selection exactly (4WD, lockers, H-gate slot), quietly (no sound / haptic). */
     setDrive({ fourWD = false, lockF = false, lockR = false, gate = 'H' } = {}) {
       state.fourWD = !!fourWD; els.fourWD.classList.toggle('on', state.fourWD);

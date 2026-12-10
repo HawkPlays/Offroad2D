@@ -294,7 +294,10 @@ export const TUNING = {
       idleSmoke: 0.014, refTorque: 400, sizeMin: 0.75, sizeMax: 1.35, idleFade: 1.6, idleMoving: 0.45, crankMul: 1.6,
       // stall cue (render only): fore-aft lurch = the drawn body pitches nose-down by ~stallDeg, then rocks back (spring stallHz / stallZeta);
       // stallLamp = headlight level while stalled (key off = 0)
-      stallDeg: 2.2, stallHz: 2.4, stallZeta: 0.32, stallLamp: 0.7 },
+      stallDeg: 2.2, stallHz: 2.4, stallZeta: 0.32, stallLamp: 0.65,
+      // starter draw: lamps at crankLamp while cranking, sagging crankDip more on each compression pulse (crankHz); lugging toward a
+      // stall (hc.lug past lugFrom .. lugFull) the lamps flicker down by up to lugFlick (fx.js lampLevel; 0 at any rpm without lug)
+      crankLamp: 0.5, crankDip: 0.16, crankHz: 5, lugFrom: 0.08, lugFull: 0.6, lugFlick: 0.28 },
     //   sound   impact voicing (fx.js createImpactVoicer -> audio.impact): `v[cls]` = 5 variants of layers [take, gain ×, rate, lowpass Hz (0 = by strength), start s, max s];
     //           picked at random (never the same twice in a row), rate × (1 ± pitch); `under[mat]` = the ground layer by surface (rock / dirt / mud);
     //           `cool` = per-class cooldown s; cluster: after `n` impacts inside `window` s the next ones play at `mul`; `gain` = [quiet, loud] peak per class;

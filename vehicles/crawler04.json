@@ -42,6 +42,6 @@
     "mount": [2.15, 0.2], "maxLength": 17, "minLength": 0.8, "reelSpeed": 0.55,
     "maxPull": 27500, "breakTension": 36000, "stiffness": 210000, "damping": 13000
   },
-  "hardcore": { "bogAngle": 20, "tcStallRpm": 2300, "lockSpeed": 5.5, "transGain": 0.25, "transSteepGain": 1.8 },
+  "hardcore": { "crankTime": 1.5, "bogAngle": 20, "tcStallRpm": 2300, "lockSpeed": 5.5, "transGain": 0.25, "transSteepGain": 1.8 },
   "fuel": {"tank": 0.75}
 }

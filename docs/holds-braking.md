@@ -5,6 +5,7 @@ Split from drivetrain.md (gears, shifting, API there).
 - Engine braking: one rpm-drag model for every gear (`TUNING.engDrag`, below). Flat `brakeG` × weight (0.25/0.18/0.10/0.04 g) only when braked / held uphill; dead engine `brakeG` ×3.
 - Gas-off holds (`TUNING.hold`, every gear but N, `vehicle._preStep` `holdOn`; the winch never changes gear, clutch, brake or hold): a virtual brake pedal `brake` 0.6 (stiction included) while the gas is off in
   - start hold: after a key start (crank catch / restart) until the first gas; `startEngine()` (tests) does not latch it.
+  - spawn hold: a run starting in N (`hud.startGate`: the level locks no H-gate slot; else H) is held on any grade until the first gear, then the start hold carries on to the first gas (`_spawnHold`). N picked later rolls free.
   - flat hold: chassis grade < `flatDeg` 4° (`flatHyst` 0.3): brakes hold, idle creep off. At ≥ 4° the rpm engine braking is unchanged (descents roll).
   - edge hold: any tyre's tread edge past the rim (`|z| + _hwT() > TRAIL.rim`): the truck stays; the fall rule (CoM 6 cm past the rim) is unchanged. Gas releases every hold; brake input works as before. Tests 'gas-off holds', 'L- descent'.
 - Static holds (`TUNING.stiction`, near-zero speed, below `vStatic` 0.15 m/s tread, smoothstep): stopped on a slope it stays put (test 'slope hold': all rigs, 10/20/30°, ≤ 2 cm in 10 s).

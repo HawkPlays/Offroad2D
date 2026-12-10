@@ -36,12 +36,102 @@
   "rmsDb": -8.81
  },
  "engine/loops/fango_idle.ogg": {
-  "src": "engine/new_idle.ogg",
-  "a": 1.97,
-  "b": 2.7359,
-  "dur": 0.7659,
-  "f0": 60.13,
-  "match": 0.541,
-  "rmsDb": -16.17
+  "src": "engine/clean/fango_idle.ogg",
+  "a": 0.486,
+  "b": 0.9737,
+  "dur": 0.4877,
+  "f0": 113.09,
+  "match": 0.921,
+  "rmsDb": -16
+ },
+ "engine/loops/fango_rev.ogg": {
+  "src": "engine/clean/fango_rev.ogg",
+  "a": 0.07,
+  "b": 0.5171,
+  "dur": 0.4471,
+  "f0": 268.63,
+  "match": 0.796,
+  "rmsDb": -16
+ },
+ "engine/loops/fango_roar.ogg": {
+  "src": "engine/clean/fango_rev.ogg",
+  "a": 0.3,
+  "b": 0.7486,
+  "dur": 0.4486,
+  "f0": 267.69,
+  "match": 0.624,
+  "rmsDb": -13
+ },
+ "engine/loops/buggy_idle.ogg": {
+  "src": "engine/new_idle2.ogg",
+  "a": 0.275,
+  "b": 0.8072,
+  "dur": 0.5322,
+  "f0": 60.19,
+  "match": 0.833,
+  "rmsDb": -14
+ },
+ "engine/loops/buggy_mid1.ogg": {
+  "src": "engine/new_rev.mp3",
+  "a": 3.2,
+  "b": 3.44,
+  "dur": 2.4,
+  "f0": 90.5,
+  "stitched": true,
+  "rmsDb": -14
+ },
+ "engine/loops/buggy_mid2.ogg": {
+  "src": "engine/new_rev.mp3",
+  "a": 4.9,
+  "b": 5.2,
+  "dur": 2.4,
+  "f0": 141.83,
+  "stitched": true,
+  "rmsDb": -14
+ },
+ "engine/loops/buggy_rev.ogg": {
+  "src": "engine/new_rev.ogg",
+  "a": 0.05,
+  "b": 0.32,
+  "dur": 2.4,
+  "f0": 193.42,
+  "stitched": true,
+  "rmsDb": -14
+ },
+ "engine/loops/buggy_roar.ogg": {
+  "src": "engine/new_rev.ogg",
+  "a": 0.05,
+  "b": 0.32,
+  "dur": 1.7,
+  "f0": 193.42,
+  "stitched": true,
+  "rmsDb": -12
+ },
+ "engine/loops/bogger_idle.ogg": {
+  "src": "engine/v8_dodge_chrgr_idle2.ogg",
+  "a": 0.1,
+  "b": 0.5977,
+  "dur": 0.4977,
+  "f0": 48,
+  "match": 0.893,
+  "rmsDb": -13
+ },
+ "engine/loops/bogger_rev.ogg": {
+  "src": "engine/v8_dodge_chrgr_rev.ogg",
+  "a": 0,
+  "b": 0.21,
+  "dur": 2.4,
+  "f0": 148,
+  "stitched": true,
+  "rmsDb": -13
+ },
+ "engine/loops/bogger_roar.ogg": {
+  "src": "engine/v8_dodge_chrgr_rev.ogg",
+  "a": 0,
+  "b": 0.21,
+  "dur": 1.7,
+  "f0": 148,
+  "stitched": true,
+  "rmsDb": -11
  }
 }

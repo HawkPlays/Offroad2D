@@ -48,12 +48,12 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - Rope path (physics `Winch.path`, `PhysicsWorld.ropeTop`; shared `trail.js ropeHull`, `TUNING.rope`): the drawn rope's taut hull over the ground / edge / logs / polygons on the straight plan-view line (truck z -> `ropeRowZ`). Rope length = path length (attach sets it); the pull on the truck runs along the path's segment at the mount (up over a crest / log / boulder), on an anchor body along its own end segment. Test 'winch rope bends'.
 - Pull `maxPull` (stall), reel `reelSpeed` × (1 − tension/maxPull), `maxLength` (no hook-up beyond), `breakTension`. Jeep 30 kN / 0.4 m/s; every rig ×1.25 of its old pull, reel ×0.45 (Bogger 45, Buggy 25, Truggy 27.5, Fango 33.75 kN).
 - Slack take-up (`TUNING.winchSlack`): no load → reel ×3, easing to the loaded speed over the last 0.5 m of slack and as tension builds (no shock). Re-attaching to the same anchor keeps the paid-out line.
-- Rope angle (`_winchAngle`): `pullK` = cos(rope angle off the heading, plan view: anchor at z 0 vs the bumper's z) → the motor stalls at maxPull × pullK. A bad angle is slow, never a snap.
+- Rope angle (`_winchAngle`): `pullK` = cos(rope angle off the heading, plan view: anchor at `ropeRowZ`, the far-edge row of the drawn + physics rope, vs the bumper's z; the offset's share of the angle is capped at 25° within ~5.5 m, else the taut rope pins an arrived truck) → the motor stalls at maxPull × pullK. A bad angle is slow, never a snap.
 - Only shock loading snaps the rope (tension > `breakTension`, event `winch-break`): e.g. driving ahead of the line makes slack, then a jerk. Gas and angle never snap it.
-- Test 'winch wall': 55° × 1.8 m wall, Jeep rope-only ~25 s, + gas faster, 29° side pull slower; no snaps.
+- Test 'winch wall': 55° × 1.8 m wall, Jeep rope-only ~48 s with the anchor 7 m past the crest (~41 s at 10 m; near its stall pull, so a few % of angle loss costs a lot), + gas faster, 29° side pull slower; no snaps.
 
 ## Ignition
-- Engine OFF on spawn/`reset()` (`hc.off`). Key = `controls.ignition` counter change / `ignition()` → crank `crankTime` 0.9 s → run (`start`/`restart`; dry → `no-start`). Running → `shutdown`.
+- Engine OFF on spawn/`reset()` (`hc.off`). Key = `controls.ignition` counter change / `ignition()` → crank `crankTime` (per rig, 1–1.5 s, from its crank recording; vehicle JSON `hardcore`) → run (`start`/`restart`; dry → `no-start`). Running → `shutdown`. The key is HELD to crank: `controls.keyHeld === false` after ≥ `crankMin` 0.2 s aborts (`crank-abort`, no start); undefined (tests / bots) = held. Test 'key + spawn'.
 - Hard starts are MANUAL: bad = max(body, 0.8·engine heat, hot) ≥ 0.15 → the first key turn rolls `hc.startFails` 1..`crankFails` 2 failing turns. Each: crankTime + `crankFailTime` 0.75 s, one `crank-cough`, then `no-start` {cause 'stumble'}, no toast.
 - Any failed turn sets `hc.noStart` → HUD KEY red until the next turn. Overheated: a catching turn may still not fire (≤ `hotNoStart`, cause 'hot').
 - Deterministic per key turn (`_crankN`). `startEngine()` = instant (tests/bots/respawn).

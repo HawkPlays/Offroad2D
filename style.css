@@ -648,6 +648,13 @@ body.menu-open #hud.paused { z-index: 11; }
 .sc-stars .st { display: inline-block; opacity: 0; transform: scale(0.3); animation: o2d-star 0.32s cubic-bezier(0.3, 1.6, 0.5, 1) forwards; animation-delay: calc(0.38s + var(--i) * 0.26s); }
 .sc-stars .st:not(.on) { color: rgba(255, 207, 58, 0.4); text-shadow: none; }
 @keyframes o2d-star { to { opacity: 1; transform: none; } }
+.sc-box { display: flex; flex-direction: column; align-items: center; gap: 0.25em; font-size: clamp(11px, 2.8vmin, 20px); }
+.sc-ticks { display: flex; justify-content: center; gap: 0.7em; line-height: 1; }
+.sc-ticks:empty { display: none; }
+.sc-ticks .tk { display: inline-flex; align-items: center; gap: 0.1em; color: rgba(255, 255, 255, 0.35); }
+.sc-ticks .tk.on { color: #8ff0a8; }
+.sc-ticks .ic { width: 1.15em; height: 1.15em; }
+.sc-ticks .ic.ck { width: 0.85em; height: 0.85em; }
 .sc-b { display: flex; gap: 1em; justify-content: center; }
 .sc-b span { display: inline-flex; align-items: center; gap: 0.3em; }
 .sc-b .ic { width: 1.2em; height: 1.2em; opacity: 0.8; }

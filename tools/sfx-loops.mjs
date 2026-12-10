@@ -1,19 +1,35 @@
 // tools/sfx-loops.mjs -- steady engine loops from recordings with baked-in rev sweeps (dev tool, needs ffmpeg).
 //   node tools/sfx-loops.mjs analyse <file> [len s = 0.75]   top steady windows: level / brightness spread, f0
 //   node tools/sfx-loops.mjs f0 <file> <a> <b>                 firing f0 (Hz) of a stretch
-//   node tools/sfx-loops.mjs build                             cut every MAP entry into sfx/engine/loops/*.ogg
+//   node tools/sfx-loops.mjs build [name part]                 cut every (matching) MAP entry into sfx/engine/loops/*.ogg
 // A cut = [a, b] s of the source, b moved to the best period match of the start, the tail crossfaded (equal power) into the
 // pre-roll before a, so the file loops seamlessly end -> start at rate 1. Measured f0 + RMS go to loops/loops.json.
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { textureLoop, flattenSweep } from '../engine/audio.js';
 const ROOT = new URL('../', import.meta.url).pathname, SFX = ROOT + 'sfx/';
-// out name: [source (sfx/), a, b] -- picked with `analyse` (docs/audio.md, Engine loops)
+// out name: [source (sfx/), a, b, opt] -- opt: norm (target rms dB), f0 (Hz, known note: overrides the measured one), h (measured f0
+// x h = the firing note), sweep [fa, fb] (pitch-flatten a glide first), tex [dur s, join Hz] (too short to loop: stitched from random
+// grains on multiples of 1 / join Hz), drive (soft saturation: the roar layer from the engine's own rev). Picked with `analyse` (docs/audio.md, Engine loops)
 export const MAP = {
   'engine/loops/brcuda_idle.ogg': ['engine/v8_plymth_brcuda_idle.mp3', 12.56, 13.16],   // lope only (no sweep), f0 ~77
   'engine/loops/brcuda_rev.ogg':  ['engine/v8_plymth_brcuda_rev.mp3', 3.05, 3.6],      // the one held top note (0.1-2.4 = blips)
   'engine/loops/brcuda_rev2.ogg': ['engine/v8_plymth_brcuda_rev2.mp3', 0.74, 1.24],    // before the -20 dB flutter at ~1.3 s
   'engine/loops/brcuda_roar.ogg': ['engine/v8_plymth_brcuda_roar.mp3', 0.07, 0.44],    // already steady (player-cut rev2 stretches)
-  'engine/loops/fango_idle.ogg':  ['engine/new_idle.ogg', 1.97, 2.72],                 // new_idle.ogg: steady (level sd 1 dB), f0 ~60
+  // Fango (crawler05): its own engine only (V8: cycle 14.5 Hz idle / 33.5 Hz rev, 8 firings per cycle)
+  'engine/loops/fango_idle.ogg':  ['engine/clean/fango_idle.ogg', 0.486, 0.974, { norm: -16 }],
+  'engine/loops/fango_rev.ogg':   ['engine/clean/fango_rev.ogg', 0.07, 0.517, { h: 8, norm: -16 }],
+  'engine/loops/fango_roar.ogg':  ['engine/clean/fango_rev.ogg', 0.3, 0.75, { h: 8, norm: -13, drive: 3 }],
+  // Buggy (crawler03): new_idle2 + new_rev (a level but gliding top note, 179 -> 209 Hz: flattened), gap filled from the same engine's new_rev.mp3
+  'engine/loops/buggy_idle.ogg':  ['engine/new_idle2.ogg', 0.275, 0.808, { norm: -14 }],
+  'engine/loops/buggy_mid1.ogg':  ['engine/new_rev.mp3', 3.2, 3.44, { f0: 90.5, tex: [2.4, 45.25], norm: -14 }],
+  'engine/loops/buggy_mid2.ogg':  ['engine/new_rev.mp3', 4.9, 5.2, { sweep: [149, 135], tex: [2.4, 47.3], norm: -14 }],
+  'engine/loops/buggy_rev.ogg':   ['engine/new_rev.ogg', 0.05, 0.32, { sweep: [179, 209], tex: [2.4, 48.4], norm: -14 }],
+  'engine/loops/buggy_roar.ogg':  ['engine/new_rev.ogg', 0.05, 0.32, { sweep: [179, 209], tex: [1.7, 48.4], norm: -12, drive: 2.5 }],
+  // Bogger (crawler02): the Dodge Charger V8. idle2 = a cam lope (level sd 2 dB is the lope, ~48 Hz); rev = only 0.23 s: stitched
+  'engine/loops/bogger_idle.ogg': ['engine/v8_dodge_chrgr_idle2.ogg', 0.1, 0.597, { f0: 48, norm: -13 }],
+  'engine/loops/bogger_rev.ogg':  ['engine/v8_dodge_chrgr_rev.ogg', 0, 0.21, { f0: 148, tex: [2.4, 49.3], norm: -13 }],
+  'engine/loops/bogger_roar.ogg': ['engine/v8_dodge_chrgr_rev.ogg', 0, 0.21, { f0: 148, tex: [1.7, 49.3], norm: -11, drive: 2.5 }],
 };
 const SR = 44100;
 function decode(f, sr = SR) {
@@ -73,8 +89,60 @@ function analyse(f, len = 0.75) {
   const all = fr.filter(r => r.db > -45);
   console.log(`  whole file: brightness ${avg(all.map(r => r.c)).toFixed(0)} cv ${(sd(all.map(r => r.c)) / avg(all.map(r => r.c)) * 100).toFixed(0)}%, level sd ${sd(all.map(r => r.db)).toFixed(1)} dB`);
 }
-function cut(src, a, b, out) {
-  const x = decode(SFX + src), { f0 } = f0Of(x, a, b), P = f0 ? SR / f0 : SR * 0.02;
+/** Gentle denoise (originals stay): out: [src, noise src, a, b] -- noise spectrum from a quiet stretch a..b s; Wiener-style gain per bin,
+ *  never more than DN_MAX dB down, smoothed over time + frequency (no musical noise), so highs that stand above the floor stay. */
+export const CLEAN = {
+  'engine/clean/fango_idle.ogg':  ['engine/fango_idle_new.ogg', 'engine/fango_crank_new.ogg', 0.02, 0.74],
+  'engine/clean/fango_rev.ogg':   ['engine/fango_rev_new.ogg', 'engine/fango_crank_new.ogg', 0.02, 0.74],
+};
+const DN_MAX = 12, DN_OVER = 1.6;
+function denoise(x, nz) {
+  const N = 2048, H = 512, win = Float64Array.from({ length: N }, (_, i) => Math.sin(Math.PI * (i + 0.5) / N)), K = N / 2 + 1, P = new Float64Array(K), fl = 10 ** (-DN_MAX / 20);
+  const spec = (y, s) => { const re = new Float64Array(N), im = new Float64Array(N); for (let i = 0; i < N; i++) re[i] = (y[s + i] || 0) * win[i]; fft(re, im); return [re, im]; };
+  let n = 0; for (let s = 0; s + N <= nz.length; s += H, n++) { const [re, im] = spec(nz, s); for (let k = 0; k < K; k++) P[k] += re[k] ** 2 + im[k] ** 2; }
+  const out = new Float32Array(x.length), prev = new Float64Array(K).fill(1);
+  for (let s = -N + H; s < x.length; s += H) {
+    const [re, im] = spec(x, s), g = new Float64Array(K);
+    for (let k = 0; k < K; k++) { let e = 0, c = 0; for (let j = Math.max(0, k - 2); j <= Math.min(K - 1, k + 2); j++, c++) e += re[j] ** 2 + im[j] ** 2; g[k] = Math.max(fl, Math.sqrt(Math.max(0, 1 - DN_OVER * P[k] / n / (e / c + 1e-20)))); }
+    for (let k = 0; k < K; k++) { const v = prev[k] = g[k] > prev[k] ? g[k] : 0.6 * prev[k] + 0.4 * g[k]; re[k] *= v; im[k] *= v; if (k && k < N / 2) { re[N - k] = re[k]; im[N - k] = -im[k]; } }
+    for (let k = 0; k < N; k++) im[k] = -im[k]; fft(re, im);                                   // inverse via conjugate
+    for (let i = 0; i < N; i++) if (s + i >= 0 && s + i < x.length) out[s + i] += re[i] / N * win[i] * 2 * H / N;
+  }
+  return out;
+}
+/** Crank takes with a starter far quieter than the engine: out: [src, a, b (fade from starter to catch gain, s), starter rms dB, catch rms dB].
+ *  Level only, never denoised: the Fango's faint starter sits close to the noise floor (denoising it distorted the take). */
+export const LEVEL = { 'engine/loops/fango_crank.ogg': ['engine/fango_crank_new.ogg', 0.74, 0.8, -23, -16] };
+const rmsOf = (y, i0 = 0, i1 = y.length) => { let e = 0; for (let i = i0; i < i1; i++) e += y[i] * y[i]; return Math.sqrt(e / Math.max(1, i1 - i0)); };
+const limit = y => { for (let i = 0; i < y.length; i++) { const v = y[i], m = Math.abs(v); if (m > 0.7) y[i] = Math.sign(v) * (0.7 + 0.28 * Math.tanh((m - 0.7) / 0.28)); } return y; };
+function encode(y, out) {
+  const tmp = '/tmp/sfx-loop.f32'; writeFileSync(tmp, Buffer.from(y.buffer, y.byteOffset, y.byteLength));
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(SR), '-ac', '1', '-i', tmp, '-c:a', 'libvorbis', '-q:a', '6', SFX + out]);
+}
+function level(src, a, b, dbA, dbB, out) {
+  const x = decode(SFX + src), i0 = Math.round(a * SR), i1 = Math.round(b * SR), ga = 10 ** (dbA / 20) / rmsOf(x, 0, i0), gb = 10 ** (dbB / 20) / rmsOf(x, i1);
+  encode(x.map((v, i) => v * ga * (gb / ga) ** Math.max(0, Math.min(1, (i - i0) / (i1 - i0)))), out); console.log(out, `starter x${ga.toFixed(1)}, catch x${gb.toFixed(1)}`);
+}
+const fakeCtx = { createBuffer: (n, len, sr) => { const d = Float32Array.from({ length: len }, () => 0); return { numberOfChannels: 1, length: len, sampleRate: sr, duration: len / sr, getChannelData: () => d }; } };
+const asBuf = x => ({ numberOfChannels: 1, length: x.length, sampleRate: SR, duration: x.length / SR, getChannelData: () => x });
+/** norm / drive post-processing of a finished loop; returns its rms dB. */
+function finish(y, o) {
+  if (o.drive) { const k = o.drive / (rmsOf(y) * 4); for (let i = 0; i < y.length; i++) y[i] = Math.tanh(y[i] * k); }
+  if (o.norm != null) { const k = 10 ** (o.norm / 20) / rmsOf(y); for (let i = 0; i < y.length; i++) y[i] *= k; limit(y); }
+  return +(20 * Math.log10(rmsOf(y))).toFixed(2);
+}
+function stitch(src, a, b, out, o) {
+  let buf = asBuf(decode(SFX + src)), f = o.f0, a1 = a, b1 = b;
+  if (o.sweep) { const s = flattenSweep(fakeCtx, buf, a, b, ...o.sweep); buf = s.b; f = s.f; a1 = 0; b1 = s.b.duration; }
+  const t = textureLoop(fakeCtx, buf, a1, b1, o.tex[1], o.tex[0], 7, 1);
+  if (!t) throw new Error(`${src}: too short to stitch`);
+  const y = t.b.getChannelData(0), rmsDb = finish(y, o);
+  encode(y, out);
+  return { src, a, b, dur: o.tex[0], f0: +f.toFixed(2), stitched: true, rmsDb };
+}
+function cut(src, a, b, out, o = {}) {
+  if (o.tex) return stitch(src, a, b, out, o);
+  const x = decode(SFX + src), f0 = o.f0 || f0Of(x, a, b).f0 * (o.h || 1), P = f0 ? SR / f0 : SR * 0.02;
   const s0 = Math.round(a * SR), X = Math.round(0.06 * SR), M = Math.round(0.03 * SR);
   if (s0 < X) throw new Error(`${src}: need ${X / SR} s of pre-roll before a`);
   // end: within +-1 firing period of b, the sample whose following M samples best match those after s0 (phase-aligned wrap)
@@ -86,16 +154,20 @@ function cut(src, a, b, out) {
   const L = s1 - s0, y = new Float32Array(L);
   for (let i = 0; i < L; i++) y[i] = x[s0 + i];
   for (let i = 0; i < X; i++) { const k = (i + 0.5) / X * Math.PI / 2, j = L - X + i; y[j] = y[j] * Math.cos(k) + x[s0 - X + i] * Math.sin(k); }
-  let e = 0; for (const v of y) e += v * v;
-  const tmp = '/tmp/sfx-loop.f32'; writeFileSync(tmp, Buffer.from(y.buffer));
-  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'f32le', '-ar', String(SR), '-ac', '1', '-i', tmp, '-c:a', 'libvorbis', '-q:a', '6', SFX + out]);
-  return { src, a, b: +(s1 / SR).toFixed(4), dur: +(L / SR).toFixed(4), f0: +f0.toFixed(2), match: +best.toFixed(3), rmsDb: +(10 * Math.log10(e / L)).toFixed(2) };
+  const rmsDb = finish(y, o);
+  encode(y, out);
+  return { src, a, b: +(s1 / SR).toFixed(4), dur: +(L / SR).toFixed(4), f0: +f0.toFixed(2), match: +best.toFixed(3), rmsDb };
 }
 const [cmd, ...arg] = process.argv.slice(2);
 if (cmd === 'analyse') analyse(arg[0], +(arg[1] || 0.75));
 else if (cmd === 'f0') { const x = decode(arg[0]); console.log(f0Of(x, +arg[1], +arg[2], +(arg[3] || 28))); }
 else if (cmd === 'build') {
-  const meta = {};
-  for (const [out, [src, a, b]] of Object.entries(MAP)) { meta[out] = cut(src, a, b, out); console.log(out, JSON.stringify(meta[out])); }
-  writeFileSync(SFX + 'engine/loops/loops.json', JSON.stringify(meta, null, 1) + '\n');
+  for (const [out, [src, ns, a, b]] of Object.entries(CLEAN)) if (out.includes(arg[0] || '')) {
+    mkdirSync(SFX + 'engine/clean', { recursive: true });
+    encode(denoise(decode(SFX + src), decode(SFX + ns).slice(Math.round(a * SR), Math.round(b * SR))), out); console.log(out);
+  }
+  const only = arg[0] || '', J = SFX + 'engine/loops/loops.json', meta = only ? JSON.parse(readFileSync(J, 'utf8')) : {};
+  for (const [out, [src, a, b, o]] of Object.entries(MAP)) if (out.includes(only)) { meta[out] = cut(src, a, b, out, o); console.log(out, JSON.stringify(meta[out])); }
+  for (const [out, r] of Object.entries(LEVEL)) if (out.includes(only)) level(...r, out);
+  writeFileSync(J, JSON.stringify(meta, null, 1) + '\n');
 }

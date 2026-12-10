@@ -204,7 +204,9 @@
       hud.resetControls();                                          // every run / truck change starts 2WD · H · lockers open (before the first tick syncs controls)
       locks = new ControlLocks(level.controls, save.unlocked(cur.level));
       hud.setLocked(locks.snapshot());                              // dims locked controls; forces any engaged one off (safety)
+      const g0 = hud.startGate();                                   // N when the shifter is unlocked (auto hold until the first gear), else H
       build();
+      car.controls.gate = g0;
       locks.enforce(car.controls);
       rules = new RunRules(level, car, { getExtra: () => ({ locked: locks.snapshot() }) });   // snapshot at the spawn: nothing passed yet
       renderer.setCheckpoints?.(rules.cps);
@@ -213,7 +215,7 @@
       finished = false; failed = null; broke = null; bridgeTip = false; tipped.clear(); throttle = 0; stageIdx = -1; prog = -1e9; stuckT = 0;
       hud.hint('');
       hud.hideFinish();
-      if (level.glow) hud.glow(level.glow);                         // tutorial: the KEY glows at spawn (engine is off)
+      if (level.glow) hud.glow(g0 === 'N' ? [...level.glow, 'shifter'] : level.glow);                         // tutorial: the KEY glows at spawn (engine is off)
       audio.setVehicle(cur.vehicle, cfg);                           // per-truck engine voice (+ optional sfx/engine/<id>/ overrides)
       audio.reset();
     }
@@ -449,7 +451,7 @@
       throttle = s.gas;                                            // raw pedal: the vehicle ramps it per gear (TUNING.gears ramp)
       c.throttle = throttle; c.brake = s.brake; c.winch = s.winch; c.steer = s.steer;
       c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.gate = s.gate;   // H-gate slot (H L+ L L- N R): the vehicle commits it at a stop
-      c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
+      c.keyHeld = !!s.keyHeld; c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
       if (finished) { c.throttle = 0; c.steer = 0; c.brake = Math.max(c.brake, FINISH_BRAKE); }   // line crossed: no gas / steering, the truck rolls to a gentle stop
       locks.enforce(c);                                            // level control locks: a locked control never reaches the truck
 
@@ -509,7 +511,7 @@
       hud.setKits(rules.kitLeft, rules.kitMax);
       hud.setRunInfo(`${cur.levelName} · ${cst ? cst.name || 'STAGE ' + (stageIdx + 1) : 'START'} · ${cur.vehicleName}`);
       if (!finished && cst && cst.stuck && !tipped.has(stageIdx) && stuckT > (cst.stuckAfter ?? STUCK_S)) { hud.hint(cst.stuck, 7000); stuckT = 0; tipped.add(stageIdx); }
-      if (v.y < (level.bottom ?? -30) - 5) { car.reset(); hud.resetControls(); stageIdx = -1; prog = -1e9; stuckT = 0; audio.reset(); hud.toast(T.bounds); }
+      if (v.y < (level.bottom ?? -30) - 5) { car.reset(); hud.resetControls(); hud.setLocked(locks.snapshot()); hud.startGate(); stageIdx = -1; prog = -1e9; stuckT = 0; audio.reset(); hud.toast(T.bounds); }
       if (!finished && level.finish && v.x > level.finish.x) {
         finished = true;
         audio.jingle?.('finish', s.mute);
