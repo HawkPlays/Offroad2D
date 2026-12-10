@@ -63,10 +63,9 @@ export const FALL_DEPTH = 1.2;   // chassis this far under the trail ground whil
 //            (default 0.35) x the 4H top speed, throttle-lift engine braking x lowBrake (default 1).
 //   ignition: every spawn / reset() starts with the engine OFF (hc.off). The key (controls.ignition = press counter, each
 //            change = one key turn, or ignition()) cranks an off / stalled engine for crankTime s, then it runs; a running
-//            engine is switched off. An empty tank cranks but never catches ('no-start'). Gas never restarts it.
-//            Hard starts (manual): a damaged (body) or hot engine needs up to crankFails extra key turns -- each failing
-//            turn coughs once ('crank-cough') and dies ('no-start' {cause 'stumble'}), the player turns the key again; an OVERHEATED one may not catch at all
-//            (chance up to hotNoStart: 'no-start' {cause 'hot'}, turn the key again / let it cool).
+//            engine is switched off. An empty tank cranks as long as the key is held, never catches ('no-start' {cause 'fuel'}). Gas never restarts it.
+//            Hot engine (> crankHot): one longer hold with 1..crankHotMax stumbles ('crank-cough'), always catches. Battered body: up to
+//            crankFails extra key turns, each coughs once and dies ('no-start' {cause 'stumble'}); turn the key again.
 //   stall  : lug meter hc.lug (+lugGain x load / s, -lugCool / s) -> 1 stalls (hc.stalled, 'stall' {cause}): Low range
 //            (direct clutch, no converter) back-driven against the gear faster than stallBack m/s (gas resists), or
 //            power-braking (> 50 % brake + > 50 % gas); 4H with the transmission boiled (transHot)
@@ -87,7 +86,7 @@ export const DEFAULT_HARDCORE = {
   engineGain: 0.13, engineBase: 0.4, engineSpin: 0.6, engineLug: 0.3, engineLugDeg: 25, engineBody: 0.5, engineFan: 0.052, engineAir: 0.004, engineRecover: 0.55, enginePowerHot: 0.4,
   tcStallRpm: 2250, bogAngle: 22, bogSpeed: 0.6, lockSpeed: 5, tcRollback: 0.6,
   transGain: 0.18, transSteepDeg: 25, transSteepGain: 1.5, transCool: 0.1, transRecover: 0.7,
-  crankTime: 0.84, crankMin: 0.2, crankFails: 2, crankFailTime: 0.52, hotNoStart: 0.55, lugGain: 0.8, lugCool: 1.0, stallBack: 0.5, stallBackRef: 1.0, transHotLug: 0.25,
+  crankTime: 0.84, crankMin: 0.2, crankFails: 2, crankFailTime: 0.52, crankHot: 0.25, crankHotMax: 3, lugGain: 0.8, lugCool: 1.0, stallBack: 0.5, stallBackRef: 1.0, transHotLug: 0.25,
   bodyHit: 2.2, bodyScale: 0.08, wheelHit: 3.0, wheelScale: 0.08, dropHit: 6.5, dropScale: 0.08, crashBody: 3.6, crashWheel: 3.8, reverseSpeed: 0.5, reverseMax: 3.0,
   rollDamage: 0.12, rollShockDamage: 0.06,
   bodyPowerLoss: 0.5, shockStiffnessLoss: 0.3, shockDampingLoss: 0.55, shockWarp: 0.4, shockSag: 0.35, shockFlutter: 0.12,
@@ -126,7 +125,7 @@ export const LOW_PEDAL = 0.6;
 // Start fill = level `tank` (default 1); reset() refills to the level's start fill.
 export const DEFAULT_FUEL = { idle: 0.00012, rev: 0.0036, spin: 0.005, spinRef: 3, tank: 1 };   // 2026-11-23: careful crawl ~15-25 % per level, full gas ~4x faster
 // hardcore fields a checkpoint snapshot leaves alone: the engine's run / crank state (respawn always restarts it: startEngine)
-const CP_SKIP = new Set(['off', 'stalled', 'crank', 'crankLen', 'crankFail', 'crankFails', 'crankCough', 'crankDead', 'startFails', 'noStart', 'lug', 'rolled']);
+const CP_SKIP = new Set(['off', 'stalled', 'crank', 'crankLen', 'crankFail', 'crankFails', 'crankCough', 'crankKick', 'startFails', 'noStart', 'lug', 'rolled']);
 const freshDamage = () => ({
   axle: [0, 0], axleBroken: [false, false], xfer: 0, xferHot: false, engine: 0, engineHot: false,
   off: true, stalled: false, lug: 0, bog: 0, trans: 0, transHot: false, crank: 0, body: 0, shock: [0, 0, 0, 0], rolled: false, misfire: false, cut: 0, derate: 1, fuel: 1, dry: false,
@@ -925,18 +924,19 @@ export class Vehicle {
     if (hc.crank > 0) return;                        // already cranking
     if (!hc.off) { hc.off = true; hc.lug = 0; this._event('shutdown', { heat: hc.engine }); }
     else {
-      // hard starts are MANUAL: a battered / hot engine needs several key turns. The first turn of a start attempt rolls
+      // a HOT engine (heat > crankHot) just needs a longer hold: 1..crankHotMax stumbles (coughs, needle kicks), then it always catches.
+      // a BATTERED one is manual: it needs several key turns. The first turn of a start attempt rolls
       // how many will fail (hc.startFails); each failing turn = the starter turns, it coughs once, then dies
-      // ('no-start' {cause 'stumble'}) -- turn the key again. Overheated: any catching turn may still not fire ('hot').
-      const H = this.hcCfg, bad = Math.max(hc.body || 0, (hc.engine || 0) * 0.8, hc.engineHot ? 1 : 0);
+      // ('no-start' {cause 'stumble'}) -- turn the key again. Dry tank: the starter turns for as long as the key is held, never catching
+      const H = this.hcCfg, bad = hc.body || 0, heat = hc.engineHot ? Math.max(hc.engine || 0, 0.8) : hc.engine || 0;
       const r = (noise(this._crankN = (this._crankN || 0) + 1, 7.3) + 1) / 2;           // deterministic per key turn
       if (hc.startFails == null) hc.startFails = hc.dry || bad < 0.15 ? 0 : Math.max(1, Math.min(H.crankFails, Math.floor(bad * (H.crankFails + 1) * (0.6 + 0.6 * r))));
       const fail = !hc.dry && hc.startFails > 0;
-      hc.crankDead = !hc.dry && !fail && hc.engineHot && r < H.hotNoStart * Math.min(1, hc.engine || 1);
+      const hot = !hc.dry && !fail && heat > H.crankHot ? Math.max(1, Math.round(heat * H.crankHotMax)) : 0;
       hc.crankFail = fail; hc.noStart = false;
-      hc.crankLen = hc.crank = H.crankTime + (fail || hc.crankDead ? H.crankFailTime : 0);
-      hc.crankFails = fail || hc.crankDead ? 1 : 0; hc.crankCough = 0;
-      this._event('crank', { stalled: hc.stalled, fail, dead: hc.crankDead, left: hc.startFails });
+      hc.crankLen = hc.crank = H.crankTime + (fail ? 1 : hot) * H.crankFailTime;
+      hc.crankFails = fail ? 1 : hot; hc.crankCough = 0; hc.crankKick = 0;
+      this._event('crank', { stalled: hc.stalled, fail, hot, dry: hc.dry, left: hc.startFails });
     }
   }
 
@@ -1250,16 +1250,17 @@ export class Vehicle {
     const ik = c.ignition | 0;
     if (ik !== this._key) { this._key = ik; this.ignition(); }
     if (hc.crank > 0 && c.keyHeld === false && hc.crankLen - hc.crank >= H.crankMin) {   // key let go before the engine caught
-      hc.crank = 0; hc.crankFail = false; hc.crankDead = false; this._event('crank-abort');
+      hc.crank = 0; hc.crankFail = false; this._event('crank-abort');
+      if (hc.dry) { hc.noStart = true; this._event('no-start', { cause: 'fuel' }); }
     }
     if (hc.crank > 0) {
-      hc.crank = Math.max(0, hc.crank - dt);
+      hc.crank = Math.max(hc.dry && c.keyHeld === true ? 1e-3 : 0, hc.crank - dt);   // empty tank: churns until the key is let go (fuel arriving meanwhile: it catches)
+      hc.crankKick = Math.max(0, (hc.crankKick || 0) - dt);
       const el = (hc.crankLen || H.crankTime) - hc.crank;                         // stumbles: one per crankFailTime after ~0.6 s
-      if (hc.crankCough < (hc.crankFails || 0) && el > 0.6 * H.crankTime + hc.crankCough * H.crankFailTime) { hc.crankCough++; this._event('crank-cough', { n: hc.crankCough }); }
+      if (hc.crankCough < (hc.crankFails || 0) && el > 0.6 * H.crankTime + hc.crankCough * H.crankFailTime) { hc.crankCough++; hc.crankKick = 0.18; this._event('crank-cough', { n: hc.crankCough }); }
       if (hc.crank <= 0) {
-        if (hc.dry) { hc.noStart = true; this._event('no-start'); }
+        if (hc.dry) { hc.noStart = true; this._event('no-start', { cause: 'fuel' }); }
         else if (hc.crankFail) { hc.crankFail = false; hc.startFails--; hc.noStart = true; this._event('no-start', { cause: 'stumble', left: hc.startFails }); }
-        else if (hc.crankDead) { hc.crankDead = false; hc.noStart = true; this._event('no-start', { cause: 'hot' }); }
         else { this._event(hc.stalled ? 'restart' : 'start'); this._startHold = true; hc.off = false; hc.stalled = false; hc.lug = 0; hc.startFails = null; }
       }
     }
@@ -1341,7 +1342,7 @@ export class Vehicle {
     // held-uphill / dead-engine cases)
     if (D.mode === 1)
       D.Tb = kG * ED.dragG * this.weight * cfg.wheels.radius * Math.pow(Math.max(0, (Math.abs(shaft) - sIdle) / (sTop - sIdle)), ED.dragP);
-    if (hc.crank > 0) this._rpmTarget = e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
+    if (hc.crank > 0) this._rpmTarget = hc.crankKick > 0 ? e.idleRpm * 0.8 : e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
     else if (!this.engineRunning()) this._rpmTarget = 0;
     else if (!connected) this._rpmTarget = e.idleRpm + a * (e.redlineRpm - e.idleRpm) * 0.92;   // free-revs (no load)
     else this._rpmTarget = Math.max(e.idleRpm, a > 0.001 ? rpmEff : rpmShaft);

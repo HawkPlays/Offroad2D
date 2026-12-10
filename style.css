@@ -300,6 +300,9 @@ html, body {
 .overlay .go { margin-top: 8px; padding: 12px 28px; border-radius: 12px; background: #ffc428; color: #14161a; font-weight: 800; font-size: clamp(15px, 4.5vmin, 22px); }
 .overlay.hidden { display: none; }
 #rotate { display: none; z-index: 20; }
+#load { position: fixed; inset: 0; z-index: 15; background: #0c0e12; transition: opacity 0.35s; touch-action: none; }   /* loading screen (engine/loading.js) */
+#load canvas { display: block; width: 100%; height: 100%; }
+#load.out { opacity: 0; pointer-events: none; }
 @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
 
 /* ignition key (bottom centre, left of 4WD): .off pulses amber, .crank = key turned (starter), .run = green; .turn = tap twist */

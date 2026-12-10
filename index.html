@@ -15,9 +15,11 @@
 <body>
   <canvas id="game"></canvas>
   <div id="hud"></div>
-  <div id="start" class="overlay"><h1>LOCK THE DIFF</h1><p>Loading…</p></div>
+  <div id="start" class="overlay"></div>
+  <div id="load"><canvas></canvas></div>
   <div id="rotate" class="overlay"><h1>↻</h1><p>Rotate your phone to landscape.</p></div>
 
+  <script src="./engine/loading.js"></script>
   <script>
     // Classic script: runs even when a module import fails (module imports load before any module code runs).
     // Any uncaught error is shown on screen (a stale cached module otherwise just leaves "Loading…" / a black canvas).
@@ -62,6 +64,7 @@
     // ONE versioned save (engine/save.js; localStorage adapter, cloud later): level stars + records, unlocks, kit uses, stats, settings.
     // Old o2d.* keys are imported once and removed. `store` = the settings part (camera, HUD sizes, AUTO graphics, last level / truck).
     const save = new Save();
+    o2dLoad.set(0.1);
     const store = { get: k => save.setting(k), set: (k, v) => save.setSetting(k, v) };
     // explicit static manifest (static hosts have no directory listing): content.json, merged over engine/manifest.js FALLBACK_MANIFEST
     let manifest;
@@ -295,7 +298,7 @@
         : e.cause === 'lug' ? { icon: 'stall', badge: 'back', tone: 'bad', label: 'stalled: rolled back in gear' }
         : e.cause === 'water' ? { icon: 'stall', badge: 'water', tone: 'bad', label: 'stalled: water in the intake' } : null,
       'restart': () => null, 'start': () => null, 'shutdown': () => null,
-      'no-start': e => e.cause === 'hot' ? { icon: 'engine', badge: 'thermo', tone: 'bad', label: 'too hot to start: let it cool' } : null,
+      'no-start': () => null,                                      // KEY turns red; the fuel meter shows an empty tank
       'axle-snap': () => ({ icon: 'axle', tone: 'bad', label: 'axle snapped' }),
       'overheat': () => null,
       'cooled': e => ({ icon: e.part === 'engine' || !e.part ? 'engine' : 'power', badge: 'cool', tone: 'cool', label: `${e.part || 'engine'} cooled` }),
@@ -371,7 +374,39 @@
     const nextLevel = () => { const L = manifest.levels, i = L.findIndex(l => l.id === cur.level); return i >= 0 && i + 1 < L.length ? L[i + 1].id : null; };
     menu.setBests?.(save.bests());
     document.body.classList.add('menu-open');
-    preview(menu.selection);
+    // warm-up behind the loading screen, once per app start: art decoded + uploaded, the selected level and every rig built and drawn once
+    // offscreen (GPU programs compile here, not in the first drive), samples decoded. Any part may fail or time out: the game still opens.
+    async function warmUp() {
+      const t0 = performance.now(), step = p => { o2dLoad.set(p); return new Promise(r => setTimeout(r, 30)); };
+      const within = (pr, ms) => Promise.race([pr, new Promise(r => setTimeout(r, ms))]);
+      const part = async f => { try { await f(); } catch (e) { console.warn('[warm-up]', e); } };
+      const sel = menu.selection, V = id => loadEntry(manifest.vehicles, id, 'vehicles');
+      await step(0.15);
+      await part(async () => audio.preload(sel.vehicle, await V(sel.vehicle)));
+      if (renderer.artReady) { o2dLoad.set(0.4); await part(() => within(renderer.artReady, 12000)); }
+      await step(0.5);
+      if (renderer.prewarmRig) {
+        await part(async () => {
+          const lv = await loadEntry(manifest.levels, sel.level, 'levels'), c = await V(sel.vehicle), ph = new PhysicsWorld(lv), tmp = new Vehicle(ph, c, lv.spawn);
+          renderer.setLevel({ ...ph.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] });
+          renderer.setVehicle({ ...tmp.getShape(), paint: c.paint, look: c.look });
+          renderer.prewarm(ph.getDynamic()); tmp.destroy();
+        });
+        await step(0.65);
+        rigsWarm = true;                                            // done here, not in the background later
+        const ph = new PhysicsWorld(SHOWROOM), L = manifest.vehicles;
+        for (let i = 0; i < L.length; i++) {
+          await part(async () => { const c = await V(L[i].id), tmp = new Vehicle(ph, c, { x: 0, y: 0.5 }), sh = tmp.getShape(); tmp.destroy(); renderer.prewarmRig({ ...sh, paint: c.paint, look: c.look }); });
+          await step(0.65 + 0.25 * (i + 1) / L.length);
+        }
+      }
+      const S = audio.samples; for (let t = 0; t < 60 && S.loaded.length + S.failed.length < S.total; t++) await new Promise(r => setTimeout(r, 100));
+      await step(0.97);
+      await part(() => preview(menu.selection));
+      await new Promise(r => setTimeout(r, 120));                   // the showroom has drawn
+      stut.note(`warm-up ${Math.round(performance.now() - t0)} ms`); console.log(`[warm-up] ${Math.round(performance.now() - t0)} ms, samples ${S.loaded.length}/${S.total}`);
+    }
+    warmUp().catch(e => console.warn('[warm-up]', e)).finally(() => { if (!shown) preview(menu.selection); o2dLoad.done(); });
     function openMenu() { running = false; hud.pause(false); audio.setMuted(true);   // menu / showroom: silent (tick re-applies MUTE on START)
       hud.hideFinish(); menu.setBests?.(save.bests()); menu.show(); document.body.classList.add('menu-open'); preview(menu.selection); }
 

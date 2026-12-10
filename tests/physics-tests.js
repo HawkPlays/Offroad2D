@@ -1215,6 +1215,11 @@ test('fx lint: engine start (render only) -- body ROLL only: starter tremor, the
   check('warm: milder twist, smoother after it', w.pk < 0.75 * c.pk && w.late < c.late, JSON.stringify(w));
   check('no crank: nothing', r.puffs === 0 && r.pk === 0 && r.trem === 0, JSON.stringify(r));
 });
+test('fx lint: exhaust soot -- black only floored + held down at low rpm in gear; normal driving, free revs, N, light gas and a dead engine stay clean', ['fx', 'lint'], check => {
+  const f = (throttle, rpm, o = {}) => FXMOD.sootOf({ engineOn: true, gear: 'H', throttle, rpm, ...o }, 5000);
+  check('floored + bogged = black', f(1, 1900) > 0.95 && f(1, 2250) > 0.95);
+  check('everything else = clean', f(0.5, 1900) === 0 && f(1, 3600) === 0 && f(1, 5000) === 0 && f(1, 1900, { gear: 'N' }) === 0 && f(1, 1900, { neutral: true }) === 0 && f(1, 1900, { engineOn: false }) === 0 && f(0, 800) === 0);
+});
 test('fx lint: lamp level -- 1 running at any rpm, 65 % stalled, dips while cranking, flickers only while lugging toward a stall', ['fx', 'lint'], check => {
   const L = FXMOD.lampLevel, v = (o, h = {}) => ({ engineOn: true, stalled: false, rpm: 900, ...o, hardcore: { lugStall: 0, cranking: false, ...h } });
   const span = q => { let a = 9, b = -9; for (let t = 0; t < 4; t += 1 / 60) { const k = L(q, t); a = Math.min(a, k); b = Math.max(b, k); } return [a, b]; };
@@ -1264,6 +1269,20 @@ test('overheated climb: limp power and missed slots sag the pull smoothly (no sh
   check('no shoves: acceleration never jumps > 1 m/s² between 0.1 s slots', step(acc) <= 1, n2(step(acc)));
   const easy = Math.max(...[0.4, 0.45].map(g => go(g, 0).dx)), full = go(1, 0).dx;
   check('cold: 40-45 % gas climbs further than full gas', easy > full + 1, `${n2(easy)} vs ${n2(full)} m`);
+});
+test('crank: an empty tank churns for as long as the key is held and never catches (fuel arriving: it does); a hot engine cranks longer with stumbles and always catches, hotter = longer', ['drivetrain', 'smoke'], check => {
+  const bad = [];
+  for (const [id, cfg] of Object.entries(VEHICLES)) {
+    const mk = () => { const phys = new PhysicsWorld(flat()), car = new Vehicle(phys, cfg, { x: 0, y: 0 }); run(phys, 0.3); phys.events.length = 0; return { phys, car, c: car.controls, n: t => phys.events.filter(e => e.type === t).length }; };
+    const d = mk(); d.car.hc.fuel = 0; d.car.hc.dry = true; d.c.keyHeld = true; d.c.ignition++; let churn = true; run(d.phys, 8, () => { if (d.phys.time > 0.5 && !d.car.getState().hardcore.cranking) churn = false; });
+    if (!churn || d.car.getState().engineOn || d.n('no-start')) bad.push(`${id}: dry crank stopped by itself`);
+    d.c.keyHeld = false; run(d.phys, 0.2); if (d.car.getState().hardcore.cranking || d.n('no-start') !== 1 || !d.car.getState().hardcore.noStart) bad.push(`${id}: dry release`);
+    d.c.keyHeld = true; d.c.ignition++; run(d.phys, 3); d.car.hc.fuel = 0.5; d.car.hc.dry = false; run(d.phys, 0.2); if (!d.car.getState().engineOn) bad.push(`${id}: fuel arrived, no catch`);
+    const hold = (heat, hot) => { const h = mk(); h.car.hc.engine = heat; h.car.hc.engineHot = hot; h.c.keyHeld = true; h.c.ignition++; let t = -1; run(h.phys, 6, i => { if (h.car.getState().engineOn) { t = i / SPS; return false; } }); return { t, cough: h.n('crank-cough') }; };
+    const c0 = hold(0, false), c1 = hold(0.5, false), c2 = hold(1, true);
+    if (!(c0.cough === 0 && c1.cough >= 1 && c2.cough > c1.cough && c0.t > 0 && c1.t > c0.t + 0.3 && c2.t > c1.t && c2.t < 3.5)) bad.push(`${id}: cold ${JSON.stringify(c0)} warm ${JSON.stringify(c1)} hot ${JSON.stringify(c2)}`);
+  }
+  check('every rig', !bad.length, bad.join('; '));
 });
 test('engine heat: load x rpm - cooling: floored 2WD wheelspin climb in L overheats (20-60 s), careful 4WD crawl up 15° and H cruising / flat out stay cold', ['damage', 'full'], check => {
   const drive = (id, lv, gate, w4, secs, gas) => { const phys = new PhysicsWorld(lv), car = new Vehicle(phys, VEHICLES[id], { x: 0, y: 0 }), c = car.controls; car.startEngine(); c.gate = gate; c.fourWD = c.lockR = w4; run(phys, 1);
@@ -3074,6 +3093,13 @@ test('gl lint: tyre dust (tyreDust) -- none at a crawl, grows with wheelspin and
   check('more spin / speed = more', h('dirt', 4, 1) > h('dirt', 2, 1) && h('dirt', 2, 1) > 0 && h('dirt', 0, 12) > h('dirt', 0, 6) && h('dirt', 0, 6) > 0);
   check('by surface; wet none', h('dirt', 4, 1) > h('gravel', 4, 1) && h('gravel', 4, 1) > 3 * h('rock', 4, 1) && h('rock', 4, 1) > h('wood', 4, 1) && ['mud', 'slickclay', 'ford', 'wetwood'].every(n => h(n, 5, 10) === 0));
   check('<= 30 puffs / s per tyre floored on dirt', h('dirt', 10, 15, 2) <= 30, h('dirt', 10, 15, 2).toFixed(0));
+});
+test('gl lint: dust wake (dustWake) -- a moving truck carries, squeezes out and lifts the dust under it, sucks it along behind the tail; none at a crawl or away from it', ['fx', 'lint'], check => {
+  const o = [0, 0, 0, 0], w = { vx: 8, vz: 0, L: 1.9, B: 1, H: 1.6 }, W = GLMOD.dustWake;
+  check('under the body: forward, outward on both sides, up', W(0, 0.3, 0.6, w, 0.5, o) && o[0] > 1 && o[2] > 0 && o[1] > 0 && W(0, 0.3, -0.6, w, 0.5, o) && o[2] < 0);
+  check('behind the tail: follows the truck and closes in, fading with distance', W(-2.2, 0.3, 0.6, w, 0.5, o) && o[0] > 1 && o[2] < 0 && (() => { const a = o[3]; W(-3.8, 0.3, 0.6, w, 0.5, o); return o[3] < a; })());
+  check('reversing: mirrored', W(2.2, 0.3, 0, { ...w, vx: -8 }, 0.5, o) && o[0] < 0);
+  check('crawl, above, beside, far behind: untouched', !W(0, 0.3, 0, { ...w, vx: 0.9 }, 0.5, o) && !W(0, 2, 0, w, 0.5, o) && !W(0, 0.3, 2, w, 0.5, o) && !W(-5, 0.3, 0, w, 0.5, o));
 });
 test('webgl particles (headless): sizes are metres (point size = m x px per m, not raw px), a backfire spits flame + smoke behind the body, ticks only smoke', ['render', 'smoke'], check => {
   const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };

@@ -187,6 +187,13 @@ export function createBodyFx(T = TUNING.fx.body) {
   };
 }
 
+/** Exhaust soot 0..1 (both renderers, render only): floored (> 70 % gas) while the engine is held DOWN under load, below ~half of redline, in gear:
+ *  more fuel than it has air for = black smoke. Spinning free at high rpm, light gas, N or a stopped engine = 0 (thin grey). */
+export function sootOf(v, redline) {
+  if (!v || !v.engineOn || v.neutral || v.gear === 'N') return 0;
+  const sm = u => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+  return sm(((v.throttle || 0) - 0.6) / 0.3) * (1 - sm(((v.rpm || 0) / (redline || 5000) - 0.52) / 0.16));
+}
 /** Headlight level 0..1 from the truck state (both renderers; render only): running 1, key off 0, stalled `stallLamp`, cranking
  *  `crankLamp` sagging with each compression pulse (starter draw), and a subtle irregular flicker DOWN while the engine lugs toward a
  *  stall (hardcore.lugStall): an early warning. Exactly 1 whenever it is not lugging, whatever the rpm. t = render clock (s). */

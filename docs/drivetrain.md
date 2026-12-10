@@ -54,8 +54,9 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 
 ## Ignition
 - Engine OFF on spawn/`reset()` (`hc.off`). Key = `controls.ignition` counter change / `ignition()` → crank `crankTime` (per rig, 0.85–1.05 s; vehicle JSON `hardcore`) → run (`start`/`restart`; dry → `no-start`). Running → `shutdown`. The key is HELD to crank: `controls.keyHeld === false` after ≥ `crankMin` 0.2 s aborts (`crank-abort`, no start); undefined (tests / bots) = held. Test 'key + spawn'.
-- Hard starts are MANUAL: bad = max(body, 0.8·engine heat, hot) ≥ 0.15 → the first key turn rolls `hc.startFails` 1..`crankFails` 2 failing turns. Each: crankTime + `crankFailTime` 0.52 s, one `crank-cough`, then `no-start` {cause 'stumble'}, no toast.
-- Any failed turn sets `hc.noStart` → HUD KEY red until the next turn. Overheated: a catching turn may still not fire (≤ `hotNoStart`, cause 'hot').
+- Empty tank: the starter churns for as long as the key is held and never catches; letting go = `no-start` {cause 'fuel'}, KEY red (bots / tests with `keyHeld` undefined: ends after crankTime). Fuel arriving meanwhile: it catches.
+- Hot engine (heat > `crankHot` 0.25): one longer hold, +1..`crankHotMax` 3 stumbles (by heat) × `crankFailTime` 0.52 s, each a `crank-cough` + needle kick; always catches. Test 'crank'.
+- Battered body (damage ≥ 0.15) is MANUAL: the first key turn rolls `hc.startFails` 1..`crankFails` 2 failing turns, each crankTime + `crankFailTime`, one cough, then `no-start` {cause 'stumble'}, no toast. `hc.noStart` → KEY red until the next turn.
 - Deterministic per key turn (`_crankN`). `startEngine()` = instant (tests/bots/respawn).
 
 ## Damage

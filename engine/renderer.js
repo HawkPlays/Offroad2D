@@ -9,7 +9,7 @@ import { TUNING } from './tuning.js';
 import { str } from './strings.js';
 import { roughAt } from './rough.js';
 import { buildProps, PROP_KINDS } from './levelx.js';
-import { springStep, omegaForLag, squashTarget, createBodyFx, lampLevel, lampRate } from './fx.js';
+import { springStep, omegaForLag, squashTarget, createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
 import { Terrain, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis } from './render-math.js';
 
 const TAU = Math.PI * 2;
@@ -3757,14 +3757,14 @@ export class Renderer {
     const hc = v.hardcore || {}, st = this.stack, zs = (v.z || 0) + (this.dims ? (st && st.z != null ? st.z * this.dims.B : this.dims.zStack) : 0);
     if (st && (v.engineOn || hc.cranking)) {
       const thr = v.throttle || 0, lug = Math.min(1, Number.isFinite(hc.lug) ? hc.lug : 0);
-      const rate = 0.8 + thr * 7 + lug * 12 + (hc.engineHot ? 5 : 0) + (hc.cranking ? 20 : 0);
+      const rate = 0.8 + thr * 7 + lug * 12 + (hc.cranking ? 20 : 0);
       f.acc[4] += dt * rate;
       const iw = (this._idleW || 0) * TUNING.fx.body.idleSmoke, tx = v.x + ca * st.x - sa * st.y1 + iw, ty = v.y + sa * st.x + ca * st.y1 + iw * 0.5;   // idle: the pipe's puffs wobble a few mm
-      const dark = thr > 0.6 || lug > 0.2 || hc.cranking;
+      const so = this._soot = (this._soot || 0) + (sootOf(v, this.shape && this.shape.redlineRpm) - (this._soot || 0)) * Math.min(1, dt / 0.3);   // grey haze, black only when floored + bogged
       while (f.acc[4] >= 1) {
         f.acc[4] -= 1;
-        this._spawn(K.SMOKE, 1, dark ? 0 : 1, tx, ty, (this._sec ? this._sec.mX.x : v.vx) * 0.4 - ca * 0.3 + (R() - 0.5) * 0.25, (this._sec ? this._sec.mY.x : v.vy) * 0.4 + 0.7 + R() * 0.5,
-          0.9 + R() * 0.6, 0.05 + R() * 0.03, 0.22 + thr * 0.12, (0.05 + thr * 0.09 + lug * 0.14) * (hc.engineHot ? 1.3 : 1), zs, (R() - 0.5) * 0.3);
+        this._spawn(K.SMOKE, 1, R() < so * 1.4 ? 0 : 1, tx, ty, (this._sec ? this._sec.mX.x : v.vx) * 0.4 - ca * 0.3 + (R() - 0.5) * 0.25, (this._sec ? this._sec.mY.x : v.vy) * 0.4 + 0.7 + R() * 0.5,
+          0.9 + R() * 0.6, 0.05 + R() * 0.03, 0.22 + thr * 0.12 + so * 0.15, 0.06 + thr * 0.05 + so * 0.35, zs, (R() - 0.5) * 0.3);
       }
     } else f.acc[4] = 0;
     if (st && this._catchPuff > 0) {                                  // engine just caught: one thick grey puff out of the pipe (light enough for night)

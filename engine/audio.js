@@ -571,7 +571,7 @@ export function createAudio(opts = {}) {
               stalled: false, misfire: false, axle: [false, false], body: null };
   const mix = { lo: 0, hi: 0, q: 0, pink: 0, brown: 0, gain: 0 };
   // samples: buf[name] = decoded AudioBuffer (loops already seamless), vox[name] = running loop voice {src, f, g}
-  const buf = {}, vox = {}, smp = { loaded: [], failed: [], total: Object.keys(SFX).length };
+  const buf = {}, vox = {}, smp = { loaded: [], failed: [], total: Object.keys(SFX).length };   // total = fetches started (+ SFX): loaded + failed reaches it when everything is decoded
   const cool = { metal: 0, boulder: 0, splash: 0, thud: 0, misfire: 0, notch: 0, grind: 0, tick2: 0, groan: 0, spring: 0, rev: 0, tick: 0, clink: 0, pop: 0 };
   let gear = null;                                         // last {fourWD, lockF, lockR, rev, range, pend}; null = prime silently
   const voicer = createImpactVoicer();                     // impact sound planner (variants / cooldown / cluster)
@@ -707,7 +707,7 @@ export function createAudio(opts = {}) {
   /** Profile / crank recording by file name (fetched + decoded once, shared between trucks). */
   function loadFile(f) {
     if (!f || files[f] || opts.samples === false || typeof fetch !== 'function') return;
-    files[f] = 'loading';
+    files[f] = 'loading'; smp.total++;
     fetch(sfxBase + f).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status)))).then(decode)
       .then(b => { files[f] = g ? b : undefined; if (g) smp.loaded.push(f); })
       .catch(() => { files[f] = 'failed'; smp.failed.push(f); });

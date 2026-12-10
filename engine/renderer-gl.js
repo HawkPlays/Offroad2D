@@ -9,7 +9,7 @@
 import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { BRIDGE } from './physics.js';
-import { createBodyFx, lampLevel, lampRate } from './fx.js';
+import { createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
 import { edgeDrop, ropeHull, ropeRowZ } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
@@ -28,6 +28,17 @@ export function tyreDust(surface, slip, v, load = 1) {
   const sm = (x, a, b) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); }, [h, g] = dustOf(surface);
   const spin = sm(Math.abs(slip), 0.8, 4.5), roll = sm(Math.abs(v), 3, 13), L = clamp(load, 0, 1.3);
   return { haze: h * L * (12 * spin + 9 * roll), grit: g * L * (16 * spin + 3 * roll * roll), spin, roll };
+}
+/** Air the truck drags through hanging dust (pure): puff at (dx, dy, dz) from the truck's ground point, R 0..1 its random -> out [target vx, vy, vz,
+ *  strength 0..1], false = untouched. Under / beside the body the air is carried along, squeezed out to the sides and rolled up; just behind
+ *  the tail the low pressure sucks it after the truck. Grows with speed (none at a crawl). */
+export function dustWake(dx, dy, dz, w, R, out) {
+  const sp = Math.abs(w.vx), f = clamp((sp - 1) / 5, 0, 1), dir = w.vx < 0 ? -1 : 1, ax = dx * dir, W = w.B + 0.5;
+  if (f <= 0 || dy > w.H || dy < -0.5 || Math.abs(dz) > W || ax > w.L + 0.4 || ax < -w.L - 2.5) return false;
+  const tail = ax < -w.L, side = dz < 0 ? -1 : 1, k = tail ? 1 + (ax + w.L) / 2.5 : 1, edge = clamp((W - Math.abs(dz)) / 0.5, 0, 1);
+  out[0] = w.vx * (tail ? 0.45 * k : 0.3 + 0.25 * R); out[1] = sp * (tail ? 0.10 : 0.05 + 0.12 * R); out[2] = (w.vz || 0) + (tail ? -dz * 0.8 : side * sp * (0.12 + 0.16 * R));
+  out[3] = f * k * edge;
+  return out[3] > 0.02;
 }
 const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|clay|slick|swamp/.test(n || ''), isWater = n => /ford|water|river/.test(n || '');
 const QMODES = { low: 1, med: 1.5, high: 2 };
@@ -62,7 +73,7 @@ const TYRE_ART = ['', 'bogger', 'buggy', 'truggy', 'fango'];
 const DISP_CLASSES = ['rock', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v'];
 const ROPE_N = TUNING.rope.n, ROPE_R = TUNING.rope.r;   // winch rope: segments, radius (m) (shared with the physics pull)
 const DECK_W = 1.9;   // bridge deck half width (renderer.js W; rope rails at physics BRIDGE.rail 1.85)
-const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e'), STEAMC = new THREE.Color('#f2f4f5'), GREYC = new THREE.Color('#a3a6a9');
+const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e'), SOOTC = new THREE.Color('#0b0b0c'), STEAMC = new THREE.Color('#f2f4f5'), GREYC = new THREE.Color('#a3a6a9');
 
 let seed = 0x9e3779b9;                                                  // render-only noise (never touches the sim)
 const rnd = () => { seed = (Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) | 0; return ((seed >>> 0) % 100000) / 100000; };
@@ -155,6 +166,23 @@ class Pool {
   }
   /** wisp {ramp s, turb m/s², calm 1/s, fade s}: puffs fade IN over `fade` (never pop up as a blob); buoyancy + curl only build up with age (hot gas leaves as a jet, slows, then curls and rises). */
   step(dt, floor) {
+    this._step(dt, floor);
+  }
+  /** The truck driving through hanging dust (dustWake per puff; grains / clumps keep flying): w {x, y, z, vx, vz, L half length, B half width, H height}. */
+  stir(dt, w) {
+    const P = this.p, V = this.v, o = this._wk || (this._wk = [0, 0, 0, 0]);
+    let n = 0;
+    for (let i = 0; i < this.n; i++) {
+      if (this.q[2 * i] >= 1) continue;
+      const q = 3 * i;
+      if (!dustWake(P[q] - w.x, P[q + 1] - w.y, P[q + 2] - w.z, w, this.q[2 * i], o)) continue;
+      const a = 1 - Math.exp(-7 * o[3] * dt); n++;
+      V[q] += (o[0] - V[q]) * a; V[q + 1] += (o[1] - V[q + 1]) * a; V[q + 2] += (o[2] - V[q + 2]) * a;
+      this.s[i] += 0.5 * o[3] * dt; this.life[i] = Math.min(this.T[i], this.life[i] + 0.35 * o[3] * dt);   // torn open + stirred up again: spreads, hangs a little longer
+    }
+    return n;
+  }
+  _step(dt, floor) {
     const P = this.p, V = this.v, k = Math.exp(-this.drag * dt), W = this.wisp, kg = W ? Math.exp(-W.calm * dt) : 1, kc = Math.exp(-0.35 * dt), T0 = (this.clock += dt);
     for (let i = 0; i < this.n;) {
       if ((this.life[i] -= dt) <= 0) {                                 // swap-remove
@@ -1103,6 +1131,10 @@ export class RendererGL {
       }
       if (v && dt > 0) this._emit(v, dt);
       const floor = x => this.terrain.gy(x) - 0.3;
+      if (v && dt > 0 && this.truck && this.q.mode !== 'low' && this.dust.n) {   // LOW graphics: the dust just hangs
+        const w = this._wake || (this._wake = {}), r = this.truck.r || 0.5; w.x = v.x; w.y = Infinity; for (const o of v.wheels) w.y = Math.min(w.y, o.y - r); w.z = v.z || 0; w.vx = v.vx || 0; w.vz = v.vz || 0; w.L = 1.9; w.B = this.truck.B + 0.3; w.H = 1.6;
+        this._stirred = this.dust.stir(dt, w);
+      }
       this.dust.step(dt, floor); this.smoke.step(dt, () => -1e9); this.flame.step(dt, () => -1e9);
     }
     // sun (directional: only its direction matters) follows the truck
@@ -1665,12 +1697,13 @@ export class RendererGL {
     }
     if (v.engineOn && this.truck) {
       const red = (this.shape && this.shape.redlineRpm) || 3000, k = clamp((v.rpm || 0) / red, 0, 1);
-      acc[4] += dt * (5 + 30 * k * k);
+      const so = this._soot = (this._soot || 0) + (sootOf(v, red) - (this._soot || 0)) * Math.min(1, dt / 0.3);   // black only when floored + bogged (fx.js sootOf)
+      acc[4] += dt * (5 + 30 * k * k + 22 * so);
       if (acc[4] >= 1) {
         const [p, d] = this._pipe();
-        c.copy(SMOKEC).lerp(GREYC, 0.5);                                // thin grey haze, a little denser with the revs (never a black column)
+        c.copy(SMOKEC).lerp(GREYC, 0.5).lerp(SOOTC, so);                // thin grey haze, a little denser with the revs; soot black when bogged
         if (this.stutter) this.stutter.first('fx', 'smoke');
-        while (acc[4] >= 1) { acc[4] -= 1; const s = (0.9 + 3.4 * k) * (0.7 + 0.6 * rnd()), u = rnd() * 0.06 * Math.abs(v.vx || 0); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, (v.vx || 0) * 0.5 + d.x * s, (v.vy || 0) * 0.5 + d.y * s + (rnd() - 0.5) * 0.15, d.z * s + (rnd() - 0.5) * 0.2, c, 0.14 + 0.1 * k, 1 + 0.8 * rnd(), 0.13 + 0.08 * rnd() + 0.015 * Math.abs(v.vx || 0), 0.65); }
+        while (acc[4] >= 1) { acc[4] -= 1; const s = (0.9 + 3.4 * k) * (0.7 + 0.6 * rnd()), u = rnd() * 0.06 * Math.abs(v.vx || 0); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, (v.vx || 0) * 0.5 + d.x * s, (v.vy || 0) * 0.5 + d.y * s + (rnd() - 0.5) * 0.15, d.z * s + (rnd() - 0.5) * 0.2, c, 0.14 + 0.1 * k + 0.42 * so, 1 + 0.8 * rnd() + 0.5 * so, 0.13 + 0.08 * rnd() + 0.015 * Math.abs(v.vx || 0) + 0.06 * so, 0.65 + 0.35 * so); }
       }
     }
   }
