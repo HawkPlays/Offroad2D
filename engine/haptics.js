@@ -18,6 +18,7 @@ const KINDS = {   // pattern ms (light) · priority · cooldown s; thump / crash
   commit:   { p: [16], pri: 2, cool: 0.12 },
   catch:    { p: [14], pri: 2, cool: 0.3 },
   cough:    { p: [9, 45, 9, 45, 9], pri: 2, cool: 0.3 },
+  pop:      { p: k => [Math.round(6 + 8 * k)], pri: 1, cool: 0.07 },   // overrun backfire bang
   star:     { p: [14], pri: 2, cool: 0.1 },
   thump:    { p: k => [Math.round(9 + 26 * k)], pri: 3, cool: 0.22 },
   crash:    { p: k => [Math.round(22 + 18 * k)], pri: 4, cool: 0.3 },

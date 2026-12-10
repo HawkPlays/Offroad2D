@@ -53,6 +53,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `vehicles.md`: truck list, truck JSON, per-truck tuning, showroom. Read before editing or adding a truck.
 - `renderer-painter.md`: 2.5D depth-sorted painter and the full draw order. Read for any draw-order / occlusion work.
 - `renderer-gl.md`: WebGL renderer (default; `?r=canvas` fallback, FPS overlay), shared render-math, camera match, pose, squash, wheels. Read for any GL work.
+- `renderer-gl-fx.md`: GL particles (dust, smoke, flame). Read for FX.
 - `renderer-gl-detail.md`: GL meshes: displacement, logs, stones, bridges, anchors, tyres, coverage test.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows, `tools/gl-luma.mjs`. Read for GL look work.
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay. Read for visual work.

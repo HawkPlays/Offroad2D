@@ -3773,6 +3773,8 @@ export class Renderer {
         1 + R() * 0.8, 0.12 + R() * 0.1, 0.6, 0.55, zs, (R() - 0.3) * 0.8);
     }
     this._catchPuff = 0;
+    if (st && this._pops) for (const k of this._pops) this._popFx(k, v, v.x + ca * st.x - sa * st.y1, v.y + sa * st.x + ca * st.y1, zs);
+    this._pops = null;
     // misfire: backfire pop (dark puff burst + a spit of flame) on each new misfire slot
     if (st && hc.misfire && !this._misPrev) {
       const tx = v.x + ca * st.x - sa * st.y1, ty = v.y + sa * st.x + ca * st.y1;
@@ -3800,6 +3802,13 @@ export class Renderer {
     this._trackEmit(v);
   }
 
+  /** Backfire (glue: audio.onPop), k 0..1: a spit of flame + a wisp of smoke out of the pipe with the next frame. */
+  pop(k) { (this._pops || (this._pops = [])).push(k); }
+  _popFx(k, v, tx, ty, zs) {
+    const ca = Math.cos(v.angle), sa = Math.sin(v.angle), R = Math.random, vx = v.vx || 0, vy = v.vy || 0;
+    if (k >= 0.3) for (let i = 0; i < 3 + Math.round(5 * k); i++) { const s = (2 + 5 * k) * (0.4 + R()); this._spawn(K.SPARK, 1, 2 + (i & 1), tx, ty, vx - ca * s, vy - sa * s + (R() - 0.3) * 1.2, 0.07 + R() * 0.07, 0.05 + 0.06 * k, 0, 1, zs); }
+    for (let i = 0; i < 1 + Math.round(2 * k); i++) this._spawn(K.SMOKE, 1, 1, tx, ty, vx * 0.4 - ca * (0.6 + R()), vy * 0.4 + 0.4 + R() * 0.5, 0.6 + R() * 0.4, 0.06 + 0.05 * k, 0.4, 0.2 + 0.25 * k, zs);
+  }
   _stepFx(dt) {
     const f = this.fx;
     for (let i = 0; i < f.n; i++) {

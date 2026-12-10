@@ -295,8 +295,8 @@ export const TUNING = {
       // stall cue (render only): fore-aft lurch = the drawn body pitches nose-down by ~stallDeg, then rocks back (spring stallHz / stallZeta);
       // stallLamp = headlight level while stalled (key off = 0)
       stallDeg: 2.2, stallHz: 2.4, stallZeta: 0.32, stallLamp: 0.65,
-      // catch cue (render only): body shake as the engine fires (deg / m peak swing, Hz, decay s; x engine size) + `catchPuff` smoke puffs
-      catchDeg: 1.5, catchLift: 0.022, catchHz: 6.5, catchTau: 0.22, catchPuff: 16,
+      // engine start cue (render only, body ROLL): starter tremor crankDeg, catch twist peak catchDeg (x torque / mass) at catchTp s, `catchPuff` smoke puffs
+      crankDeg: 0.1, catchDeg: 1.3, catchTp: 0.065, catchPuff: 30,
       // starter draw: lamps at crankLamp while cranking, sagging crankDip more on each compression pulse (crankHz); lugging toward a
       // stall (hc.lug past lugFrom .. lugFull) the lamps flicker down by up to lugFlick (fx.js lampLevel; 0 at any rpm without lug)
       crankLamp: 0.5, crankDip: 0.16, crankHz: 5, lugFrom: 0.08, lugFull: 0.6, lugFlick: 0.28 },

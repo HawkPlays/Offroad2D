@@ -320,6 +320,9 @@
       // Part 2 impact events (bump stop / droop strap / rock hit) -> camera shake + dust puff + thud + short vibrate; one per kind per 80 ms
       'impact': e => { const f = impactFx.handle(e, phys.time); if (f && running && !paused) { renderer.impact(f); audio.impact?.(f); hud.haptic(f.vib, f.vibK); } },
     };
+    const pops = [];                                               // backfires: flame + puff (+ a light tick for an overrun bang) in step with the sound
+    audio.onPop = (k, delay, kind) => { if (running && !paused) pops.push({ k, at: delay, kind }); };
+    const popFx = dt => { for (let i = pops.length - 1; i >= 0; i--) { const p = pops[i]; if ((p.at -= dt) > 0) continue; pops.splice(i, 1); renderer.pop?.(p.k); if (p.kind === 'pop' && p.k > 0.45) hud.haptic('pop', p.k); } };
     renderer.onKick = k => { if (running && !paused && k >= 0.12) hud.haptic('thump', Math.min(1, k / 0.6)); };   // hard landings / strikes
 
     // start screen: ?level= else level01 (not the last played one: dev levels stay unlisted and never become the default)
@@ -467,6 +470,7 @@
       }
 
       const v = car.getState();
+      popFx(dt);
       if (broke && !failed && !finished && v.y < broke.y - 2.2)        // went down with a collapsed bridge
         failed = { at: phys.time, x: v.x, cause: 'THE BRIDGE COLLAPSED', shown: false };
       if (failed && !failed.shown && phys.time - failed.at > 1.6) {   // let the fall play out (camera follows it down), then LEVEL FAILED

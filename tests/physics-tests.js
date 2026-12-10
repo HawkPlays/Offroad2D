@@ -1177,6 +1177,18 @@ test('audio lint: zone engine (pre-cut steady loops): files + loops.json f0, pit
   for (const id of Object.keys(LEVELS_P2)) { const pal = (LEVELS_P2[id].scenery || {}).pal || 'forest';
     const A = AUDM.AMBIENT[pal]; check(`${id}: ambient biome '${pal}': wind 10-15 %, birds 20-25 % of engine, every 8-30 s`, A && A.wind >= 0.1 && A.wind <= 0.15 && A.birds >= 0.2 && A.birds <= 0.25 && A.every[0] >= 8 && A.every[1] <= 30); }
 });
+test('audio lint: backfire timing (createPopper) -- overrun = irregular pops that die out, limiter = ragged bursts, none without high revs; every take exists', ['audio', 'lint'], check => {
+  const mk = seed => { let r = seed * 9301 + 49297; return () => (r = (r * 9301 + 49297) % 233280) / 233280; };
+  const lift = (gas, rn, secs, seed) => { const p = AUDM.createPopper(mk(seed)), o = []; for (let t = 0; t < secs; t += 1 / 60) p.over(gas, rn, 1 / 60); for (let t = 0; t < 8; t += 1 / 60) { const e = p.over(0, 0.3, 1 / 60); if (e) o.push({ t, ...e }); } return { o, p }; };
+  const L = Array.from({ length: 40 }, (_, i) => lift(1, 1, 1.5, i + 1).o), n = L.map(l => l.length), gaps = L.flatMap(l => l.slice(1).map((e, i) => e.t - l[i].t)), half = (l, a, b) => l.filter(e => e.t >= a && e.t < b).length;
+  check('after a full-rev pull: 4-14 pops, first <= 0.35 s, over within 5 s', Math.min(...n) >= 4 && Math.max(...n) <= 14 && L.every(l => l[0].t <= 0.35 && l[l.length - 1].t < 5), `${Math.min(...n)}-${Math.max(...n)}`);
+  check('gaps irregular (shortest < 0.2 s, longest > 0.6 s), levels vary > 2x, denser early than late', Math.min(...gaps) < 0.2 && Math.max(...gaps) > 0.6 && Math.max(...L.flat().map(e => e.k)) > 2 * Math.min(...L.flat().map(e => e.k)) && L.reduce((a, l) => a + half(l, 0, 1.5) - half(l, 1.5, 3), 0) > 0);
+  check('low revs or part gas: nothing; gas back on ends it', lift(1, 0.6, 2, 1).o.length === 0 && lift(0.5, 1, 2, 1).o.length === 0 && (() => { const { p } = lift(1, 1, 0, 1); for (let i = 0; i < 90; i++) p.over(1, 1, 1 / 60); p.over(0, 1, 1 / 60); p.over(0.5, 0.5, 1 / 60); return !p.running; })());
+  const p = AUDM.createPopper(mk(4)); let k = 0, miss = 0; for (let i = 0; i < 400; i++) p.lim() ? k++ : miss++;
+  check('limiter: 60-85 % of the cuts pop (ragged, not a machine gun)', k / 400 > 0.6 && k / 400 < 0.85 && miss > 0, (k / 400).toFixed(2));
+  const pp = AUDM.ENGINE_PROFILES.fango.pops, files = [...pp.bang, ...pp.tick];
+  check('>= 5 bangs + >= 4 ticks, all on disk, the player\'s own clean take among them', pp.bang.length >= 5 && pp.tick.length >= 4 && files.includes('engine/new_rev_backfire.ogg') && files.every(f => FS_.existsSync(new URL('../sfx/' + f, import.meta.url))));
+});
 test('fx lint: stall lurch (render only) -- running -> stalled kicks a nose-down pitch ~stallDeg that rocks back and settles; key-off does not', ['fx', 'lint'], check => {
   const FX = FXMOD.createBodyFx(), T = TUNING.fx.body, I = { on: true, stalled: false, rpm: 800, idleRpm: 800, torque: 0, mass: 1500 };
   for (let i = 0; i < 60; i++) FX.step(I, 1 / 60);
@@ -1190,13 +1202,18 @@ test('fx lint: stall lurch (render only) -- running -> stalled kicks a nose-down
   J.on = false; let k = 0; for (let i = 0; i < 60; i++) k = Math.max(k, Math.abs(K.step(J, 1 / 60).lurch));
   check('key-off: no lurch', k === 0, k);
 });
-test('fx lint: engine catch (render only) -- cranking -> running kicks a body shake + one puff flag, gone in 1.5 s; an instant start (respawn) does not', ['fx', 'lint'], check => {
-  const T = TUNING.fx.body, D = Math.PI / 180, go = crank => { const F = FXMOD.createBodyFx(), I = { on: false, cranking: crank, rpm: 300, idleRpm: 800, torque: 0, torqueMax: 400, mass: 1500 }; let puffs = 0, pk = 0, bob = 0, o;
-    for (let i = 0; i < 30; i++) F.step(I, 1 / 60); I.on = true; I.cranking = false; I.rpm = 800;
-    for (let i = 0; i < 90; i++) { o = F.step(I, 1 / 60); if (o.caught) puffs++; pk = Math.max(pk, Math.abs(o.lurch)); bob = Math.max(bob, Math.abs(o.bob)); } return { puffs, pk: pk / D, bob, end: Math.abs(o.lurch) / D }; };
-  const c = go(true), r = go(false);
-  check('caught: 1 puff, rock 0.6-1x catchDeg, bounce > 1 cm, settled < 0.05 deg', c.puffs === 1 && c.pk > 0.6 * T.catchDeg && c.pk <= T.catchDeg && c.bob > 0.01 && c.end < 0.05, JSON.stringify(c));
-  check('no crank: nothing', r.puffs === 0 && r.pk === 0 && r.bob === 0, JSON.stringify(r));
+test('fx lint: engine start (render only) -- body ROLL only: starter tremor, then one damped twist as it catches (no hop, no pitch, no swing back), one puff; warm is milder than cold; an instant start (respawn) moves nothing', ['fx', 'lint'], check => {
+  const T = TUNING.fx.body, D = Math.PI / 180, I = { on: false, cranking: true, rpm: 300, idleRpm: 800, torque: 0, torqueMax: 400, mass: 1400 };
+  const start = (F, crank, off = 0.5) => { let puffs = 0, pk = 0, tp = 0, back = 0, late = 0, trem = 0, other = 0, o; Object.assign(I, { on: false, cranking: crank, rpm: 300 });
+    for (let t = 0; t < off; t += 1 / 60) { o = F.step(I, 1 / 60); trem = Math.max(trem, Math.abs(o.twist)); } Object.assign(I, { on: true, cranking: false, rpm: 800 });
+    for (let i = 0; i < 120; i++) { o = F.step(I, 1 / 60); if (o.caught) puffs++; const a = -o.twist / D; if (a > pk) { pk = a; tp = i / 60; } if (i > 6) back = Math.max(back, -a); if (i > 30) late = Math.max(late, Math.abs(a)); other = Math.max(other, Math.abs(o.lurch), Math.abs(o.dy)); }
+    return { puffs, pk, tp, back, late, trem: trem / D, other }; };
+  const F = FXMOD.createBodyFx(), c = start(F, true); for (let i = 0; i < 60 * 50; i++) F.step(I, 1 / 60);
+  const w = start(F, true), r = start(FXMOD.createBodyFx(), false);
+  check('cold: peak 1-2 deg within 0.12 s, hardly any swing back (< 0.2 deg), < 0.2 deg after 0.5 s, one puff', c.puffs === 1 && c.pk > 1 && c.pk < 2 && c.tp <= 0.12 && c.back < 0.2 && c.late < 0.2, JSON.stringify(c));
+  check('tremor while cranking is tiny (0.05-0.2 deg); nothing pitches or hops', c.trem > 0.05 && c.trem < 0.2 && c.other === 0, JSON.stringify(c));
+  check('warm: milder twist, smoother after it', w.pk < 0.75 * c.pk && w.late < c.late, JSON.stringify(w));
+  check('no crank: nothing', r.puffs === 0 && r.pk === 0 && r.trem === 0, JSON.stringify(r));
 });
 test('fx lint: lamp level -- 1 running at any rpm, 65 % stalled, dips while cranking, flickers only while lugging toward a stall', ['fx', 'lint'], check => {
   const L = FXMOD.lampLevel, v = (o, h = {}) => ({ engineOn: true, stalled: false, rpm: 900, ...o, hardcore: { lugStall: 0, cranking: false, ...h } });
@@ -1225,6 +1242,18 @@ test('key + spawn: the key must be held crankTime to start (early release = shor
     if (Math.abs(d) > 0.03 || rev < 1.5 * cfg.engine.idleRpm || roll > -0.5) bad.push(`${id}: held ${n3(d)} m, rev ${n2(rev)}, N later ${n2(roll)} m`);
   }
   check('held key starts, early release does not; N spawn holds', !bad.length, bad.join('; '));
+});
+test('tyre spring: one per tyre, shared by its contacts -- parked on a joint of two ground segments no wheel hops (every rig, shallow dip / crest joints + the level02 start)', ['suspension', 'smoke'], check => {
+  const hop = (lv, cfg, spawn) => { const phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, spawn); car.controls.brake = 1; run(phys, 4); const a = [], b = []; let two = 0;
+    run(phys, 1, () => car.getState().wheels.forEach((w, i) => { a[i] = Math.min(a[i] ?? 1e9, w.y); b[i] = Math.max(b[i] ?? -1e9, w.y); if (w.contacts.length > 1) two++; })); return { mm: 1000 * Math.max(...b.map((v, i) => v - a[i])), two }; };
+  let two = 0;
+  for (const [id, cfg] of Object.entries(VEHICLES)) {
+    const xr = cfg.axles[1].mount[0], r = { start: hop(LEVELS.level02, cfg, LEVELS.level02.spawn) };
+    for (const [n, k] of [['dip', 0.01], ['crest', -0.01]]) for (const dx of [-0.004, 0.004]) r[n + dx] = hop({ ground: [{ surface: 'dirt', points: [[-40, 0], [xr + dx, 0], [40, k * (40 - xr)]] }] }, cfg, { x: 0, y: 0 });
+    for (const q of Object.values(r)) two += q.two;
+    check(`${id}: every wheel still (< 0.5 mm in 1 s)`, Object.values(r).every(q => q.mm < 0.5), Object.entries(r).map(([k, q]) => `${k} ${n2(q.mm)}`).join(', '));
+  }
+  check('the fixtures do park tyres on two contacts', two > 0, two);
 });
 test('engine heat: load x rpm - cooling: floored 2WD wheelspin climb in L overheats (20-60 s), careful 4WD crawl up 15° and H cruising / flat out stay cold', ['damage', 'full'], check => {
   const drive = (id, lv, gate, w4, secs, gas) => { const phys = new PhysicsWorld(lv), car = new Vehicle(phys, VEHICLES[id], { x: 0, y: 0 }), c = car.controls; car.startEngine(); c.gate = gate; c.fourWD = c.lockR = w4; run(phys, 1);
@@ -3019,7 +3048,7 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
   // idle: chassis exactly still (dy / roll / pitch = 0 at idle, cranking, revved w/o torque); only the exhaust cue `idle` moves
   const amp = (I, secs = 4) => { let c = 0, e = 0; run1(I, secs, (o, t) => { if (t > 1) { c = Math.max(c, Math.abs(o.dy), Math.abs(o.roll), Math.abs(o.pitch)); e = Math.max(e, Math.abs(o.idle)); } }); return { chassis: c, idle: e }; };
   const idle = amp(base), off = amp({ ...base, on: false }), revved = amp({ ...base, rpm: 3000 }), moving = amp({ ...base, speed: 6 }), crank = amp({ ...base, on: false, cranking: true });
-  check('idle / cranking / off: chassis exactly still (0 px), no idle shake', idle.chassis === 0 && crank.chassis === 0 && off.chassis === 0, `chassis idle ${idle.chassis} crank ${crank.chassis}`);
+  check('idle / off: chassis exactly still (0 px), no idle shake; cranking: only the starter tremor (<= 0.2 deg)', idle.chassis === 0 && crank.chassis * D <= 0.2 && off.chassis === 0, `chassis idle ${idle.chassis} crank ${crank.chassis}`);
   check('idle exhaust cue: present at idle, gone when off, fades with revs, less while driving, stronger cranking', idle.idle > 0.3 && off.idle < 1e-6 && revved.idle < 0.35 * idle.idle && moving.idle < 0.75 * idle.idle && crank.idle > idle.idle, `idle ${n2(idle.idle)} off ${n2(off.idle)} 3000 rpm ${n2(revved.idle)} moving ${n2(moving.idle)} crank ${n2(crank.idle)}`);
   const big = amp({ ...base, torqueMax: 520 }), small = amp({ ...base, torqueMax: 300 });
   check('bigger engines wobble the exhaust more', big.idle > small.idle, `${n2(big.idle)} vs ${n2(small.idle)}`);
@@ -3029,6 +3058,25 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
 
 // ---- WebGL prototype (renderer-gl.js, headless scene graph): pose + contact + framing, no pixels --------------------------------
 const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, GLG = isNode ? await import('../engine/gl-ground.js') : null, RM = await import('../engine/render-math.js'), GLW = isNode ? await import('../engine/gl-wheel.js') : null;
+test('gl lint: tyre dust (tyreDust) -- none at a crawl, grows with wheelspin and speed, by surface (dirt > gravel > rock > wood, wet none), bounded', ['fx', 'lint'], check => {
+  const T = GLMOD.tyreDust, h = (...a) => T(...a).haze;
+  check('crawl (1.5 m/s, 0.3 m/s slip): nothing on any surface', ['dirt', 'rock', 'gravel', 'scree', 'wood', 'mud'].every(n => h(n, 0.3, 1.5) === 0 && T(n, 0.3, 1.5).grit === 0));
+  check('more spin / speed = more', h('dirt', 4, 1) > h('dirt', 2, 1) && h('dirt', 2, 1) > 0 && h('dirt', 0, 12) > h('dirt', 0, 6) && h('dirt', 0, 6) > 0);
+  check('by surface; wet none', h('dirt', 4, 1) > h('gravel', 4, 1) && h('gravel', 4, 1) > 3 * h('rock', 4, 1) && h('rock', 4, 1) > h('wood', 4, 1) && ['mud', 'slickclay', 'ford', 'wetwood'].every(n => h(n, 5, 10) === 0));
+  check('<= 30 puffs / s per tyre floored on dirt', h('dirt', 10, 15, 2) <= 30, h('dirt', 10, 15, 2).toFixed(0));
+});
+test('webgl particles (headless): sizes are metres (point size = m x px per m, not raw px), a backfire spits flame + smoke behind the body, ticks only smoke', ['render', 'smoke'], check => {
+  const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
+  for (const id of Object.keys(VEHICLES)) {
+    const cfg = VEHICLES[id], phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, lv.spawn), G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
+    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look }); run(phys, 0.5);
+    const draw = () => G.draw({ vehicle: car.getState(), dyn: phys.getDynamic(), dt: 1 / 60, cam: '2.5D' }); draw(); G.clearFx();
+    G.pop(0.1); draw(); const t = G.flame.n, ts = G.smoke.n; G.pop(0.9); draw();
+    const m = G.smoke.obj.material, sh = { vertexShader: 'void main() { gl_PointSize = size; }', fragmentShader: '#include <map_particle_fragment>' }; m.onBeforeCompile(sh);
+    check(`${id}: material size = px per m, shader x per-particle size, flame blob >= 8 px`, [G.dust, G.smoke, G.flame].every(p => p.obj.material.size === G.ppm) && /size \* aSize/.test(sh.vertexShader) && /smoothstep/.test(sh.fragmentShader) && Math.max(...G.flame.s.slice(0, G.flame.n)) * G.ppm >= 8, `${G.ppm.toFixed(0)} px/m`);
+    check(`${id}: tick = smoke only, bang = flame, outlet clear of the body`, t === 0 && ts > 0 && G.flame.n >= 6 && (G.truck.stack.x < (car.getShape().shapes.find(q => q.kind === 'frame') || { points: [[-9, 0]] }).points.reduce((a, q) => Math.min(a, q[0] ?? q.x), 9) + 0.15 || G.truck.stack.y > 0.8), `${t} ${ts} ${G.flame.n} ${G.truck.stack.x.toFixed(2)}`);
+  }
+});
 test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 cm of the drawn terrain mesh, chassis + hubs at the render pose (physics + pitchGain, < 1 mm), world points frame on screen like the 2.5D view (< 0.5 px)', ['render', 'smoke'], check => {
   const M1 = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }, ctx = new Proxy({}, { get: (t, k) => k in t ? t[k] : k === 'getTransform' ? () => M1 : P3.ctx[k], set: (t, k, v) => { t[k] = v; return true; } });   // stub + getTransform (2D side view)
   const lv = LEVELS.level02, cfg = VEHICLES.crawler01, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
@@ -3059,6 +3107,7 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
       hubErr = Math.max(hubErr, Math.hypot(V3.x - o.x, V3.y - o.y, V3.z - o.z));   // the physics wheel body (planar x, y + trail z)
       RM.hubLocal(v, o, H); RM.bodyPoint(v, H[0], H[1], o.lz, P); physErr = Math.max(physErr, Math.hypot(V3.x - P[0], V3.y - P[1], V3.z - P[2]));   // vs the rigid-chassis hub (info)
       if (!o.grounded || !o.contacts.length || !o.contacts.every(c => c.terrain)) return;
+      if (!(o.load > 50)) return;   // < 50 N: leaving the ground over a crest, the contact is only ending
       // tread vs the drawn mesh: distance from the drawn hub to the mesh profile at the hub's depth, minus the radius
       let d = Infinity;
       const hw = sh.tyreWidth / 2 - TRAIL.treadIn, zs = [-1, -0.5, 0, 0.5, 1].map(f => V3.z + f * hw);   // the flat tread (shoulders rounded) rests on the highest mesh line under it

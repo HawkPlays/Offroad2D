@@ -130,31 +130,40 @@ export function createImpactFx(T = TUNING.fx.impact) {
 
 /**
  * Render-only body motion (TUNING.fx.body): engine torque-reaction tilt (chassis) + idle cue (`idle`, exhaust only). One instance per renderer; step() fills the
- * shared `out` {lurch (rad: stall + catch rock) + bob (m: catch bounce) + caught (engine just fired), dy (m), roll (rad, − = near side up), pitch (rad, + = nose up), idle (exhaust wobble signal)}; no allocation. Deterministic (time-based, no Math.random).
+ * shared `out` {lurch (rad: stall), twist (rad, body roll: starter tremor + engine-catch twist), caught (engine just fired), dy (m), roll (rad, − = near side up), pitch (rad, + = nose up), idle (exhaust wobble signal)}; no allocation. Deterministic (time-based, no Math.random).
  * in: {on, cranking, rpm, idleRpm, torque (Te N·m), torqueMax, mass (kg), speed (m/s)}.
  */
 export function createBodyFx(T = TUNING.fx.body) {
-  const D = Math.PI / 180, s = { x: 0, v: 0 }, lu = { x: 0, v: 0 }, out = { dy: 0, roll: 0, pitch: 0, f: 0, idle: 0, lurch: 0, bob: 0, caught: false };
-  let t = 0, amp = 0, wasOn = false, wasCrank = false, tc = -1;
+  const D = Math.PI / 180, s = { x: 0, v: 0 }, lu = { x: 0, v: 0 }, out = { dy: 0, roll: 0, pitch: 0, f: 0, idle: 0, lurch: 0, twist: 0, caught: false };
+  let t = 0, amp = 0, wasOn = false, wasCrank = false, tc = -1, warm = 0, cold = 1, crk = 0;
   return {
     out,
-    reset() { s.x = s.v = lu.x = lu.v = 0; t = 0; amp = 0; wasOn = wasCrank = false; tc = -1; out.caught = false; out.dy = out.roll = out.pitch = out.idle = out.lurch = out.bob = 0; },
+    reset() { s.x = s.v = lu.x = lu.v = 0; t = 0; amp = 0; wasOn = wasCrank = false; tc = -1; warm = crk = 0; cold = 1; out.caught = false; out.dy = out.roll = out.pitch = out.idle = out.lurch = out.twist = 0; },
     step(I, dt) {
       if (!(dt > 0)) return out;
       t += dt;
       // stall lurch: running -> stalled edge kicks a pitch spring (velocity so its first swing peaks ~stallDeg nose-down)
       const wl = 2 * Math.PI * T.stallHz;
       if (wasOn && !I.on && I.stalled) lu.v = -T.stallDeg * D * wl * Math.exp(T.stallZeta * Math.atan(Math.sqrt(1 - T.stallZeta ** 2) / T.stallZeta) / Math.sqrt(1 - T.stallZeta ** 2));
-      // engine catch (cranking -> running edge): the body rocks on its mounts, catchDeg / catchLift swings at catchHz dying over catchTau; `caught` is
-      // true for that one step (the renderers blow the exhaust puff). startEngine() (respawn, showroom) has no crank, so no shake
+      // engine start, all of it ROLL about the truck's length (a crankshaft can only twist the body, never hop or pitch it): a tiny tremor
+      // while the starter turns; as it catches ONE torque twist (peak catchDeg at catchTp s, gone by ~0.35 s: heavy + damped, it never swings
+      // back past level) with a fine shiver on top; a COLD engine (first start; warm after ~40 s running) stumbles a little before it
+      // smooths out. `caught` is true for that one step (exhaust puff). startEngine() (respawn, showroom) has no crank: nothing moves
       out.caught = !!I.on && !wasOn && wasCrank;
-      if (out.caught) tc = 0; else if (tc >= 0) tc += dt;
-      if (!I.on || tc > 6 * T.catchTau) tc = -1;
+      warm = clamp(warm + dt * (I.on ? 1 / 40 : -1 / 240), 0, 1);
+      if (out.caught) { tc = 0; cold = 1 - warm; } else if (tc >= 0) tc += dt;
+      if (!I.on || tc > 2.5) tc = -1;
       wasOn = !!I.on; wasCrank = !!I.cranking;
       springStep(lu, 0, dt, wl, T.stallZeta);
-      const size0 = clamp((I.torqueMax || T.refTorque) / T.refTorque, T.sizeMin, T.sizeMax), ck = tc >= 0 ? size0 * Math.exp(-tc / T.catchTau) : 0, cw = 2 * Math.PI * T.catchHz * Math.max(0, tc);
-      out.bob = ck * T.catchLift * Math.sin(cw * 1.31);
-      out.lurch = lu.x + ck * T.catchDeg * D * Math.sin(cw);
+      out.lurch = lu.x;
+      crk += ((I.cranking ? 1 : 0) - crk) * (1 - Math.exp(-dt / 0.04));
+      let tw = crk * T.crankDeg * Math.sin(2 * Math.PI * 9 * t);
+      if (tc >= 0) {
+        const u = tc / T.catchTp, pow = I.mass > 0 ? clamp(((I.torqueMax || T.refTorque) / I.mass) / T.refNmPerKg, 0.75, 1.2) : 1;
+        tw -= T.catchDeg * pow * ((0.6 + 0.4 * cold) * u * Math.exp(1 - u) + 0.1 * Math.exp(-tc / 0.12) * Math.sin(2 * Math.PI * 11 * tc)
+          + 0.11 * cold * Math.min(1, tc / 0.25) * Math.exp(-tc / 0.45) * Math.sin(2 * Math.PI * 6.5 * tc + 1.4 * Math.sin(2 * Math.PI * 2.1 * tc)));
+      }
+      out.twist = tw * D;
       // torque reaction: target 0..1 (× f), sprung as a rocking body
       const f = I.on && I.mass > 0 ? clamp((I.torque / I.mass) / T.refNmPerKg, 0, T.fMax) : 0;
       springStep(s, f, dt, 2 * Math.PI * T.revHz, T.revZeta);
@@ -169,8 +178,8 @@ export function createBodyFx(T = TUNING.fx.body) {
       const lump = 0.62 + 0.38 * Math.sin(t * 5.1 + 1.6 * Math.sin(t * 1.7)) * Math.sin(t * 2.3 + 0.7);
       const n1 = Math.sin(ph) * 0.7 + Math.sin(ph * 1.93 + 1.1) * 0.3, n2 = Math.sin(ph * 0.5 + 0.4) * 0.8 + Math.sin(ph * 0.97 + 2.0) * 0.2;
       out.f = r;
-      out.dy = T.revLift * r + out.bob;                                   // chassis: rev tilt only (idle = exactly still: a 12-30 Hz bob aliased into per-frame jitter)
-      out.roll = -T.revRollDeg * D * r;
+      out.dy = T.revLift * r;                                   // chassis: rev tilt only (idle = exactly still: a 12-30 Hz bob aliased into per-frame jitter)
+      out.roll = -T.revRollDeg * D * r + out.twist;
       out.pitch = T.revPitchDeg * D * r * 0.5 + out.lurch;
       out.idle = amp * lump * n1;                               // idle cue for the exhaust only (smoke / pipe wobble), -1.4..1.4
       return out;

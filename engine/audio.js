@@ -173,9 +173,42 @@ const INTENT_LIFT = 0.6, INTENT_PUSH = 0.12;
 export const LIMIT = { rn: 0.985, off: 0.965, gas: 0.6, nGas: 0.95, nRn: 0.9, on: 0.1, hz: 13, jit: 0.12, cut: 0.8, len: 0.03, dn: 0.012, up: 0.02, cents: -120 };
 /** At the limiter? (pure) was = last answer (hysteresis). */
 export const atLimiter = (rn, thr, neutral, was = false, L = LIMIT) => (thr > L.gas && rn >= (was ? L.off : L.rn)) || (!!neutral && thr > L.nGas && rn >= L.nRn);
-// Backfire (profile.pops): lift-off = gas > gasHi within the last `win` s, now < gasLo, with the PEAK rpm share of that window > rn (in N the rpm
-// is already half gone when the pedal reads off); chance p0 at rn rising to 1 at `full`, `cool` s apart; at the limiter one every `lim` s. The take plays as recorded.
-export const POP = { win: 0.5, gasHi: 0.6, gasLo: 0.2, rn: 0.7, full: 0.95, p0: 0.2, cool: [1.5, 3], lim: [0.8, 2.2], two: 0.3, gain: 1.5, limGain: 1.1 };
+// Backfire (profile.pops; createPopper). Modelled on a real take (sfx/engine/new_rev_bf.mp3) and on what causes it: unburnt fuel lighting in the
+// hot pipe. Overrun (lift-off): `E` = fuel + heat in the exhaust, charged in `charge` s by gas > `gas` above `rn` of the band, spent with `tau`
+// once the gas is < `lift`; the pops come as a light tick + a bang 80-180 ms later (`pair` = how often) with irregular gaps that widen as E runs
+// out, now and then a long one. Floored on the limiter (spark cut: each cut can light off): one per limiter bounce with probability limOn after
+// a pop / limOff after a silent one, so they come in ragged bursts; `accent` of them are full bangs.
+export const POP = { gas: 0.6, lift: 0.2, rn: 0.75, charge: 0.8, from: 0.25, tau: 1.5, end: 0.12, first: [0.08, 0.3], pair: 0.6, pairGap: [0.08, 0.18],
+  gap: [0.22, 0.46], long: 0.16, longGap: [0.6, 1.1], tick: [0.2, 0.5], bang: [0.55, 1], limOn: 0.82, limOff: 0.5, limLvl: [0.35, 0.8], accent: 0.25, gain: 2.2, limGain: 1.9 };
+/** Backfire timing (no audio): over(gas, rpm share, dt, running) once a frame -> null | { k 0..1, bang }; lim() once per limiter cut -> the same. */
+export function createPopper(rnd = Math.random, P = POP) {
+  const bt = r => r[0] + (r[1] - r[0]) * rnd();
+  let E = 0, next = 0, run = false, pair = false, hot = false;
+  return {
+    get E() { return E; }, get running() { return run; },
+    reset() { E = 0; run = pair = hot = false; },
+    over(thr, rn, dt, on = true) {
+      if (!on) { this.reset(); return null; }
+      if (thr > P.lift) {
+        run = false;
+        E = thr > P.gas && rn > P.rn ? Math.min(1, E + dt / P.charge * (0.3 + 0.7 * Math.min(1, (rn - P.rn) / 0.2))) : E * Math.exp(-dt / P.tau);
+        return null;
+      }
+      if (!run) { if (E < P.from) { E = 0; return null; } run = true; pair = false; next = bt(P.first); }
+      E *= Math.exp(-dt / P.tau);
+      if (E < P.end) { E = 0; return null; }
+      if ((next -= dt) > 0) return null;
+      const bang = pair || rnd() > 0.5 + 0.3 * (1 - E), tick1 = !pair && rnd() < P.pair, f = 0.45 + 0.55 * E;
+      pair = tick1;
+      next = tick1 ? bt(P.pairGap) : bt(rnd() < P.long ? P.longGap : P.gap) / (0.5 + 0.5 * E);
+      return tick1 ? { k: bt(P.tick) * f, bang: false } : { k: bt(bang ? P.bang : P.tick) * f, bang };
+    },
+    lim() {
+      hot = rnd() < (hot ? P.limOn : P.limOff); if (!hot) return null;
+      const bang = rnd() < P.accent; return { k: bt(bang ? P.bang : P.limLvl), bang };
+    },
+  };
+}
 /** Roar 0..1 (pure): rr = rpm / redline. Needs high gas AND the top of the rev range: 0 below 75 % of redline, full by 97 %, in any gear. */
 export function roarK(thr, rr) {
   const sm = u => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
@@ -223,20 +256,22 @@ export const CRANKS = {
   // Fango: fango_crank_new.ogg with its faint starter raised (level only); fires at 0.79
   'engine/loops/fango_crank.ogg': { start: 0.02, loop: [0.169, 0.678], catch: [0.78, 1.8], release: 0.4 },
 };
-// Backfire / overrun pop file, played as recorded on a lift-off from high rpm and now and then at the limiter (popCheck): the Buggy, the
-// open-header V8 Truggy and the Fango (performance engines); not the mild Jeep or the low-revving Bogger
-const BF_POPS = ['engine/new_rev_backfire.ogg'];
+// Backfire takes (tools/sfx-loops.mjs POPS: all from one recording): bangs + light ticks, never the same twice in a row. Per rig: rate = pipe
+// size (lower = deeper), gain. The Buggy, the open-header V8 Truggy and the Fango (performance engines); not the mild Jeep or the low-revving Bogger
+const BF_POPS = (rate, gain = 1) => ({ bang: ['engine/new_rev_backfire.ogg', ...[1, 2, 3, 4, 5].map(i => `engine/pops/bang_${i}.ogg`)], tick: [1, 2, 3, 4].map(i => `engine/pops/tick_${i}.ogg`), rate, gain });
+const popFiles = p => (p ? [...p.bang, ...p.tick] : []);
 export const ENGINE_PROFILES = {
   // zone engines (profile.zones): steady constant-pitch loops cut from the takes (tools/sfx-loops.mjs -> sfx/engine/loops).
   // Entry [file, f0 Hz, zone centre (rpm share 0 idle .. 1 redline), gain]; zoneRoar = [file, f0, gain] layered by roarK.
   // rally = the Rock Buggy: new_idle2 + new_rev with two mid notes of the same engine (new_rev.mp3), each near rate 1 at its centre
   rally:     { zones: [['engine/loops/buggy_idle.ogg', 60.2, 0, 1], ['engine/loops/buggy_mid1.ogg', 90.5, 0.15, 0.95], ['engine/loops/buggy_mid2.ogg', 141.8, 0.485, 0.95], ['engine/loops/buggy_rev.ogg', 193.4, 0.95, 1]],
-               zoneRoar: ['engine/loops/buggy_roar.ogg', 193.4, 0.95], pitchExp: 0.6, pops: BF_POPS, crank: 'engine/engine_crank.mp3', crankRate: 1.2,
+               zoneRoar: ['engine/loops/buggy_roar.ogg', 193.4, 0.95], pitchExp: 0.6, pops: BF_POPS(1), crank: 'engine/engine_crank.mp3', crankRate: 1.2,
                voice: { rate: 1, rpmExp: 0.6, maxRate: 2, lp: 1.2, q: 0.8, gain: 1.25, synth: 0.45, sub: 1.2, floor: 0.75, lpIdle: 0.4 } },   // sport 4-cyl buggy
-  // Fango GT: one engine only (fango_*_new takes). rate 0.854 = the idle take (a fast 1700 rpm idle) brought down to a 900 rpm idle, ~99 Hz
-  fango:     { zones: [['engine/loops/fango_idle.ogg', 115.5, 0, 1], ['engine/loops/fango_rev.ogg', 268.6, 0.42, 1]],
-               zoneRoar: ['engine/loops/fango_roar.ogg', 267.7, 0.95], pitchExp: 0.6, crank: 'engine/loops/fango_crank.ogg', pops: BF_POPS,
-               voice: { rate: 0.854, rpmExp: 0.6, maxRate: 2.2, lp: 1.4, q: 0.7, gain: 1.35, synth: 0.35, sub: 0.8, floor: 0.85, lpIdle: 0.5 } },
+  // Fango GT: one engine only (fango_*_new takes). rate 0.854 = the idle take (a fast 1700 rpm idle) brought down to a 900 rpm idle, ~99 Hz.
+  // Level: the takes are bass-heavy (5-8 dB quieter than the Truggy above 450 Hz = on a phone speaker), so gain + rev + roar sit higher than the other rigs'
+  fango:     { zones: [['engine/loops/fango_idle.ogg', 115.5, 0, 1], ['engine/loops/fango_rev.ogg', 268.6, 0.42, 1.35]],
+               zoneRoar: ['engine/loops/fango_roar.ogg', 267.7, 1.3], pitchExp: 0.6, crank: 'engine/loops/fango_crank.ogg', pops: BF_POPS(1.12, 0.6),
+               voice: { rate: 0.854, rpmExp: 0.6, maxRate: 2.2, lp: 1.4, q: 0.7, gain: 2.4, synth: 0.35, sub: 0.8, floor: 0.85, lpIdle: 0.5 } },
   jeep:      { idle: ['engine/thar_jeep_driving.mp3', 16.4, 19.8], rev: ['engine/thar_jeep_driving.mp3', 3.0, 6.2], revPitch: 1.4,
                crank: 'engine/engine_crank.mp3', voice: { rate: 1, rpmExp: 0.5, maxRate: 2.2, lp: 1.1, q: 0.8, gain: 1.15, synth: 0.6 } },  // utility jeep
   // heavy V8 bogger: the Dodge Charger set (idle2 = a cam lope, rev; both ~rate 1 at their end of the 700-4200 rpm band)
@@ -246,7 +281,7 @@ export const ENGINE_PROFILES = {
   // V8 Truggy: the takes only hold two notes (idle ~77 Hz, top ~130 Hz) -- rev and rev2 are the same note, two timbres
   barracuda: { zones: [['engine/loops/brcuda_idle.ogg', 77.2, 0, 1], ['engine/loops/brcuda_rev.ogg', 130.3, 0.4, 0.72], ['engine/loops/brcuda_rev2.ogg', 128.8, 0.85, 1.0]],
                zoneRoar: ['engine/loops/brcuda_roar.ogg', 150.6, 0.95], pitchExp: 0.45,
-               crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS,
+               crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS(0.86, 1.1),
                voice: { rate: 1, maxRate: 2.2, lp: 1.0, q: 0.9, gain: 0.95, synth: 0.7, floor: 0.6, lpIdle: 0.3 } },
 };
 /** Legacy single-file inline profile {file, idle: [a, b], drive?, driveRef?, rev?} -> split-section form. */
@@ -691,7 +726,7 @@ export function createAudio(opts = {}) {
     for (const e of prof.bank || []) loadFile(e[0]);
     for (const e of prof.zones || []) loadFile(e[0]);
     if (prof.zoneRoar) loadFile(prof.zoneRoar[0]);
-    if (prof.pops) loadFile(prof.pops[0]);
+    popFiles(prof.pops).forEach(loadFile);
     loadFile(prof.crank);
   }
   /** Loop bank of the profile: [{ b, sl, f }] per entry (swept entries pitch-flattened first), null until every file decoded. */
@@ -790,7 +825,7 @@ export function createAudio(opts = {}) {
   }
   const jitter = (a = 0.06) => 1 + (Math.random() * 2 - 1) * a;
   const between = r => r[0] + (r[1] - r[0]) * Math.random();
-  const trig = { lift: 0, pop: 0, limiter: 0, limPop: 0, groan: 0, clink: 0, last: null };   // trigger counts since load (api.triggers)
+  const trig = { lift: 0, pop: 0, limiter: 0, limPop: 0, groan: 0, clink: 0 }, popper = createPopper();   // trigger counts since load (api.triggers)
 
   // ---- one-shots ------------------------------------------------------------------------------
   const env = (param, t, peak, attack, decay) => {
@@ -1180,7 +1215,7 @@ export function createAudio(opts = {}) {
     const L = LIMIT, p = g.engLim.gain, rn = ((v.rpm || 0) - idle) / (red - idle);
     const bend = fn => { for (const n of ENG_LOOPS) if (vox[n] && vox[n].src.detune) fn(vox[n].src.detune, 0); fn(g.oscA.detune, -14); fn(g.oscB.detune, 17); fn(g.sub.detune, 0); };
     const on = v.engineOn !== false && atLimiter(rn, clamp01(v.throttle || 0), (v.gearKey || v.gear) === 'N', sx.lim);
-    if (on && !sx.lim) sx.limT = t + L.on;
+    if (on && !sx.lim) sx.limT = sx.limT0 = t + L.on;
     if (!on && sx.lim) { p.cancelScheduledValues(t); p.setTargetAtTime(1, t, L.up); bend((d, c0) => { d.cancelScheduledValues(t); d.setTargetAtTime(c0, t, L.up); }); }
     if (on && !sx.lim) trig.limiter++;
     sx.lim = on;
@@ -1191,6 +1226,7 @@ export function createAudio(opts = {}) {
       p.setTargetAtTime(L.cut, a, L.dn); p.setTargetAtTime(1, a + len, L.up);
       const c = L.cents * jitter(0.25);
       bend((d, c0) => { d.setTargetAtTime(c0 + c, a, L.dn); d.setTargetAtTime(c0, a + len, L.up); });
+      if (prof && prof.pops && sx.limT > sx.limT0 + 0.1) { const e = popper.lim(); if (e) backfire(e, Math.max(0, a + len - t), 'limPop'); }   // spark back on: the cut charge lights in the pipe
       sx.limT += jitter(L.jit) / L.hz;
     }
   }
@@ -1354,23 +1390,22 @@ export function createAudio(opts = {}) {
     }
   }
 
-  /** Backfire / overrun pops (profile.pops, POP): 1-2 takes on a lift-off from high revs, one now and then while bouncing off the limiter. */
+  /** One backfire { k, bang }: a take at level k (quieter = duller), `delay` s from now; the glue draws the flame / puff (api.onPop). */
+  function backfire(e, delay, kind) {
+    const pp = prof.pops, L = (e.bang ? pp.bang : pp.tick).filter(fileBuf);
+    trig[kind]++;
+    if (api.onPop) api.onPop(e.k, delay, kind);
+    if (muted || !L.length) return;
+    let f = L[Math.floor(Math.random() * L.length)]; if (f === sx.popF && L.length > 1) f = L[(L.indexOf(f) + 1) % L.length];
+    sx.popF = f;
+    shot(fileBuf(f), (kind === 'limPop' ? POP.limGain : POP.gain) * pp.gain * e.k * (profVoice().gain || 1), { delay, rate: pp.rate * jitter(0.07), lp: 3500 * Math.pow(4, e.k) });
+  }
+  /** Overrun pops after a lift-off from high revs (createPopper); the limiter's own come from limiter(), one per fuel / spark cut. */
   function popCheck(thrRaw, rn, t, dt) {
-    const pp = prof && prof.pops, b = pp && fileBuf(pp[0]);
-    if (rn >= (sx.rnHi || 0) || t - (sx.rnT || 0) > POP.win) { sx.rnHi = rn; sx.rnT = t; }
-    const was = sx.gasHi || 0;
-    sx.gasHi = thrRaw > POP.gasHi ? POP.win : Math.max(0, was - dt);
-    cool.pop = (cool.pop || 0) - dt; sx.limPop = sx.lim ? (sx.limPop ?? between(POP.lim)) - dt : null;
-    if (!b || muted) return;
-    const pop = (k, delay) => shot(b, k * (profVoice().gain || 1), { delay });
-    if (sx.lim && sx.limPop <= 0) { sx.limPop = between(POP.lim); if (pop(POP.limGain, 0)) trig.limPop++; return; }
-    if (thrRaw > POP.gasLo || !(sx.gasHi > 0)) return;
-    const r = sx.rnHi; sx.gasHi = 0; sx.rnHi = rn;
-    trig.lift++; trig.last = { rn: +r.toFixed(2), why: r < POP.rn ? 'low rpm' : cool.pop > 0 ? 'cooldown' : 'chance' };
-    if (r < POP.rn || cool.pop > 0 || Math.random() > POP.p0 + (1 - POP.p0) * clamp01((r - POP.rn) / (POP.full - POP.rn))) return;
-    cool.pop = between(POP.cool);
-    if (pop(POP.gain * (0.6 + 0.4 * r), 0.04 + 0.05 * Math.random())) { trig.pop++; trig.last.why = 'pop'; }
-    if (Math.random() < POP.two) pop(POP.gain * 0.7, 0.2 + 0.12 * Math.random());
+    if (!prof || !prof.pops) return;
+    const was = popper.running, e = popper.over(thrRaw, rn, dt);
+    if (popper.running && !was) trig.lift++;
+    if (e) backfire(e, 0, 'pop');
   }
 
   /** Ambient bed + birds (setAmbient). Wind loop at its biome level; a bird every `every` s (random take of `set`, never
@@ -1695,7 +1730,7 @@ export function createAudio(opts = {}) {
       hornCfg = HORNS[cfg.sound?.horn || cfg.look?.style] || HORNS.truggy;   // per-rig horn voice   // profile defaults: V8s idle-only + blip, Jeep rev loop
       if (g) { loadOverrides(vid); loadProfile(); }
     },
-    /** Debug: trigger counts (backfire lift-offs + why the last one did / did not pop, limiter, suspension groans / clinks). */
+    /** Debug: trigger counts (backfires: lift-offs, overrun pops, limiter pops; limiter runs, suspension groans / clinks). */
     get triggers() { return { ...trig }; },
     /** Debug: current gain of every running sample loop + synth engine / slip (console: offroad.audio.voices). */
     get voices() {
@@ -1721,6 +1756,8 @@ export function createAudio(opts = {}) {
       return n;
     },
     onFirst: null,
+    /** Backfire hook (glue: flame + puff + haptic): (k 0..1, delay s, 'pop' overrun | 'limPop' limiter). Also called while muted. */
+    onPop: null,
     /** Page load, before any gesture: create the (suspended) context and fetch + decode every sample now, so the first
      *  tap only has to resume it (loading at the first tap = 2-3 s of silence on phones). `id, cfg` = the truck shown first:
      *  its engine recording is fetched too (setVehicle reuses the decoded files). */
@@ -1729,7 +1766,7 @@ export function createAudio(opts = {}) {
       const p = profileFor(id, cfg); if (p) {
         for (const k of ['idle', 'rev', 'flare', 'roar']) if (p[k]) loadFile(p[k][0]);
         for (const e of [...(p.bank || []), ...(p.zones || []), ...(p.zoneRoar ? [p.zoneRoar] : [])]) loadFile(e[0]);
-        if (p.pops) loadFile(p.pops[0]);
+        popFiles(p.pops).forEach(loadFile);
         loadFile(p.crank);
       }
       return true;
@@ -1883,7 +1920,7 @@ export function createAudio(opts = {}) {
       if (ctx && crankSrc) { stopShot(crankSrc, ctx.currentTime); crankSrc = null; }
       if (ctx && sx.cooldownSrc) { stopShot(sx.cooldownSrc, ctx.currentTime); sx.cooldownSrc = null; }
       if (ctx && sx.clinkSrc) { stopShot(sx.clinkSrc, ctx.currentTime); sx.clinkSrc = null; }
-      sx.cranking = false; sx.catch = null; sx.on = false; sx.die = null; sx.dieDown = false; if (g) { g.engDie.gain.cancelScheduledValues(ctx.currentTime); g.engDie.gain.setValueAtTime(1, ctx.currentTime); } sx.rpmS = null; sx.rpmPk = null; sx.rpmZ = null; sx.rrS = null; sx.rnHi = 0; sx.gasHi = 0; sx.thrS = null; sx.thrAvg = null; sx.load = null; sx.susp.length = 0; sx.bottomK = 0; sx.slamK = 0; sx.thrLow = 0;
+      sx.cranking = false; sx.catch = null; sx.on = false; sx.die = null; sx.dieDown = false; if (g) { g.engDie.gain.cancelScheduledValues(ctx.currentTime); g.engDie.gain.setValueAtTime(1, ctx.currentTime); } sx.rpmS = null; sx.rpmPk = null; sx.rpmZ = null; sx.rrS = null; popper.reset(); sx.thrS = null; sx.thrAvg = null; sx.load = null; sx.susp.length = 0; sx.bottomK = 0; sx.slamK = 0; sx.thrLow = 0;
       gear = null;                                                      // new run / teleport: re-prime, no shift sounds
       if (ctx && sx.shiftSrc) { stopShot(sx.shiftSrc, ctx.currentTime); } sx.shiftSrc = null;
     },

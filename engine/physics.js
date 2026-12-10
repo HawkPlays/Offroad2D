@@ -784,6 +784,24 @@ export class PhysicsWorld {
     return base;
   }
 
+  /** One tyre = ONE spring, however many contacts carry it: contacts with (nearly) the same normal share kt / ct by their depth (a joint
+   *  between two ground edges gave two full springs: twice as stiff, it pushed the tyre off one edge, sank back, ... = a parked wheel
+   *  hopping 15 mm at 7 Hz, and a kick at every joint rolled over). Different normals (ground + a face) keep a full spring each. By depth,
+   *  so a contact that just starts to touch adds nothing: no step in the force. Re-shared as each contact of this sub-step comes in. */
+  _tyreSpring(t, contact, wm) {
+    const L = t._cs || (t._cs = []);
+    if (t._csN !== this._subN) { t._csN = this._subN; t._cn = 0; }
+    const e = L[t._cn] || (L[t._cn] = { c: null, nx: 0, ny: 0, d: 0 }); t._cn++;
+    let sep = wm.separations[0]; if (wm.pointCount > 1) sep = Math.min(sep, wm.separations[1]);
+    e.c = contact; e.nx = wm.normal.x; e.ny = wm.normal.y; e.d = Math.max(1e-4, -sep);
+    contact.o2dD = t.tMax;
+    for (let i = 0; i < t._cn; i++) {
+      const a = L[i]; let s = 0;
+      for (let j = 0; j < t._cn; j++) { const b = L[j], dot = i === j ? 1 : Math.abs(a.nx * b.nx + a.ny * b.ny); s += b.d * Math.max(0, Math.min(1, (dot - 0.85) / 0.14)); }
+      const k = a.d / s; a.c.o2dK = t.kt * k; a.c.o2dC = t.ct * k;
+    }
+  }
+
   _preSolve(contact) {
     contact._o2d = null; contact.o2dK = 0;                             // pooled contacts: soft-tyre flag re-set every step
     const fA = contact.getFixtureA(), fB = contact.getFixtureB();
@@ -867,7 +885,7 @@ export class PhysicsWorld {
     if (sf.split && z != null) mu *= 1 - sf.split * Math.max(-1, Math.min(1, z / TUNING.terrain.laneZ));
     if (o.tire) {                                                      // slip curve f(λ) (TUNING.slip): per tyre, once per sub-step
       const t = o.tire;
-      if (t.kt) { contact.o2dK = t.kt; contact.o2dC = t.ct; contact.o2dD = t.tMax; }   // tyre spring (Part 2): soft contact (planck patch)
+      if (t.kt) this._tyreSpring(t, contact, wm);                      // tyre spring (Part 2): soft contact (planck patch)
       if (t._ss !== this._subN) {
         const tb = (sA ? fB : fA).getBody(), vT = velAt(tb, px, py, _vA), vO = velAt((sA ? fA : fB).getBody(), px, py, _vB);
         const n = wm.normal, sl = Math.abs((vT.x - vO.x) * n.y - (vT.y - vO.y) * n.x), vH = tb.getLinearVelocity();

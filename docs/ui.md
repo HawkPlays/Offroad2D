@@ -52,7 +52,7 @@
 - Winch row = hook + load bar + stall mark (rope red when snapped).
 
 ## Haptics (`engine/haptics.js`)
-- `navigator.vibrate`, Android only (APK: needs the `VIBRATE` permission, added to the manifest in `build-apk.yml`; the WebView drops it silently without, and in Silent ringer mode); crisp 7–16 ms pulses, STRONG doubles; kinds tick/toggle/commit/catch/cough/star/thump(k)/crash(k)/rope/bridge/stall/snap/crashStall with priority + cooldown. NOT on tipping or LEVEL FAILED.
+- `navigator.vibrate`, Android only (APK: needs the `VIBRATE` permission, added to the manifest in `build-apk.yml`; the WebView drops it silently without, and in Silent ringer mode); crisp 7–16 ms pulses, STRONG doubles; kinds tick/toggle/commit/catch/cough/pop(k)/star/thump(k)/crash(k)/rope/bridge/stall/snap/crashStall with priority + cooldown. NOT on tipping or LEVEL FAILED.
 - Steering: WHEEL = tick per `STEER_DETENT` 22° + `steerCenter` + `steerLock`; TILT = notch + lock + `steerResist`; `steerLoad` firms pulses. `tactile` kinds also fire `onTactile` → `audio.steerClick`.
 - Glue maps physics events (`HAPTIC`) + `renderer.onKick` trauma ≥ 0.12 → thump. `window.OffroadNativeHaptics` takes every cue.
 

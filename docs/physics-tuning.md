@@ -72,3 +72,4 @@
 - Alloc-free preSolve (shared WorldManifold, `velAt`), reused contact records. Remaining garbage = planck joint solver Vec2 temporaries.
 - Lane fixtures skip TOI (`o2dNoToi`); static lane edges keep a tight broadphase margin `LANE_AABB` 0.02 m.
 - Rough zones cost ≤ +30 % step time (test 'spec-00 rough').
+- Tyre spring sharing (`physics.js` `_tyreSpring`): one tyre = one spring. Contacts of a tyre with (nearly) the same normal share `kt` / `ct` by depth; different normals (ground + a face) keep a full spring each. Before (until 2026-12-10) a tyre on a ground joint had two springs: twice as stiff, a parked wheel hopped 15 mm at 7 Hz and every joint kicked. Test 'tyre spring'.

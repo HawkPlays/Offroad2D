@@ -19,6 +19,16 @@ import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttr
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
+/** How dusty a surface is (haze, grit) 0..1: bare rock / wood hardly give any, wet ground none. */
+export const dustOf = n => (/mud|bog|clay|slick|swamp|ford|water|river|wet|ice|snow/.test(n || '') ? [0, 0] : /wood|log|plank|bridge/.test(n || '') ? [0.04, 0] : /scree|gravel/.test(n || '') ? [0.6, 1]
+  : /rock|stone|boulder|granite|slab/.test(n || '') ? [0.12, 0.2] : /grass/.test(n || '') ? [0.35, 0.5] : [1, 0.7]);
+/** Dust made by one tyre (pure): slip = contact slip m/s, v = truck m/s -> { haze puffs / s, grit grains / s, spin 0..1, roll 0..1 }. Nothing below a
+ *  brisk walk or a slight slip (a crawl raises no dust): tyres lift fines by spinning, or by the air they drag along at speed. */
+export function tyreDust(surface, slip, v, load = 1) {
+  const sm = (x, a, b) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); }, [h, g] = dustOf(surface);
+  const spin = sm(Math.abs(slip), 0.8, 4.5), roll = sm(Math.abs(v), 3, 13), L = clamp(load, 0, 1.3);
+  return { haze: h * L * (12 * spin + 9 * roll), grit: g * L * (16 * spin + 3 * roll * roll), spin, roll };
+}
 const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|clay|slick|swamp/.test(n || ''), isWater = n => /ford|water|river/.test(n || '');
 const QMODES = { low: 1, med: 1.5, high: 2 };
 // art (assets/gl, built by tools/process-assets.mjs from the git-ignored assets/raw): ground classes = gl-ground.js SURF_TEX
@@ -52,7 +62,7 @@ const TYRE_ART = ['', 'bogger', 'buggy', 'truggy', 'fango'];
 const DISP_CLASSES = ['rock', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v'];
 const ROPE_N = TUNING.rope.n, ROPE_R = TUNING.rope.r;   // winch rope: segments, radius (m) (shared with the physics pull)
 const DECK_W = 1.9;   // bridge deck half width (renderer.js W; rope rails at physics BRIDGE.rail 1.85)
-const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e');
+const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e'), STEAMC = new THREE.Color('#f2f4f5'), GREYC = new THREE.Color('#a3a6a9');
 
 let seed = 0x9e3779b9;                                                  // render-only noise (never touches the sim)
 const rnd = () => { seed = (Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x6d2b79f5) | 0; return ((seed >>> 0) % 100000) / 100000; };
@@ -85,44 +95,89 @@ function softTex(n = 32) {
   return t;
 }
 
-/** Particle pool (one THREE.Points, uniform size, per-particle colour + alpha), swap-remove on death. */
+/** Smoke sprite sheet (2 x 2 billows, 128 px each, made once): R = density (warped billow noise under a ragged round falloff), G / B = its slope
+ *  (screen-space shading), so a puff has wisps, holes and a lit side instead of a blurred disc. WISP_FRAG picks + turns a cell per particle. */
+let wispCache = null;
+function wispTex(n = 128) {
+  if (wispCache) return wispCache;
+  const P = new Float32Array(65536); let r = 7; for (let i = 0; i < 65536; i++) { r = (Math.imul(r, 1103515245) + 12345) & 0x7fffffff; P[i] = r / 0x7fffffff; }
+  const sm = t => t * t * (3 - 2 * t), vn = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y), tx = sm(x - ix), ty = sm(y - iy), at = (a, b) => P[((b & 255) << 8) | (a & 255)]; return lerp(lerp(at(ix, iy), at(ix + 1, iy), tx), lerp(at(ix, iy + 1), at(ix + 1, iy + 1), tx), ty); };
+  const bil = (x, y) => { let a = 0, w = 0.56; for (let o = 0; o < 4; o++) { const q = vn(x, y); a += w * lerp(q, 1 - Math.abs(2 * q - 1), 0.5); x = x * 2.03 + 17.1; y = y * 2.03 + 9.7; w *= 0.52; } return a; };   // soft lobes
+  const N = 2 * n, D = new Float32Array(N * N), d = new Uint8Array(N * N * 4);
+  for (let c = 0; c < 4; c++) for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = (x + 0.5) / n * 2 - 1, v = (y + 0.5) / n * 2 - 1, ox = 31.7 * c + 5, oy = 12.3 * c + 3, wx = vn(u * 1.6 + ox, v * 1.6 + oy) - 0.5, wy = vn(u * 1.6 + oy + 40, v * 1.6 + ox) - 0.5;
+    const rr = Math.hypot(u + 0.45 * wx, v + 0.45 * wy), edge = clamp(1 - Math.hypot(u, v), 0, 1), fall = sm(clamp((0.95 - rr) / 0.95, 0, 1)) * sm(Math.min(1, edge * 3));
+    D[(y + (c >> 1) * n) * N + x + (c & 1) * n] = clamp(fall * (-0.25 + 2 * bil(u * 2.1 + ox + 1.3 * wx, v * 2.1 + oy + 1.3 * wy)), 0, 1);
+  }
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const o = y * N + x, g = (dx, dy) => D[Math.min(N - 1, Math.max(0, y + dy)) * N + Math.min(N - 1, Math.max(0, x + dx))];
+    d[4 * o] = Math.round(255 * D[o]); d[4 * o + 1] = Math.round(127.5 + 127.5 * clamp(4 * (g(-3, 0) - g(3, 0)), -1, 1)); d[4 * o + 2] = Math.round(127.5 + 127.5 * clamp(4 * (g(0, -3) - g(0, 3)), -1, 1)); d[4 * o + 3] = 255;
+  }
+  const t = new THREE.DataTexture(d, N, N, THREE.RGBAFormat); t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
+  return (wispCache = t);
+}
+/** vR = random 0..1 (cell + turn; >= 1 = a solid mud clump), vA = age 0..1: the thin parts of the billow dissolve first. */
+const WISP_FRAG = `
+  vec2 q = gl_PointCoord - 0.5;
+  if (vR >= 1.0) diffuseColor.a *= smoothstep(0.5, 0.3, length(q));
+  else {
+    float an = vR * 6.2832 + (fract(vR * 5.7) - 0.5) * 2.2 * vA, cs = cos(an), sn = sin(an);
+    vec2 p2 = vec2(cs * q.x - sn * q.y, sn * q.x + cs * q.y), cell = vec2(step(0.5, fract(vR * 7.3)), step(0.5, fract(vR * 13.7)));
+    vec4 tx = texture2D(map, (clamp(p2 + 0.5, 0.01, 0.99) + cell) * 0.5);
+    float e = 0.02 + 0.42 * vA * vA; vec2 nr = tx.gb * 2.0 - 1.0; nr = vec2(cs * nr.x + sn * nr.y, -sn * nr.x + cs * nr.y);
+    diffuseColor.a *= smoothstep(e, e + 0.7, tx.r) * 1.15;
+    diffuseColor.rgb *= clamp(0.95 - 0.12 * nr.x - 0.26 * nr.y, 0.6, 1.3);
+  }`;
+/** Particle pool (one THREE.Points, per-particle size (m) / growth (m/s) / colour / alpha), swap-remove on death. The camera is orthographic, so
+ *  three's point size is plain px (sizeAttenuation does nothing: a 0.75 m puff was drawn 0.75 px wide): _placeCamera sets material.size = px per m. */
 class Pool {
-  constructor(max, size, map, gravity, drag, rise) {
-    this.max = max; this.n = 0; this.g = gravity; this.drag = drag; this.rise = rise;
+  constructor(max, size, map, gravity, drag, rise, glow = false, wisp = null) {
+    this.max = max; this.wisp = wisp; this.q = new Float32Array(max * 2); this.clock = 0; this.size = size; this.s = new Float32Array(max); this.gr = new Float32Array(max); this.n = 0; this.g = gravity; this.drag = drag; this.rise = rise;
     this.p = new Float32Array(max * 3); this.v = new Float32Array(max * 3); this.c = new Float32Array(max * 4);
     this.life = new Float32Array(max); this.T = new Float32Array(max); this.a0 = new Float32Array(max);
     const geo = new THREE.BufferGeometry();
     this.pa = new THREE.BufferAttribute(this.p, 3).setUsage(THREE.DynamicDrawUsage); this.ca = new THREE.BufferAttribute(this.c, 4).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', this.pa); geo.setAttribute('color', this.ca); geo.setDrawRange(0, 0);
+    this.sa = new THREE.BufferAttribute(this.s, 1).setUsage(THREE.DynamicDrawUsage); geo.setAttribute('aSize', this.sa);
+    this.qa = new THREE.BufferAttribute(this.q, 2).setUsage(THREE.DynamicDrawUsage); geo.setAttribute('aRA', this.qa);   // random, age
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);   // world-space pool: never frustum-culled
-    this.obj = new THREE.Points(geo, new THREE.PointsMaterial({ size, map, vertexColors: true, transparent: true, depthWrite: false, sizeAttenuation: true }));
+    this.obj = new THREE.Points(geo, new THREE.PointsMaterial({ size: 1, map, vertexColors: true, transparent: true, depthWrite: false, sizeAttenuation: false, blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending }));
+    this.obj.material.onBeforeCompile = sh => { sh.vertexShader = 'attribute float aSize; attribute vec2 aRA; varying float vR; varying float vA;\n' + sh.vertexShader.replace('gl_PointSize = size;', 'gl_PointSize = size * aSize; vR = aRA.x; vA = aRA.y;' + (wisp && wisp.near ? ` gl_Position.z -= ${(wisp.near * 2 / 99).toFixed(5)} * aSize * gl_Position.w;` : ''));   // near: drawn as if `near` x its size closer, so the trail surface in front never slices a puff's lower half off flat
+      if (wisp) sh.fragmentShader = 'varying float vR; varying float vA;\n' + sh.fragmentShader.replace('#include <map_particle_fragment>', WISP_FRAG); };
+    this.obj.material.customProgramCacheKey = () => (wisp ? 'wisp' + (wisp.near || 0) : 'soft');
     this.obj.frustumCulled = false;
   }
-  spawn(x, y, z, vx, vy, vz, col, a, life) {
+  spawn(x, y, z, vx, vy, vz, col, a, life, size = this.size, grow = 0, clump = false) {
     if (this.n >= this.max) return;
     const i = this.n++, o = 3 * i, q = 4 * i;
     this.p[o] = x; this.p[o + 1] = y; this.p[o + 2] = z; this.v[o] = vx; this.v[o + 1] = vy; this.v[o + 2] = vz;
-    this.c[q] = col.r; this.c[q + 1] = col.g; this.c[q + 2] = col.b; this.c[q + 3] = a; this.a0[i] = a; this.life[i] = life; this.T[i] = life;
+    this.c[q] = col.r; this.c[q + 1] = col.g; this.c[q + 2] = col.b; this.c[q + 3] = a; this.a0[i] = a; this.life[i] = life; this.T[i] = life; this.s[i] = size; this.gr[i] = grow; this.q[2 * i] = clump ? 1.5 : 0.999 * rnd(); this.q[2 * i + 1] = 0;
   }
+  /** wisp {ramp s, turb m/s², calm 1/s, fade s}: puffs fade IN over `fade` (never pop up as a blob); buoyancy + curl only build up with age (hot gas leaves as a jet, slows, then curls and rises). */
   step(dt, floor) {
-    const P = this.p, V = this.v, k = Math.exp(-this.drag * dt);
+    const P = this.p, V = this.v, k = Math.exp(-this.drag * dt), W = this.wisp, kg = W ? Math.exp(-W.calm * dt) : 1, kc = Math.exp(-0.35 * dt), T0 = (this.clock += dt);
     for (let i = 0; i < this.n;) {
       if ((this.life[i] -= dt) <= 0) {                                 // swap-remove
         const j = --this.n;
-        if (i !== j) { for (let c = 0; c < 3; c++) { P[3 * i + c] = P[3 * j + c]; V[3 * i + c] = V[3 * j + c]; } for (let c = 0; c < 4; c++) this.c[4 * i + c] = this.c[4 * j + c]; this.life[i] = this.life[j]; this.T[i] = this.T[j]; this.a0[i] = this.a0[j]; }
+        if (i !== j) { for (let c = 0; c < 3; c++) { P[3 * i + c] = P[3 * j + c]; V[3 * i + c] = V[3 * j + c]; } for (let c = 0; c < 4; c++) this.c[4 * i + c] = this.c[4 * j + c]; this.life[i] = this.life[j]; this.T[i] = this.T[j]; this.a0[i] = this.a0[j]; this.s[i] = this.s[j]; this.gr[i] = this.gr[j]; this.q[2 * i] = this.q[2 * j]; }
         continue;
       }
-      const o = 3 * i;
-      V[o] *= k; V[o + 2] *= k; V[o + 1] = V[o + 1] * k + (this.g + this.rise) * dt;
+      const o = 3 * i, age = this.T[i] - this.life[i], R = this.q[2 * i], solid = W && R >= 1, kd = solid ? kc : k;   // grains fly, dust hangs in the air
+      V[o] *= kd; V[o + 2] *= kd; V[o + 1] = V[o + 1] * kd + (W && !solid ? 0 : this.g) * dt;
+      if (W && R < 1) {
+        const a = Math.min(1, age / W.ramp), b = a * a * (3 - 2 * a), ph = 6.28 * R;
+        V[o + 1] += (this.rise * b + W.turb * b * 0.6 * Math.sin(2.7 * P[o] - 1.3 * T0 + ph)) * dt; V[o] += W.turb * b * Math.sin(2.3 * P[o + 1] + 1.1 * P[o + 2] + 1.7 * T0 + 2 * ph) * dt; this.gr[i] *= kg;
+      } else if (!solid) V[o + 1] += this.rise * dt;
+      this.q[2 * i + 1] = age / this.T[i];
       P[o] += V[o] * dt; P[o + 1] += V[o + 1] * dt; P[o + 2] += V[o + 2] * dt;
       const gy = floor(P[o]);
       if (P[o + 1] < gy) { P[o + 1] = gy; V[o + 1] = 0; V[o] *= 0.5; V[o + 2] *= 0.5; }
-      const u = this.life[i] / this.T[i];
-      this.c[4 * i + 3] = this.a0[i] * Math.min(1, u * 2.5);
+      const u = this.life[i] / this.T[i]; this.s[i] += this.gr[i] * dt;
+      this.c[4 * i + 3] = this.a0[i] * Math.min(1, u * (W && !solid ? 1.6 : 2.5)) * (W && !solid ? Math.min(1, age / W.fade) : 1);
       i++;
     }
     this.obj.geometry.setDrawRange(0, this.n);
-    this.pa.needsUpdate = true; this.ca.needsUpdate = true;
+    this.pa.needsUpdate = this.ca.needsUpdate = this.sa.needsUpdate = this.qa.needsUpdate = true;
   }
 }
 
@@ -328,10 +383,11 @@ export class RendererGL {
     this.bg = new Backdrop();
     this.tex = noiseTex(); this.soft = softTex();
     const G = TUNING.render.gl;
-    this.dust = new Pool(G.fx, G.dust, this.soft, -2.2, 1.6, 0);
-    this.smoke = new Pool(Math.round(G.fx / 2), G.smoke, this.soft, 0, 0.9, 0.9);
+    this.dust = new Pool(G.fx, G.dust, wispTex(), -9.8, 1.5, 0.05, false, { ramp: 1, turb: 0.35, calm: 0.8, fade: 0.3, near: 0.9 });   // haze + grit / mud clumps (ballistic)
+    this.smoke = new Pool(Math.round(G.fx / 2), G.smoke, wispTex(), 0, 2.2, 1.15, false, { ramp: 0.9, turb: 1.5, calm: 0.9, fade: 0.03 });
+    this.flame = new Pool(80, 0.2, this.soft, 0, 5, 0, true);            // backfire flames + their glow (additive)
     this.world = new THREE.Group(); this.scene.add(this.world);
-    this.scene.add(this.dust.obj, this.smoke.obj);
+    this.scene.add(this.dust.obj, this.smoke.obj, this.flame.obj);
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); this.sun = new THREE.DirectionalLight(0xffffff, 1);
     this.amb = new THREE.AmbientLight(0xffffff, 0); this.rim = new THREE.DirectionalLight(0xffffff, 0);
     const SH = G.shadow; this.sun.castShadow = true; this.sun.shadow.mapSize.set(SH.map, SH.map);
@@ -390,7 +446,8 @@ export class RendererGL {
     if (this.art) for (const k in this.art.T) gl.initTexture(this.art.T[k]);
     // particle pools: one live particle each so their programs compile + draw
     this.dust.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, DUSTC, 0.01, 0.05); this.smoke.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
-    this.dust.step(0, () => -1e9); this.smoke.step(0, () => -1e9);
+    this.flame.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
+    for (const p of [this.dust, this.smoke, this.flame]) p.step(0, () => -1e9);
     const wasW = this.world.visible; this.world.visible = true;
     gl.compile(this.scene, cam);
     const rt = this._pwRT || (this._pwRT = new THREE.WebGLRenderTarget(64, 64)), prev = gl.getRenderTarget();
@@ -469,13 +526,16 @@ export class RendererGL {
   setCheckpoints() {}
   checkpointPass() {}
   lockKick() {}
-  clearFx() { this.dust.n = 0; this.smoke.n = 0; this.dust.step(0, () => -1e9); this.smoke.step(0, () => -1e9); }
+  clearFx() { this._pops = null; for (const p of [this.dust, this.smoke, this.flame]) { p.n = 0; p.step(0, () => -1e9); } }
   impact(f) {                                                           // impact dust puff at the wheel (no camera shake in the prototype)
     const o = this._v && this._v.wheels && this._v.wheels[f.wheel];
     if (!o || !(f.dust > 0)) return;
     if (this.stutter) this.stutter.first('fx', 'impact ' + (f.kind || ''));
     const c = this._surfCol(o.surface), y = (o.hy ?? o.y) - o.radius;
-    for (let i = 0; i < Math.min(24, f.dust * 2); i++) this.dust.spawn(o.x, y + 0.05, o.z, (rnd() - 0.5) * 2, 0.6 + rnd() * 1.2, (rnd() - 0.5) * 1.6, c, 0.6, 0.9 + rnd() * 0.6);
+    const [h, g] = dustOf(o.surface), n = Math.min(14, f.dust);
+    for (let i = 0; i < Math.round(n * Math.sqrt(h)); i++) { const a = rnd() * 6.28, s = 0.5 + rnd() * 1.8; this.dust.spawn(o.x, y + 0.08, o.z, Math.cos(a) * s, 0.1 + rnd() * 0.3, Math.sin(a) * s, this._dustCol(c, o.surface), 0.13, 0.9 + rnd() * 0.9, 0.35 + rnd() * 0.25, 0.9); }
+    this._surfCol(o.surface, c).multiplyScalar(0.8);
+    for (let i = 0; i < Math.round(n * g); i++) this.dust.spawn(o.x + (rnd() - 0.5) * 0.3, y + 0.04, o.z + (rnd() - 0.5) * 0.3, (rnd() - 0.5) * 3, 0.8 + rnd() * 1.6, (rnd() - 0.5) * 2, c, 0.95, 0.35 + rnd() * 0.3, 0.025 + rnd() * 0.035, 0, true);
   }
 
   // -- level ------------------------------------------------------------------------------------------------------------------
@@ -828,14 +888,15 @@ export class RendererGL {
       const l = new THREE.Mesh(unitY, steelM), s = new THREE.Mesh(unitY, damperM), c = new THREE.Mesh(coilG, coilM);
       root.add(l, s, c); links.push(l); shocks.push(s); coils.push(c);
     }
-    // exhaust outlet (chassis frame): behind the cab above the roof, or a hidden tail pipe for open styles
+    // exhaust outlet (chassis frame): behind the cab above the roof, or a tail pipe just BEHIND the body (inside it the body hides the smoke)
     let stack = { x: cb.x0 - 0.07, y: cb.y1 + 0.28, z: -B * 0.55 };
-    if (lk.style && lk.style !== 'truck') stack = { x: fb.x0 + 0.1, y: fb.y0 + 0.08, z: B * 0.5 };
+    if (lk.style && lk.style !== 'truck') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
+    const hood = { x: lerp(hb.x0, hb.x1, 0.6), y: hb.y1 + 0.05, z: 0 };     // overheat steam
     root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     this.scene.add(root);
     if (!this.truckBlob) { this.truckBlob = this._blob(12, 6, TUNING.render.gl.blobTruck, this.scene); }
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(6, 4, TUNING.render.gl.blobTyre, this.scene));
-    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, front };
+    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front };
     RC.set(key, { truck: this.truck, mats: tyreMats });
   }
   /** Start screen: build every rig once (geometry, tyre lug sampling, materials + env map, GPU programs + texture uploads into a
@@ -912,8 +973,7 @@ export class RendererGL {
     const q = this._bq || (this._bq = new THREE.Quaternion());
     root.rotation.set(v.roll || 0, -(v.yaw || 0), 0, 'YXZ');
     root.quaternion.multiply(q.setFromRotationMatrix(M));
-    K.body.rotation.set(clamp(v.bodyRoll || 0, -0.45, 0.45), 0, this._lurch || 0);   // stall lurch / catch shake (fx body, render only)
-    K.body.position.y = this._bob || 0;
+    K.body.rotation.set(clamp((v.bodyRoll || 0) + (this._twist || 0), -0.45, 0.45), 0, this._lurch || 0);   // + engine-start twist, stall lurch (fx body, render only)
     root.updateMatrixWorld(true);
     const inv = this._inv || (this._inv = new THREE.Matrix4()), H = this._H || (this._H = new THREE.Vector3());
     inv.copy(root.matrixWorld).invert();
@@ -1000,7 +1060,7 @@ export class RendererGL {
     const SR = this.showroom && frame.showroom;
     const v = v0 && !SR ? { ...v0, angle: camPitch(v0) } : v0;       // render-only body pitch (renderer.js draw: pitchGain on pitchDyn)
     this._v = v;
-    this.world.visible = !SR; this.dust.obj.visible = this.smoke.obj.visible = !SR;
+    this.world.visible = !SR; this.dust.obj.visible = this.smoke.obj.visible = this.flame.obj.visible = !SR;
     let ox, oy;
     if (SR) {
       this.ppm = SR.ppm > 0 ? SR.ppm : this.ppmBase;
@@ -1017,11 +1077,11 @@ export class RendererGL {
     this._placeCamera(ox, oy, v ? v.z || 0 : 0);
     this._light(SR ? ATMOS.showroom : this.atmo);
     if (v && this.truck) {
-      if (!SR) {                                                      // fx body: the stall lurch + engine-catch shake are drawn here (render only)
+      if (!SR) {                                                      // fx body: the stall lurch + engine-start twist are drawn here (render only)
         const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {});
-        I.on = !!v.engineOn; I.stalled = !!v.stalled; I.cranking = !!(v.hardcore && v.hardcore.cranking); I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torqueMax = v.engineTorqueMax;
-        const o = bf.step(I, dt); this._lurch = o.lurch; this._bob = o.bob; if (o.caught) this._catchPuff = TUNING.fx.body.catchPuff;
-      } else this._lurch = this._bob = 0;
+        I.on = !!v.engineOn; I.stalled = !!v.stalled; I.cranking = !!(v.hardcore && v.hardcore.cranking); I.rpm = v.rpm; I.idleRpm = v.idleRpm; I.torqueMax = v.engineTorqueMax; I.mass = (v.weightN || 0) / 9.81;
+        const o = bf.step(I, dt); this._lurch = o.lurch; this._twist = o.twist; if (o.caught) this._catchPuff = TUNING.fx.body.catchPuff;
+      } else this._lurch = this._twist = 0;
       this._poseTruck(v);
       const on = !SR && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? lampLevel(v, this._lampT = (this._lampT || 0) + dt) : 0;   // stalled: dimmed, cranking: dips, lugging: flickers
       this._lampK += (on - this._lampK) * Math.min(1, dt * lampRate(v));
@@ -1043,7 +1103,7 @@ export class RendererGL {
       }
       if (v && dt > 0) this._emit(v, dt);
       const floor = x => this.terrain.gy(x) - 0.3;
-      this.dust.step(dt, floor); this.smoke.step(dt, () => -1e9);
+      this.dust.step(dt, floor); this.smoke.step(dt, () => -1e9); this.flame.step(dt, () => -1e9);
     }
     // sun (directional: only its direction matters) follows the truck
     // sun: direction per atmosphere, shadow box centred on the view (half span ≥ half the view width), rim light from behind
@@ -1098,6 +1158,8 @@ export class RendererGL {
       0, 0, -2 / (f - n), -(f + n) / (f - n),
       0, 0, 0, 1);
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    for (const p of [this.dust, this.smoke, this.flame]) p.obj.material.size = ppm;
+    const lit = lerp(1, 0.3, (this.atmo && this.atmo.night) || 0); this.dust.obj.material.color.setScalar(lit); this.smoke.obj.material.color.setScalar(lerp(1, 0.45, (this.atmo && this.atmo.night) || 0));   // unlit points: darken with the scene   // particle sizes are metres
   }
   /** World point -> device px (tests: framing vs the 2.5D view). */
   project(x, y, z) {
@@ -1533,36 +1595,82 @@ export class RendererGL {
       B.rails.count = r; B.rails.instanceMatrix.needsUpdate = true;
     }
   }
-  /** Tyre dust / mud clumps ∝ wheelspin + speed on grounded wheels; exhaust smoke ∝ rpm (engine on). */
+  /** Exhaust outlet in the world: [point, unit direction it blows (backwards)]. */
+  _pipe() {
+    const K = this.truck, m = K.root.matrixWorld, e = m.elements;
+    return [new THREE.Vector3(K.stack.x, K.stack.y, K.stack.z).applyMatrix4(m), new THREE.Vector3(-e[0], -e[1], -e[2]).normalize()];
+  }
+  /** Backfire (glue: audio.onPop), k 0..1: drawn with the next frame. */
+  pop(k) { (this._pops || (this._pops = [])).push(k); }
+  /** A spit of flame out of the pipe (blue root, white-yellow core, orange tongues) + its glow on the dark (stronger at night) + a wisp of
+   *  smoke; light ticks (k < 0.3) only smoke. */
+  _popFx(k, v, c) {
+    const [p, d] = this._pipe(), F = this.flame, vx = v.vx || 0, vy = v.vy || 0, night = this.atmo ? this.atmo.night || 0 : 0;
+    if (k >= 0.3) {
+      F.spawn(p.x, p.y, p.z, vx, vy, 0, c.set('#ff9a3c'), (0.12 + 0.4 * night) * k, 0.12, 1.2 + 1.6 * k);
+      F.spawn(p.x, p.y, p.z, vx + d.x, vy + d.y, d.z, c.set('#5f7cff'), 0.45, 0.06, 0.16);
+      const n = 5 + Math.round(5 * k), len = 0.25 + 0.5 * k;            // tongues laid out along the jet from the first frame
+      for (let i = 0; i < n; i++) { const u = i / n, s = (2.5 + 5.5 * k) * (0.35 + u) * (0.8 + 0.4 * rnd());
+        F.spawn(p.x + d.x * u * len, p.y + d.y * u * len + (rnd() - 0.5) * 0.07 * (1 + u), p.z, vx + d.x * s, vy + d.y * s + (rnd() - 0.4) * 0.8, d.z * s + (rnd() - 0.5) * 0.8, c.set(u < 0.25 ? '#ffd98a' : u < 0.6 ? '#ff9a30' : '#f2500c'), 0.6, 0.06 + 0.07 * rnd(), (0.3 - 0.12 * u) * (0.6 + 0.5 * k)); }
+    }
+    for (let i = 0; i < 1 + Math.round(2 * k); i++) { const s = 1.2 + rnd() * 3 * k, u = rnd() * (0.15 + 0.07 * Math.abs(vx)); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, vx * 0.5 + d.x * s, vy * 0.5 + d.y * s + (rnd() - 0.4) * 0.3, d.z * s, c.copy(SMOKEC).lerp(GREYC, 0.45), 0.14 + 0.2 * k, 0.8 + rnd() * 0.7, 0.18 + 0.12 * k, 0.7); }
+  }
+  /** Tyre dust / mud clumps ∝ wheelspin + speed on grounded wheels; exhaust smoke ∝ rpm (engine on). Dust: tyreDust. */
+  _dustCol(c, surface) { return this._surfCol(surface, c).lerp(DUSTC, 0.5); }
   _emit(v, dt) {
-    const acc = this._acc || (this._acc = new Float32Array(5)), c = this._ec || (this._ec = new THREE.Color());
+    const acc = this._acc || (this._acc = new Float32Array(9)), c = this._ec || (this._ec = new THREE.Color());
     for (let i = 0; i < v.wheels.length && i < 4; i++) {
       const o = v.wheels[i];
       if (!o.grounded || isWater(o.surface)) continue;
-      const slip = o.slip || 0, sp = Math.abs(v.speed || 0), wet = isWet(o.surface);
-      acc[i] += dt * clamp(Math.abs(slip) * 9 + sp * 1.6, 0, 45) * (wet ? 0.8 : 1);
-      this._surfCol(o.surface, c); if (!wet) c.lerp(DUSTC, 0.45);
-      const y = (o.hy ?? o.y) - o.radius + 0.06, back = -Math.sign(slip || v.speed || 1);
-      while (acc[i] >= 1) {
-        acc[i] -= 1;
-        if (this.stutter) this.stutter.first('fx', wet ? 'mud' : 'dust');
-        if (wet) this.dust.spawn(o.x + back * 0.2, y, o.z, back * (1 + Math.abs(slip) * 0.5) * (0.6 + rnd()), 1.5 + rnd() * 2, (rnd() - 0.5) * 1.2, c, 0.95, 0.7 + rnd() * 0.4);
-        else this.dust.spawn(o.x + back * 0.2, y, o.z + (rnd() - 0.5) * 0.3, back * (0.3 + rnd() * 0.8) + (v.vx || 0) * 0.2, 0.5 + rnd() * 0.9, (rnd() - 0.5) * 0.8, c, 0.45, 1.1 + rnd() * 0.8);
+      const slip = o.slip || 0, sp = Math.abs(v.speed || 0), y = (o.hy ?? o.y) - o.radius, hw = ((this.truck && this.truck.tw) || 0.4) / 2;
+      const back = -Math.sign(Math.abs(slip) > 0.3 ? slip : v.speed || 1);   // the side the tread throws to (wheelspin), else behind the truck
+      if (isWet(o.surface)) {                                          // mud: clumps off the tread, only when it spins or at speed
+        acc[i] += dt * Math.min(30, Math.max(0, Math.abs(slip) - 0.6) * 9 + Math.max(0, sp - 2.5) * 3);
+        for (this._surfCol(o.surface, c); acc[i] >= 1; acc[i]--) {
+          if (this.stutter) this.stutter.first('fx', 'mud');
+          const s = (0.5 + rnd()) * (1 + Math.min(5, Math.abs(slip) * 0.6 + sp * 0.2));
+          this.dust.spawn(o.x + back * o.radius * 0.6, y + 0.1 + rnd() * 0.1, o.z + (rnd() - 0.5) * 2 * hw, (v.vx || 0) * 0.5 + back * s * 0.8, s * 0.75 + rnd() * 0.6, (rnd() - 0.5) * 1.2, c, 0.95, 0.5 + rnd() * 0.5, 0.04 + 0.08 * rnd() * rnd(), 0, true);
+        }
+        continue;
+      }
+      const D = tyreDust(o.surface, slip, sp, (o.load || 0) / (((v.weightN || 15000) / 4)));
+      // haze: big, faint, low; it starts at the tread, is dragged along a little, then hangs where it was made and spreads
+      const nv = Math.min(2.8, 1 + 0.28 * sp), big = 1 + 0.07 * sp;      // moving: more, fainter, longer puffs, so they overlap into one veil (no string of balls)
+      acc[i] += dt * D.haze * nv;
+      for (; acc[i] >= 1; acc[i]--) {
+        if (this.stutter) this.stutter.first('fx', 'dust');
+        const s = 0.3 + 2.2 * D.spin * rnd();
+        this.dust.spawn(o.x + back * (0.1 + 0.35 * rnd()) - (v.vx || 0) * 0.06 * rnd(), y + 0.04 + 0.1 * rnd(), o.z + (rnd() - 0.5) * 2 * hw, (v.vx || 0) * 0.22 + back * s, 0.05 + 0.3 * rnd() * (D.spin + 0.4 * D.roll), (rnd() - 0.5) * 0.7,
+          this._dustCol(c, o.surface), (0.09 + 0.15 * Math.max(D.spin, 0.7 * D.roll)) * (0.6 + 0.8 * rnd()) / Math.pow(nv, 0.6), 1.1 + 1.4 * rnd(), (0.35 + 0.4 * rnd()) * big, 0.8 + 0.7 * rnd());
+      }
+      // grit: small grains flung off a spinning tread on an arc
+      acc[5 + i] += dt * D.grit;
+      for (; acc[5 + i] >= 1; acc[5 + i]--) {
+        const s = (0.8 + rnd() * 1.4) * (0.8 + 2.2 * D.spin);
+        this._surfCol(o.surface, c).multiplyScalar(0.65 + 0.35 * rnd());
+        this.dust.spawn(o.x + back * 0.15, y + 0.04, o.z + (rnd() - 0.5) * 2 * hw, (v.vx || 0) * 0.4 + back * s, s * (0.3 + 0.5 * rnd()), (rnd() - 0.5) * 0.9, c, 0.95, 0.3 + 0.4 * rnd(), 0.02 + 0.035 * rnd(), 0, true);
       }
     }
     if (this._catchPuff > 0 && this.truck) {                          // engine just caught: one thick puff out of the pipe
-      const K = this.truck, p = new THREE.Vector3(K.stack.x, K.stack.y, K.stack.z).applyMatrix4(K.root.matrixWorld);
-      for (let i = 0; i < this._catchPuff; i++) this.smoke.spawn(p.x, p.y, p.z, (v.vx || 0) * 0.3 - 0.8 - rnd() * 2.2, 0.7 + rnd() * 1.6, (rnd() - 0.3) * 0.8, c.copy(SMOKEC).lerp(DUSTC, i % 4 ? 0.6 : 0.2), 0.85, 1.1 + rnd() * 0.8);
+      const [p, d] = this._pipe();
+      for (let i = 0; i < this._catchPuff; i++) { const s = 0.8 + rnd() * rnd() * 6.5, u = rnd() * 0.08;
+        this.smoke.spawn(p.x + d.x * u * s, p.y, p.z, (v.vx || 0) * 0.3 + d.x * s, d.y * s + (rnd() - 0.45) * 0.5, d.z * s + (rnd() - 0.4) * 0.6, c.copy(SMOKEC).lerp(GREYC, 0.45 + 0.35 * rnd()), 0.34, 1.1 + rnd() * 1.4, 0.24 + rnd() * 0.22, 1.1); }
     }
     this._catchPuff = 0;
+    if (this._pops && this.truck) for (const k of this._pops) this._popFx(k, v, c);
+    this._pops = null;
+    if (v.hardcore && v.hardcore.engineHot && this.truck && (this._steamT = (this._steamT || 0) + dt * 14) >= 1) {   // boiling: white steam off the bonnet
+      const H = this.truck.hood, p = new THREE.Vector3(H.x, H.y, H.z).applyMatrix4(this.truck.root.matrixWorld);
+      for (; this._steamT >= 1; this._steamT--) this.smoke.spawn(p.x + (rnd() - 0.5) * 0.4, p.y, p.z + (rnd() - 0.5) * 0.7, (v.vx || 0) * 0.5 - 0.2, 0.7 + rnd() * 0.6, (rnd() - 0.5) * 0.3, c.copy(STEAMC), 0.4, 1 + rnd() * 0.7, 0.35, 0.6);
+    }
     if (v.engineOn && this.truck) {
-      const red = (this.shape && this.shape.redlineRpm) || 3000, k = clamp((v.rpm || 0) / red, 0, 1), K = this.truck;
+      const red = (this.shape && this.shape.redlineRpm) || 3000, k = clamp((v.rpm || 0) / red, 0, 1);
       acc[4] += dt * (5 + 30 * k * k);
       if (acc[4] >= 1) {
-        const p = new THREE.Vector3(K.stack.x, K.stack.y, K.stack.z).applyMatrix4(K.root.matrixWorld);
-        c.copy(SMOKEC);
-        if (acc[4] >= 1 && this.stutter) this.stutter.first('fx', 'smoke');
-        while (acc[4] >= 1) { acc[4] -= 1; this.smoke.spawn(p.x, p.y, p.z, (v.vx || 0) * 0.3 - 0.3 + (rnd() - 0.5) * 0.3, 0.3 + rnd() * 0.3, (rnd() - 0.5) * 0.3, c, 0.25 + 0.25 * k, 1.4 + rnd()); }
+        const [p, d] = this._pipe();
+        c.copy(SMOKEC).lerp(GREYC, 0.5);                                // thin grey haze, a little denser with the revs (never a black column)
+        if (this.stutter) this.stutter.first('fx', 'smoke');
+        while (acc[4] >= 1) { acc[4] -= 1; const s = (0.9 + 3.4 * k) * (0.7 + 0.6 * rnd()), u = rnd() * 0.06 * Math.abs(v.vx || 0); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, (v.vx || 0) * 0.5 + d.x * s, (v.vy || 0) * 0.5 + d.y * s + (rnd() - 0.5) * 0.15, d.z * s + (rnd() - 0.5) * 0.2, c, 0.14 + 0.1 * k, 1 + 0.8 * rnd(), 0.13 + 0.08 * rnd() + 0.015 * Math.abs(v.vx || 0), 0.65); }
       }
     }
   }

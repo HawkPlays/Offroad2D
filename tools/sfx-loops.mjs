@@ -114,6 +114,17 @@ function denoise(x, nz) {
 /** Crank takes with a starter far quieter than the engine: out: [src, a, b (fade from starter to catch gain, s), starter rms dB, catch rms dB].
  *  Level only, never denoised: the Fango's faint starter sits close to the noise floor (denoising it distorted the take). */
 export const LEVEL = { 'engine/loops/fango_crank.ogg': ['engine/fango_crank_new.ogg', 0.74, 0.8, -23, -16] };
+/** Backfire one-shots cut from the player's own rev + overrun take (engine/new_rev_bf.mp3; new_rev_backfire.ogg is its 2.04 s pop, kept as it is):
+ *  out: [a, b]. bang = the loud second hit of a pair, tick = the lighter first one. 1.5 ms fade in, smooth tail, peak 0.9. */
+export const POPS = {
+  'engine/pops/bang_1.ogg': [2.8, 2.955], 'engine/pops/bang_2.ogg': [4.137, 4.335], 'engine/pops/bang_3.ogg': [4.81, 5.03], 'engine/pops/bang_4.ogg': [5.243, 5.36],
+  'engine/pops/bang_5.ogg': [5.383, 5.56], 'engine/pops/tick_1.ogg': [1.886, 1.97], 'engine/pops/tick_2.ogg': [3.07, 3.17], 'engine/pops/tick_3.ogg': [4.665, 4.745], 'engine/pops/tick_4.ogg': [5.212, 5.29],
+};
+function popCut(a, b, out) {
+  const x = decode(SFX + 'engine/new_rev_bf.mp3').slice(Math.round(a * SR), Math.round(b * SR)), n = x.length, i = Math.round(0.0015 * SR), o = Math.round(0.45 * n);
+  let pk = 0; for (let k = 0; k < n; k++) { x[k] *= Math.min(1, k / i) * (k > n - o ? Math.cos((k - n + o) / o * Math.PI / 2) ** 2 : 1); pk = Math.max(pk, Math.abs(x[k])); }
+  encode(x.map(v => v * 0.9 / pk), out); console.log(out, `${((b - a) * 1000).toFixed(0)} ms, rms ${(20 * Math.log10(rmsOf(x) * 0.9 / pk)).toFixed(1)} dB`);
+}
 const rmsOf = (y, i0 = 0, i1 = y.length) => { let e = 0; for (let i = i0; i < i1; i++) e += y[i] * y[i]; return Math.sqrt(e / Math.max(1, i1 - i0)); };
 const limit = y => { for (let i = 0; i < y.length; i++) { const v = y[i], m = Math.abs(v); if (m > 0.7) y[i] = Math.sign(v) * (0.7 + 0.28 * Math.tanh((m - 0.7) / 0.28)); } return y; };
 function encode(y, out) {
@@ -206,6 +217,8 @@ else if (cmd === 'build') {
   }
   const only = arg[0] || '', J = SFX + 'engine/loops/loops.json', meta = only ? JSON.parse(readFileSync(J, 'utf8')) : {};
   for (const [out, [src, a, b, o]] of Object.entries(MAP)) if (out.includes(only)) { meta[out] = cut(src, a, b, out, o); console.log(out, JSON.stringify(meta[out])); }
+  mkdirSync(SFX + 'engine/pops', { recursive: true });
+  for (const [out, r] of Object.entries(POPS)) if (out.includes(only)) popCut(...r, out);
   for (const [out, r] of Object.entries(LEVEL)) if (out.includes(only)) level(...r, out);
   writeFileSync(J, JSON.stringify(meta, null, 1) + '\n');
 }

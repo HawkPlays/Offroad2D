@@ -1105,7 +1105,8 @@ export function createHud(root, handlers = {}) {
       let sw = 0;                                          // sweep 0 -> 1 (jump) -> 0
       if (sweepT0 >= 0) { const k = (performance.now() - sweepT0) / SWEEP_MS; if (k >= 1) sweepT0 = -1; else sw = k < 0.09 ? k / 0.09 : (1 - (k - 0.09) / 0.91) ** 1.6; }
       const sp = Math.max(Math.abs(v.speed * 3.6), sw * SWEEP_KMH).toFixed(0); if (speed.textContent !== sp) { speed.textContent = sp; const w3 = sp.length > 2; if (speed._w3 !== w3) { speed._w3 = w3; speed.classList.toggle('w3', w3); } }   // 3 digits: tighter, never wraps (sweep to 140 grew the gauge)
-      const r = Math.max(sw, Math.min(1, v.rpm / redline));
+      let r = Math.max(sw, Math.min(1, v.rpm / redline));
+      if (v.engineOn && (v.throttle || 0) > 0.6 && (r > 0.98 || (v.neutral && v.throttle > 0.95 && r > 0.91))) r -= 0.05 * Math.abs(Math.sin(performance.now() * 0.0408));   // on the limiter the needle bounces (13 Hz)
       scaleX(rpmBar, r);
       rpmBar.classList.toggle('hot', r > 0.9);
       const w = v.winch;
