@@ -10,8 +10,8 @@ import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { BRIDGE } from './physics.js';
 import { createBodyFx } from './fx.js';
-import { edgeDrop } from './trail.js';
-import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, hubLocal, C30, S30 } from './render-math.js';
+import { edgeDrop, ropeHull, ropeRowZ } from './trail.js';
+import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { dispMap, triDisp, logGeometry, lumpStone, plankGeometry, postGeometry } from './gl-detail.js';
@@ -50,7 +50,7 @@ const woodTex = d => (d.wood === 'b' ? 'log2' : 'log1');
 // per-vehicle tyre art (truck JSON look.tyreArt: '' = the default wheel_face / wheel_tread), displacement map classes
 const TYRE_ART = ['', 'bogger', 'buggy', 'truggy', 'fango'];
 const DISP_CLASSES = ['rock', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v'];
-const ROPE_N = 32, ROPE_R = 0.016;   // winch rope: segments, radius (m)
+const ROPE_N = TUNING.rope.n, ROPE_R = TUNING.rope.r;   // winch rope: segments, radius (m) (shared with the physics pull)
 const DECK_W = 1.9;   // bridge deck half width (renderer.js W; rope rails at physics BRIDGE.rail 1.85)
 const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e');
 
@@ -901,12 +901,17 @@ export class RendererGL {
     return g;
   }
 
-  /** Pose the truck from getState (physics pose, no render gain): chassis frame = (x, y + rollDy, z) · yaw · edge roll · pitch
-   *  (render-math bodyPoint); sprung body + body roll; wheels at the hubs (suspension) with steer + spin; shocks mount->hub. */
+  /** Pose the truck from getState (physics pose, no render gain): chassis frame = (x, y + rollDy, z) · yaw · edge roll · body
+   *  basis on the physics chassis plane (render-math bodyBasis / bodyPoint); sprung body + body roll; wheels at the hubs
+   *  (suspension) with steer + spin; shocks mount->hub. */
   _poseTruck(v) {
     const K = this.truck, root = K.root;
     root.position.set(v.x, v.y + (v.rollDy || 0), v.z || 0);
-    root.rotation.set(v.roll || 0, -(v.yaw || 0), v.angle, 'YXZ');
+    const B = bodyBasis(v, this._bb || (this._bb = new Array(9))), M = this._bm || (this._bm = new THREE.Matrix4());
+    M.set(B[0], B[3], B[6], 0, B[1], B[4], B[7], 0, B[2], B[5], B[8], 0, 0, 0, 0, 1);
+    const q = this._bq || (this._bq = new THREE.Quaternion());
+    root.rotation.set(v.roll || 0, -(v.yaw || 0), 0, 'YXZ');
+    root.quaternion.multiply(q.setFromRotationMatrix(M));
     K.body.rotation.set(clamp(v.bodyRoll || 0, -0.45, 0.45), 0, this._lurch || 0);   // stall lurch (fx body, render only)
     root.updateMatrixWorld(true);
     const inv = this._inv || (this._inv = new THREE.Matrix4()), H = this._H || (this._H = new THREE.Vector3());
@@ -920,7 +925,7 @@ export class RendererGL {
       w.rotation.set(0, -(o.steer || 0), 0);
       w.userData.spin.rotation.z = o.angle - v.angle;
       this._squash(v, o, w.userData);
-      hubLocal(v, { hx: o.mountX, hy: o.mountY }, ml);
+      H.set(o.mountX, o.mountY, o.z).applyMatrix4(inv); ml[0] = H.x; ml[1] = H.y;   // damper mount in the chassis frame
       const inb = -Math.sign(o.lz || 1), kz = inb * (K.tw / 2 + 0.06);
       w.userData.kn.position.set(0, 0, kz);
       const s = K.shocks[i], dx = hl[0] - ml[0], dy = hl[1] - ml[1], L = Math.hypot(dx, dy) || 1e-3, lz = o.lz * 0.78;
@@ -1360,7 +1365,7 @@ export class RendererGL {
    *  drum -> hooked anchor, yellow while hooked / tight). Tree: tapered bark trunk + a dark crown of lumpy spheres + strap. */
   _anchors(level) {
     this.anchorObjs = [];
-    const T = this.terrain.trail, zA = -((T.rim ?? 2.85) + 0.05) + 0.35, art = this.art;
+    const T = this.terrain.trail, zA = ropeRowZ(T), art = this.art;
     const bark = art ? this._gmat('log1', 'log1') : null, postM = art ? this._gmat('plank_v', 'plank_v') : new THREE.MeshLambertMaterial({ color: lin('#5b4026'), map: this.tex });
     const crownM = new THREE.MeshLambertMaterial({ color: lin('#2f5a2a'), flatShading: true }), strapM = new THREE.MeshLambertMaterial({ color: lin('#e2742a') });
     for (const a of level.anchors || []) {
@@ -1386,10 +1391,10 @@ export class RendererGL {
     this.rope = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 6, 1), new THREE.MeshLambertMaterial({ color: lin('#d8c070') }), ROPE_N);
     this.rope.count = 0; this.rope.frustumCulled = false; this.rope.castShadow = true; this.rope.visible = false; this.rope.userData.zA = zA; this.rope.userData.kind = 'rope'; this.world.add(this.rope);
   }
-  /** Winch rope (visual only; the physics pull is the straight mount -> anchor line): a polyline of ROPE_N segments. Taut = the
-   *  shortest path that stays on / above the drawn ground (upper convex hull of the ground under the line: it bends over crests
-   *  and trail edges instead of cutting through them); slack (paid-out length past that path) sags as a parabola and lies on the
-   *  ground where it reaches it. Yellow while pulling. */
+  /** Winch rope: a polyline of ROPE_N segments. Taut = the shortest path that stays on / above the drawn ground (trail.js
+   *  ropeHull: upper convex hull of the ground + obstacle tops under the line: it bends over crests, trail edges, rocks and logs;
+   *  the physics pull runs along the same hull's segment at the truck); slack (paid-out length past that path) sags as a parabola
+   *  and lies on the ground where it reaches it. Yellow while pulling. */
   _rope(v) {
     const W = v.winch, R = this.rope; if (!R) return;
     R.visible = !!(W && W.attached && !W.broken);
@@ -1408,24 +1413,19 @@ export class RendererGL {
    *  row z, paid-out length W.length). Exposed for tests. */
   ropePath(W, mz) {
     const N = ROPE_N, zA = this.rope ? this.rope.userData.zA : 0, out = this._rpath || (this._rpath = Array.from({ length: N + 1 }, () => [0, 0, 0]));
-    const dxz = Math.hypot(W.ax - W.mx, zA - mz) || 1e-3, g = [], hu = [];
+    const dxz = Math.hypot(W.ax - W.mx, zA - mz) || 1e-3, g = this._rg || (this._rg = []), hu = ropeHull(W.my, W.ay, N, u => {
+      const x = W.mx + (W.ax - W.mx) * u, z = mz + (zA - mz) * u;
+      return Math.max(this._groundAt(x, z), this._obstTop(x, z)) + ROPE_R * 1.2;
+    }, this._rhu || (this._rhu = []), g);
+    for (let i = 0; i <= N; i++) { const u = i / N; out[i][0] = W.mx + (W.ax - W.mx) * u; out[i][2] = mz + (zA - mz) * u; }
+    const H = hu.n;
+    let Lh = 0, L2 = 0, k = 0, dX = W.ax - W.mx;
+    for (let i = 1; i < H; i++) { const dy = hu[i][1] - hu[i - 1][1], du = hu[i][0] - hu[i - 1][0]; Lh += Math.hypot(du * dxz, dy); L2 += Math.hypot(du * dX, dy); }
+    // W.length = the physics rope length, measured in x-y (Winch.path): the drawn rope sags exactly when the physics has slack
+    const slack = Math.max(0, (W.length || 0) - L2), h = Math.min(6, Math.sqrt(3 * Lh * slack / 8));   // parabola sag of that extra length
     for (let i = 0; i <= N; i++) {
-      const u = i / N, x = W.mx + (W.ax - W.mx) * u, z = mz + (zA - mz) * u;
-      const gy = i === 0 || i === N ? -Infinity : Math.max(this._groundAt(x, z), this._obstTop(x, z)) + ROPE_R * 1.2;
-      g.push(Number.isFinite(gy) ? gy : -Infinity); out[i][0] = x; out[i][2] = z;
-    }
-    // taut path: upper hull of the end points + the ground samples (monotone chain over u)
-    const pts = []; for (let i = 0; i <= N; i++) pts.push([i / N * dxz, i === 0 ? W.my : i === N ? W.ay : g[i]]);
-    for (const pt of pts) {
-      if (!Number.isFinite(pt[1])) continue;
-      while (hu.length >= 2) { const a = hu[hu.length - 2], b = hu[hu.length - 1]; if ((b[0] - a[0]) * (pt[1] - a[1]) - (b[1] - a[1]) * (pt[0] - a[0]) >= 0) hu.pop(); else break; }
-      hu.push(pt);
-    }
-    let Lh = 0, k = 0; for (let i = 1; i < hu.length; i++) Lh += Math.hypot(hu[i][0] - hu[i - 1][0], hu[i][1] - hu[i - 1][1]);
-    const slack = Math.max(0, (W.length || 0) - Lh), h = Math.min(6, Math.sqrt(3 * Lh * slack / 8));   // parabola sag of that extra length
-    for (let i = 0; i <= N; i++) {
-      const sx = pts[i][0]; while (k < hu.length - 2 && hu[k + 1][0] < sx) k++;
-      const a = hu[k], b = hu[Math.min(k + 1, hu.length - 1)], t = b[0] > a[0] ? (sx - a[0]) / (b[0] - a[0]) : 0, u = i / N;
+      const u = i / N; while (k < H - 2 && hu[k + 1][0] < u) k++;
+      const a = hu[k], b = hu[Math.min(k + 1, H - 1)], t = b[0] > a[0] ? (u - a[0]) / (b[0] - a[0]) : 0;
       let y = a[1] + (b[1] - a[1]) * t - h * 4 * u * (1 - u);
       if (i > 0 && i < N) y = Math.max(y, g[i]);                       // slack lies on the ground
       out[i][1] = y;

@@ -45,6 +45,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - Lug meter `hc.lug` → `stall` {cause}: Low / R back-driven against the gear's own direction > `stallBack` (`lug`; R rolling backward never lugs, gas or not, test 'ignition'), Low brake+gas > 50 % (`brake`: Low out-pulls brakes), 4H transHot floored in a bog (`trans`), dry (`fuel`). GAS never restarts, only the key.
 
 ## Winch (`physics.js` `Winch`, truck `winch {}`)
+- Rope path (physics `Winch.path`, `PhysicsWorld.ropeTop`; shared `trail.js ropeHull`, `TUNING.rope`): the drawn rope's taut hull over the ground / edge / logs / polygons on the straight plan-view line (truck z -> `ropeRowZ`). Rope length = path length (attach sets it); the pull on the truck runs along the path's segment at the mount (up over a crest / log / boulder), on an anchor body along its own end segment. Test 'winch rope bends'.
 - Pull `maxPull` (stall), reel `reelSpeed` × (1 − tension/maxPull), `maxLength` (no hook-up beyond), `breakTension`. Jeep 30 kN / 0.4 m/s; every rig ×1.25 of its old pull, reel ×0.45 (Bogger 45, Buggy 25, Truggy 27.5, Fango 33.75 kN).
 - Slack take-up (`TUNING.winchSlack`): no load → reel ×3, easing to the loaded speed over the last 0.5 m of slack and as tension builds (no shock). Re-attaching to the same anchor keeps the paid-out line.
 - Rope angle (`_winchAngle`): `pullK` = cos(rope angle off the heading, plan view: anchor at z 0 vs the bumper's z) → the motor stalls at maxPull × pullK. A bad angle is slow, never a snap.

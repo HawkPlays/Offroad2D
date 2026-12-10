@@ -170,6 +170,9 @@ export const TUNING = {
   //   slackBoost  no-load line speed x reelSpeed (slack take-up); eases back to 1 over the last slackRef m of slack and as the
   //               tension reaches tensionRef x the motor's stall pull (no shock when the line goes taut)
   winchSlack: { slackBoost: 3, slackRef: 0.5, tensionRef: 0.1 },
+  // -- winch rope path (trail.js ropeHull; physics pull + GL drawn rope share it): n samples on the straight mount -> anchor line
+  //   (anchor row at z = -(rim + 0.05) + rowIn), r = rope radius (the path clears the ground / obstacle tops by 1.2 r)
+  rope: { n: 32, r: 0.016, rowIn: 0.35 },
 
   // -- surfaces: soft = no 4WD / locker hard-ground penalties (mud, bog, clay, snow, sand, water) -------------------------
   softSurface: /mud|bog|clay|snow|sand|swamp|silt|water|river|ford/,

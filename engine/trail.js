@@ -20,6 +20,26 @@ export const TRAIL = { half: 1.15, soft: 1.0, edge: 1.9, bermW: 0.6, bermH: 0.22
  *  wallCh tall at the foot (cushions a head-on hit over ~0.3 m) then vertical (physics inserts lane vertices at the corners;
  *  tyre grip on the face capped at LOG.faceMu): a tyre meets a face it can't climb. A 0.5 m ramp let a strong truck charge
  *  up and launch; a bare vertical face stopped it dead and grip let the tyre crawl straight up it (r7/r8 'jolts'). */
+/** Winch rope anchor row z (the drawn anchors sit just inside the far trail edge; the rope's straight plan-view line runs there). */
+export const ropeRowZ = T => -((T.rim ?? T.edge + T.bermW + 0.4) + 0.05) + TUNING.rope.rowIn;
+
+/** Winch rope taut path, shared by the physics pull (physics Winch) and the drawn rope (GL ropePath): N + 1 samples on the
+ *  straight mount -> anchor line (u = 0..1); the upper convex hull of the end heights (my, ay) + the tops under the line
+ *  (topAt(u): ground / obstacle top + clearance) = the bend points over crests, trail edges, rocks and logs. Returns hu = hull
+ *  points [u, y] from the mount to the anchor (hu.n of them); g (optional) gets the per-sample tops (-Infinity at the ends). */
+export function ropeHull(my, ay, N, topAt, hu = [], g = null) {
+  let n = 0;
+  for (let i = 0; i <= N; i++) {
+    const u = i / N, y = i === 0 ? my : i === N ? ay : topAt(u);
+    if (g) g[i] = i === 0 || i === N ? -Infinity : y;
+    if (!Number.isFinite(y)) continue;
+    while (n >= 2) { const a = hu[n - 2], b = hu[n - 1]; if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (u - a[0]) >= 0) n--; else break; }
+    const q = hu[n] || (hu[n] = [0, 0]); q[0] = u; q[1] = y; n++;
+  }
+  hu.n = n;                                                          // hull size (hu is reused: entries past n are stale)
+  return hu;
+}
+
 export const isWall = (T, q) => q.dy >= (T.wallDy ?? 9) && !q.climb && (q.side === 'L' || q.side === 'R' || q.z0 != null || q.z1 != null);
 
 const smooth = t => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));

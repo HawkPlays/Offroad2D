@@ -2,7 +2,7 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
-import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, microNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv } from './trail.js';
+import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, microNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv, ropeHull, ropeRowZ } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
@@ -20,7 +20,7 @@ export const POS_ITERS = 4;
 // TERRAIN = rock polygons, GROUND = shared ground chains (chassis, logs), LANE << k = per-wheel lane colliders (8 bits)
 export const CAT = { TERRAIN: 1, VEHICLE: 2, PLANK: 4, LOG: 8, GROUND: 16, LANE: 32 };
 const BELLY_RS = 0.02, BELLY_EPS = 2e-4, ENV0 = { u: 0 }, ENV1 = { u: 0 };   // body underside corner radius / vertex move threshold (m); edgeEnv arg scratch
-const _bV = new Float64Array(6), _bU = new Float64Array(6);   // _bellyAt sample scratch (height, lateral offset)
+const _bV = new Float64Array(24), _bU = new Float64Array(24);   // _bellyAt sample scratch (height, lateral offset)
 export const LANES = 0x7ff * CAT.LANE;   // 11 lane bits (32 .. 32768): 4 tyres + 1 belly per truck
 
 // mu = tyre friction coefficient, rr = rolling-resistance coefficient (fraction of wheel load).
@@ -150,6 +150,9 @@ function _zMiss(a, b) {
 //   maxLength   rope on the drum (m)      maxPull       motor stall tension (N)
 //   breakTension rope snaps above this (N) reelSpeed    no-load line speed (m/s)
 //   pullK       motor pull efficiency 0..1 (set by the vehicle: cos of the rope angle off the heading): stalls at maxPull x pullK
+//   The rope runs over the ground: its taut path is trail.js ropeHull (the drawn rope's bend points over crests, the trail edge,
+//   rocks and logs; mz = the truck's trail z, set by the vehicle). Its length is the path length; the pull on the truck runs along
+//   the path's segment at the mount (toward the nearest bend), on the anchor body along the segment at the anchor.
 // ---------------------------------------------------------------------------------------------
 export class Winch {
   constructor(phys, body, cfg) {
@@ -171,6 +174,23 @@ export class Winch {
     this.reel = 0;          // +1 reel in, -1 pay out, 0 hold
     this.pullK = 1;         // pull efficiency (rope angle off the heading)
     this.target = null;
+    this.mz = 0;            // trail z of the rope's mount end (vehicle: truck z); the anchor end runs to ropeRowZ
+    this._hu = []; this._p = { len: 0, ux: 1, uy: 0, ax: -1, ay: 0, bends: 0 };
+  }
+
+  /** Taut rope path from world mount m to anchor a (ropeHull over the live ground / obstacle tops, shared with the drawn rope):
+   *  {len (x-y path length), ux, uy (unit, mount -> its next bend), ax, ay (unit, anchor -> its next bend), bends}. */
+  path(m, a) {
+    const P = this._p, ph = this.phys, N = TUNING.rope.n, lift = TUNING.rope.r * 1.2, z0 = this.mz, z1 = ropeRowZ(TRAIL), dx = a.x - m.x;
+    const hu = ropeHull(m.y, a.y, N, u => ph.ropeTop(m.x + dx * u, z0 + (z1 - z0) * u) + lift, this._hu), n = hu.n;
+    let len = 0;
+    for (let i = 1; i < n; i++) len += Math.hypot((hu[i][0] - hu[i - 1][0]) * dx, hu[i][1] - hu[i - 1][1]);
+    const sx = (hu[1][0] - hu[0][0]) * dx, sy = hu[1][1] - hu[0][1], l0 = Math.hypot(sx, sy);
+    const tx = (hu[n - 2][0] - hu[n - 1][0]) * dx, ty = hu[n - 2][1] - hu[n - 1][1], l1 = Math.hypot(tx, ty);
+    P.len = len; P.bends = n - 2;
+    if (l0 > 1e-9) { P.ux = sx / l0; P.uy = sy / l0; } else { const d = Math.hypot(dx, a.y - m.y) || 1; P.ux = dx / d; P.uy = (a.y - m.y) / d; }
+    if (l1 > 1e-9) { P.ax = tx / l1; P.ay = ty / l1; } else { P.ax = -P.ux; P.ay = -P.uy; }
+    return P;
   }
 
   mountWorld() { return this.body.getWorldPoint(this.mount); }
@@ -188,7 +208,7 @@ export class Winch {
     if (d > this.maxLength) return false;
     const p = Vec2(target.x, target.y);
     this.target = target.body ? { body: target.body, local: target.body.getLocalPoint(p) } : { point: p };
-    this.length = Math.max(d, this.minLength);
+    this.length = Math.max(Math.min(this.path(m, p).len, this.maxLength), this.minLength);   // taut over the ground it bends on
     const mem = this._mem;                                         // re-attaching to the same anchor keeps the paid-out line: slack stays slack
     if (mem && Math.hypot(mem.x - target.x, mem.y - target.y) < 0.5) this.length = Math.max(this.length, Math.min(mem.len, this.maxLength));
     this.attached = true;
@@ -226,7 +246,7 @@ export class Winch {
       // slack take-up: no load -> the line reels in ~slackBoost x faster, easing to the loaded speed as the slack runs out AND as
       // tension builds (no sudden speed change at the taut point = no shock load); loaded = reelSpeed x (1 - T / maxPull x pullK)
       const W = TUNING.winchSlack, m0 = this.mountWorld(), a0 = this.anchorWorld();
-      const slack = this.length - Math.hypot(a0.x - m0.x, a0.y - m0.y), cap = this.maxPull * this.pullK + 1e-6;
+      const slack = this.length - this.path(m0, a0).len, cap = this.maxPull * this.pullK + 1e-6;
       const ease = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
       const boost = 1 + (W.slackBoost - 1) * ease(slack / W.slackRef) * (1 - ease(this.tension / (W.tensionRef * cap)));
       const sp = this.reelSpeed * boost * Math.max(0, 1 - this.tension / cap);
@@ -235,17 +255,16 @@ export class Winch {
       this.length = Math.min(this.maxLength, this.length + this.reelSpeed * dt);
     }
     const m = this.mountWorld(), a = this.anchorWorld();
-    const dx = a.x - m.x, dy = a.y - m.y;
-    const dist = Math.hypot(dx, dy);
+    const P = this.path(m, a), dist = P.len;
     const stretch = dist - this.length;
     let T = 0;
     if (stretch > 0 && dist > 1e-6) {
-      const ux = dx / dist, uy = dy / dist;
+      const ux = P.ux, uy = P.uy;                                    // pull on the truck: along the rope's segment at the mount
       const vm = this.body.getLinearVelocityFromWorldPoint(m);
-      let rvx = -vm.x, rvy = -vm.y;
+      let rate = -(vm.x * ux + vm.y * uy);                           // path length rate (bends are fixed)
       const tb = this.target.body;
-      if (tb) { const va = tb.getLinearVelocityFromWorldPoint(a); rvx += va.x; rvy += va.y; }
-      T = this.k * stretch + this.c * (rvx * ux + rvy * uy);
+      if (tb) { const va = tb.getLinearVelocityFromWorldPoint(a); rate -= va.x * P.ax + va.y * P.ay; }
+      T = this.k * stretch + this.c * rate;
       if (T < 0) T = 0;
       if (T > this.breakTension) {
         this.peakTension = T;
@@ -256,7 +275,7 @@ export class Winch {
       }
       if (T > 0) {
         this.body.applyForce(Vec2(ux * T, uy * T), m, true);
-        if (tb) tb.applyForce(Vec2(-ux * T, -uy * T), a, true);
+        if (tb) tb.applyForce(Vec2(P.ax * T, P.ay * T), a, true);
       }
     }
     this.tension = T;
@@ -479,6 +498,28 @@ export class PhysicsWorld {
   waterAt(x) { const W = this.water; for (let i = 0; i < W.length; i++) if (x >= W[i].x0 && x <= W[i].x1) return W[i].y; return null; }
 
   /** Authored ground height at x (highest run; trail centre, no berm / zone / drop): edge-fall depth + recover height. */
+  /** Top of whatever a winch rope lies on at (x, z): the trail surface (ground run + zones / edge + rough; past the rim the rim
+   *  height minus the drop), every log from its live pose (circle r + 3 % over its z span) and the rock polygons over their
+   *  lane span -- the GL renderer's drawn rope reads the same surfaces (_groundAt / _obstTop), so both bend at the same points. */
+  ropeTop(x, z) {
+    const T = TRAIL, rim = T.rim ?? 2.85, az = Math.abs(z), zc = az > rim ? Math.sign(z) * rim : z, g = this.groundAt(x);
+    let y = g + laneOffset(T, this.dyZones, x, g, zc) + (this.rough ? roughFitAt(this.rough, x, zc) : 0) - (az > rim ? edgeDrop(T, z) : 0);
+    for (let i = 0; i < this.logs.length; i++) {
+      const b = this.logs[i], u = b.getUserData(), p = b.getPosition(), R = u.r * 1.03, dx = x - p.x;
+      if (Math.abs(dx) >= R) continue;
+      const LW = (u.len || 2 * rim) / 2, z0 = u.z0 ?? -LW, z1 = u.z1 ?? LW;
+      if (z < z0 - 0.05 || z > z1 + 0.05) continue;
+      y = Math.max(y, p.y + Math.sqrt(R * R - dx * dx));
+    }
+    for (const poly of this.level.polygons || []) {
+      const za = poly.lane === 'near' ? 0 : -rim, zb = poly.lane === 'far' ? 0 : rim;
+      if (z < za || z > zb) continue;
+      const Q = poly.points;
+      for (let k = 0; k < Q.length; k++) { const a = Q[k], c = Q[(k + 1) % Q.length]; if ((x - a[0]) * (x - c[0]) > 0 || a[0] === c[0]) continue; y = Math.max(y, a[1] + (c[1] - a[1]) * (x - a[0]) / (c[0] - a[0])); }
+    }
+    return y;
+  }
+
   groundAt(x) {
     let y = -Infinity;
     for (const p of this._lay) {
@@ -574,13 +615,26 @@ export class PhysicsWorld {
     const rc = Math.min(bw, Math.max(BELLY_RS, TUNING.edges.bellyRoundX * Math.abs(Math.tan(lane.h || 0))));
     const e = edgeEnv(T, Z.edges, x, zq, zq, bw, rc, tl, ENV1);
     V[5] = e; U[5] = ENV1.u + du; if (e > m) m = e;
+    // shelves / steps / boulder blocks anywhere under the drawn body (every lane, not only the centre band the 5 samples cover):
+    // each raised zone is sampled once at the middle of its z overlap with the body section [zq - bw, zq + bw] (its highest point
+    // there), so a shelf beside the centre line under the body's outer panels holds the body (it high-centres / is stopped by the
+    // face) instead of the body passing through it
+    let n = 6;
+    for (let i = 0; i < Z.length && n < V.length; i++) {
+      const q = Z[i];
+      if (!q.dy || y0 < q.y0 || y0 > q.y1 || x < q.x0 - T.ramp || x > q.x1 + T.ramp) continue;
+      const lo = q.side === 'R' ? 0 : q.z0 ?? -Infinity, hi = q.side === 'L' ? 0 : q.z1 ?? Infinity;
+      const a = Math.max(lo, zq - bw), b = Math.min(hi, zq + bw), zc = a <= b ? (a + b) / 2 : Math.max(zq - bw, Math.min(zq + bw, lo > zq ? lo : hi));
+      const u = zc - zq, v = laneOffset(T, Z, x, y0, zc, zc, 0, false) + u * tl;
+      V[n] = v; U[n] = u + du; n++; if (v > m) m = v;
+    }
     // touching offset: the samples within TUNING.edges.bellySpread of the top share the contact (weight falls linearly to 0 there;
     // the shared ground counts as a centred one): a near-level belly landing on a ledge corner = a line contact, centred lever;
     // rolled well over (or resting on the lip / rim) = its low side. (The single highest sample flipped the lever between
     // ±half-width at ±0.0° roll: the Jeep's 0.9 m ledge landing got a 100 kN·m roll kick, a wheel lifted, the other bottomed)
     const sp = TUNING.edges.bellySpread;
     let sw = m === 0 ? 1 : 0, su = 0;
-    for (let i = 0; i < 6; i++) { const wk = 1 - (m - V[i]) / sp; if (wk > 0) { sw += wk; su += wk * U[i]; } }
+    for (let i = 0; i < n; i++) { const wk = 1 - (m - V[i]) / sp; if (wk > 0) { sw += wk; su += wk * U[i]; } }
     arg.u = sw > 0 ? su / sw : 0;
     return m;
   }
@@ -628,7 +682,7 @@ export class PhysicsWorld {
       x: def.x, y: def.y, a: def.angle ?? 0, age: 0, bedded: false, sunk: false, m: mass, embed: def.embed ?? LOG.embed,
       k: mass * w * w, c: 2 * LOG.zeta * mass * w, kv: mass * wv * wv, cv: 2 * LOG.zeta * mass * wv, kt: I * wt * wt, ct: 2 * LOG.twistZeta * I * wt,
     };
-    body.setUserData({ kind: 'log', r, tether, zs, rock: /rock|stone|boulder/.test(def.surface || '') });
+    body.setUserData({ kind: 'log', r, tether, zs, rock: /rock|stone|boulder/.test(def.surface || ''), len: def.length, z0: def.z0, z1: def.z1 });
     if (zs) this.zLogs.push(body);
     this.logs.push(body);
     return body;
@@ -743,6 +797,14 @@ export class PhysicsWorld {
       const x = m && m.pointCount ? m.points[0].x : o.getBody().getPosition().x, s = c.zsAt(x).zs, rim = TRAIL.rim;
       if (s.lo > rim || s.hi < -rim) { contact.setEnabled(false); return; }
     }
+    // the chassis vs a terrain chain (belly lane / shared ground): the ground only ever pushes it up or sideways. A body part that
+    // swings behind the line of a steep chain edge (the rear bed behind a 55° ledge face as the nose crests it) got a back-side
+    // contact pressing it DOWN into the rock; the position solver then threw the whole truck 0.3-0.4 m (the ledge winch snapped)
+    if ((uA.zsAt && uB.terrain) || (uB.zsAt && uA.terrain)) {
+      const m = wmOf(contact), cb = (uA.zsAt ? fA : fB).getBody();
+      // (upright only: a truck on its roof / tumbling rests on contacts whose normals planck may flip -- the rollover fixtures)
+      if (m && m.pointCount && Math.cos(cb.getAngle()) > 0 && (uA.zsAt ? -m.normal.y : m.normal.y) < -0.2) { contact.setEnabled(false); return; }
+    }
     if (uA.zs || uB.zs) {
       // a yawed chassis spans a different z at every x: take its span at the contact point (zsAt), not at its centre
       // a steered / yawed tyre: its plan-view footprint is a rotated w × 2R box, so at the contact x its z span is offset
@@ -754,7 +816,7 @@ export class PhysicsWorld {
       } else if ((uA.tire && uA.tire.h && uB.zs) || (uB.tire && uB.tire.h && uA.zs)) {
         const f = uA.tire ? fA : fB, t = (uA.tire || uB.tire), m = wmOf(contact);
         const wx = f.getBody().getPosition().x, R = f.getShape().getRadius ? f.getShape().getRadius() : 0.5;
-        const dx = Math.max(-R, Math.min(R, (m && m.pointCount ? m.points[0].x : wx) - wx));
+        const rx = R * Math.abs(Math.cos(t.h)), dx = Math.max(-rx, Math.min(rx, (m && m.pointCount ? m.points[0].x : wx) - wx));   // footprint: ±R along the heading
         const c = Math.max(0.5, Math.cos(t.h)), zc = t.z + dx * Math.tan(t.h), hw = t.w / 2 / c;
         _tz.zs.lo = zc - hw; _tz.zs.hi = zc + hw;
         if (uA.tire) a = _tz; else b = _tz;

@@ -240,12 +240,32 @@ export function hubLocal(v, o, out = [0, 0]) {
   return out;
 }
 
+/** Body frame of the truck in its heading frame (yawed, before the edge roll): out = [fx, fy, fz, nx, ny, nz, rx, ry, rz] =
+ *  forward (body +x), up (body +y), lateral (body +z), all unit. The physics is a 2D x-y pose over a z-invariant trail, so
+ *  the chassis lies on the PLANE y = x·tan(angle) (any z). A yawed body is laid on that plane: its forward axis keeps the
+ *  heading and climbs tan(angle)·cos(yaw) along it, its lateral axis climbs −tan(angle)·sin(yaw) (a cross roll: the wheels of
+ *  one side sit further up a slope). The old order (pitch along the heading, then yaw) overstated the heading slope by
+ *  1/cos(yaw): the body's low end sank |s|·sin(angle)·(1 − cos yaw) below the physics body (0.5 m at 65° yaw on 25°). */
+export function bodyBasis(v, out = new Array(9)) {
+  const ca = Math.cos(v.angle || 0), sa = Math.sin(v.angle || 0), cy = Math.cos(v.yaw || 0), sy = Math.sin(v.yaw || 0);
+  const a = cy * sa, b = sy * sa;                                   // heading / lateral slope x cos(angle) (homogeneous: flips stay finite)
+  let fx = ca, fy = a, fz = 0, k = 1 / Math.hypot(fx, fy);
+  out[0] = fx * k; out[1] = fy * k; out[2] = fz;
+  let nx = -a, ny = ca, nz = b; k = 1 / Math.hypot(nx, ny, nz);
+  out[3] = nx * k; out[4] = ny * k; out[5] = nz * k;
+  const rx = out[1] * out[5] - out[2] * out[4], ry = out[2] * out[3] - out[0] * out[5], rz = out[0] * out[4] - out[1] * out[3];   // f x n
+  k = 1 / Math.hypot(rx, ry, rz); out[6] = rx * k; out[7] = ry * k; out[8] = rz * k;
+  return out;
+}
+
 /** Body pose of the truck (physics, no render gain): world point of chassis-local (lx, ly, lz) = translate(x, y + rollDy, z) ·
- *  yaw (about +y: heading toward +z for yaw > 0) · edge roll (+ = near / +z side down) · pitch (angle, nose up) — the 2.5D
- *  renderer's _tz order (three.js Euler 'YXZ' with x = roll, y = −yaw, z = angle). */
+ *  yaw (about +y: heading toward +z for yaw > 0) · edge roll (+ = near / +z side down) · body basis (bodyBasis: the physics
+ *  chassis plane) — the GL renderer's root (quaternion = Euler 'YXZ' (x = roll, y = −yaw, z = 0) · basis). */
+const _BB = new Array(9);
 export function bodyPoint(v, lx, ly, lz, out = [0, 0, 0]) {
-  const ca = Math.cos(v.angle), sa = Math.sin(v.angle), x1 = lx * ca - ly * sa, y1 = lx * sa + ly * ca;   // pitch
-  const r = v.roll || 0, cr = Math.cos(r), sr = Math.sin(r), y2 = y1 * cr - lz * sr, z2 = y1 * sr + lz * cr;   // edge roll
+  const B = bodyBasis(v, _BB);
+  const x1 = lx * B[0] + ly * B[3] + lz * B[6], y1 = lx * B[1] + ly * B[4] + lz * B[7], z1 = lx * B[2] + ly * B[5] + lz * B[8];
+  const r = v.roll || 0, cr = Math.cos(r), sr = Math.sin(r), y2 = y1 * cr - z1 * sr, z2 = y1 * sr + z1 * cr;   // edge roll
   const cy = Math.cos(v.yaw || 0), sy = Math.sin(v.yaw || 0);
   out[0] = v.x + cy * x1 - sy * z2; out[1] = v.y + (v.rollDy || 0) + y2; out[2] = (v.z || 0) + sy * x1 + cy * z2;
   return out;

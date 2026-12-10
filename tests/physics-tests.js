@@ -14,7 +14,7 @@ const SPS = Math.round(1 / FIXED_DT), F60 = SPS / 60;   // base steps per second
 const TRAILMOD = await import('../engine/trail.js');
 const ROUGHM = await import('../engine/rough.js');
 const clamp01 = v => Math.max(0, Math.min(1, v));
-const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor } = await import('../engine/vehicle.js');
+const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor, DEFAULT_STEER: DEFAULT_STEER_T } = await import('../engine/vehicle.js');
 
 async function loadJSON(rel) {
   const url = new URL(rel, import.meta.url);
@@ -1032,7 +1032,7 @@ const crawlBot = (lv, cfg = CFG, secs = crawlCap(lv), steer = true, init = null)
     if (!wOn && s.winch.attached && (s.x > s.winch.ax - 1.2 || car.winch.length <= car.winch.minLength + 0.05)) { tap++; c.winch = tap < 4 ? 1 : 0; if (tap > 8) tap = 0; } else if (!wOn) tap = 0;
     if (c.winch) c.throttle = Math.min(c.throttle, 0.3);         // winching: gas <= 0.3 (a careful driver: no slack / shock load)
     winched = winched || car.winch.attached;
-    if (car.winch.attached && winchX == null) winchX = s.x;
+    if (car.winch.attached && winchX == null) { winchX = s.x; bestI = i; }   // hooked: the no-progress clock restarts (a rope over a ledge lifts the nose before x moves)
     if (Math.cos(s.angle) < -0.2) { res = 'flip'; return false; }
     if (s.x > lv.finish.x) { res = 'pass'; return false; }
     if (i - bestI > 900 * F60) return false;
@@ -1078,7 +1078,7 @@ test('content: 5-stage continuous trails are crawlable on a budget (crawl bot, m
       const vcfg = VEHICLES[vid];
       if (VEH_ONLY && !VEH_ONLY.test(vid)) continue;                 // dev: O2D_VEH=<regex> trucks only
       const w0 = Date.now(); crawl[vid] = crawlBot(lv, vcfg);
-      out(`  [crawl] ${id} ${vid}: ${crawl[vid].res === 'stuck' ? 'stalled at x=' + n2(crawl[vid].x) : crawl[vid].res} ${crawl[vid].winched ? ', winch at x=' + n2(crawl[vid].winchX) : ''} (sim ${n2(crawl[vid].t)} s, wall ${((Date.now() - w0) / 1000).toFixed(0)} s)`);
+      out(`  [crawl] ${id} ${vid}: ${crawl[vid].res === 'stuck' ? 'stalled at x=' + n2(crawl[vid].x) : crawl[vid].res} ${crawl[vid].winched ? ', winch at x=' + n2(crawl[vid].winchX) : ''} (sim ${n2(crawl[vid].t)} s, used ${n2(crawl[vid].used)}, wall ${((Date.now() - w0) / 1000).toFixed(0)} s)`);
       if (CRAWL_ONLY) continue;                                      // dev: O2D_CRAWL=1 runs the planned crawl only (fast bot iteration)
       mash[vid] = mashBot(lv, vcfg); mash4[vid] = mashBot(lv, vcfg, true);
       if (!tut) straight[vid] = crawlBot(lv, vcfg, 300, false);      // tutorial: exempt from the wall rules
@@ -2986,7 +2986,6 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
       V3.set(lx, ly, lz).applyMatrix4(root.matrixWorld); RM.bodyPoint(vr, lx, ly, lz, P);
       poseErr = Math.max(poseErr, Math.hypot(V3.x - P[0], V3.y - P[1], V3.z - P[2]));
     }
-    poseErr = Math.max(poseErr, Math.abs(root.rotation.z - vr.angle), Math.abs(root.rotation.y + (v.yaw || 0)), Math.abs(root.rotation.x - (v.roll || 0)));
     v.wheels.forEach((o, k) => {
       const W = G.truck.wheels[k]; V3.setFromMatrixPosition(W.matrixWorld);
       hubErr = Math.max(hubErr, Math.hypot(V3.x - o.x, V3.y - o.y, V3.z - o.z));   // the physics wheel body (planar x, y + trail z)
@@ -3200,6 +3199,42 @@ test('webgl winch rope (headless): the drawn rope never passes through the drawn
   check('ropes laid across logs pass over them (rock strips, boulders, wood logs)', crossed > 50, crossed);
   check('the rope never cuts a log or the ground', worst <= 0.002, `${(worst * 100).toFixed(1)} cm under at ${at}`);
 });
+// ---- winch rope bends: the physics pull runs along the drawn rope's segment at the truck ---------------------------------------
+test('winch rope bends: over a ledge crest and over an obstacle (wood log, boulder) the physics rope path = the drawn rope hull (same bend points), the pull runs along its segment at the truck (up over the obstacle), and the winch gets the truck over without a snap', ['winch', 'full'], check => {
+  const cases = [];
+  const W0 = 20, H = 1.8, top = W0 + H / Math.tan(55 * Math.PI / 180);
+  cases.push({ name: 'ledge 55° x 1.8 m', lvl: { ground: [{ surface: 'rock', points: [[-200, 0], [W0, 0], [top, H], [W0 + 200, H]] }], anchors: [{ x: top + 7, y: H + 0.6 }] }, x: W0 - 1 - CFG.winch.mount[0], past: top + 0.3 });
+  cases.push({ name: 'wood log r 0.42', lvl: { ground: [{ surface: 'rock', points: [[-200, 0], [400, 0]] }], logs: [{ x: 20, y: 0.38, r: 0.42, surface: 'wood', length: 6 }], anchors: [{ x: 26, y: 0.1 }] }, x: 20 - 2.3 - CFG.winch.mount[0], past: 20.6, gas: 0.4 });
+  cases.push({ name: 'boulder r 0.6 (z -3..0)', lvl: { ground: [{ surface: 'rock', points: [[-200, 0], [400, 0]] }], logs: [{ x: 20, y: 0.5, r: 0.6, surface: 'rock', density: 2600, length: 1.6, embed: 0.1, z0: -3, z1: 0 }], anchors: [{ x: 28, y: 0.6 }] }, x: 20 - 2.8 - CFG.winch.mount[0], past: 20.8, z: 0.9 });
+  const rows = [];
+  for (const cs of cases) {
+    const { phys, car } = make(clone(cs.lvl), { x: cs.x, y: 0 }, CFG);
+    if (cs.z) { car.z = cs.z; car._lateralSync(); }
+    shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', fourWD: true, lockF: true, lockR: true });
+    run(phys, 1);
+    car.controls.winch = 1; run(phys, 0.05);
+    const wn = car.winch;
+    check(`${cs.name}: hooked`, wn.attached);
+    if (!wn.attached) continue;
+    // drawn rope (GL headless, live logs) vs the physics path: the same hull (bend points) and the pull along its first segment
+    const G = new GLMOD.RendererGL(glCanvas(), { headless: true });
+    G.setLevel({ ...phys.getStatic(), logDefs: cs.lvl.logs || [], bridges: [] }); G._logs(phys.getDynamic().logs);
+    const st = car.getState(); G.ropePath(st.winch, car.z);
+    const gh = G._rhu, P = wn.path(wn.mountWorld(), wn.anchorWorld()), ph = wn._hu, dx = st.winch.ax - st.winch.mx;
+    let dMax = 0; const nb = Math.min(gh.n, ph.n);
+    for (let i = 0; i < nb; i++) dMax = Math.max(dMax, Math.hypot((gh[i][0] - ph[i][0]) * dx, gh[i][1] - ph[i][1]));
+    const gx = (gh[1][0] - gh[0][0]) * dx, gy = gh[1][1] - gh[0][1], ang = Math.abs(Math.atan2(gy, gx) - Math.atan2(P.uy, P.ux)) * 180 / Math.PI;
+    const chordUy = (st.winch.ay - st.winch.my) / Math.hypot(dx, st.winch.ay - st.winch.my);
+    check(`${cs.name}: the rope bends (hull has a bend point) and the physics hull = the drawn hull (<= 5 cm), pull direction = the drawn first segment (<= 1°)`,
+      ph.n >= 3 && gh.n === ph.n && dMax <= 0.05 && ang <= 1, `bends physics ${ph.n - 2} / drawn ${gh.n - 2}, max point gap ${n3(dMax)} m, pull ${n2(Math.atan2(P.uy, P.ux) * 57.3)}° vs drawn ${n2(Math.atan2(gy, gx) * 57.3)}° (chord ${n2(Math.asin(chordUy) * 57.3)}°)`);
+    check(`${cs.name}: the pull leaves the truck above the straight chord (it runs up over the bend)`, P.uy > chordUy + 0.02, `pull uy ${n3(P.uy)} vs chord ${n3(chordUy)}`);
+    // rope only (a log taller than ~ the tyre radius: winch + gas 0.4): reels the truck over, never snaps
+    let t = null, Tmax = 0; car.controls.throttle = cs.gas || 0;
+    run(phys, 45, i => { Tmax = Math.max(Tmax, wn.tension); if (wn.broken) return false; const s = car.getState(); if (Math.min(...s.wheels.map(w => w.x)) > cs.past) { t = (i + 1) * FIXED_DT; return false; } });
+    rows.push(`${cs.name} ${t ? n2(t) + ' s' : 'no pass'}${wn.broken ? ' SNAP' : ''} Tmax ${n2(Tmax / 1000)} kN`);
+    check(`${cs.name}: the winch (${cs.gas ? 'gas ' + cs.gas : 'rope only'}) gets every wheel past it, no snap`, t != null && !wn.broken, rows.at(-1));
+  }
+});
 test('webgl tyre treads: the tread lug count = the face shoulder lug count (whole copies, a tread lug under each shoulder lug); the art squeeze is reported', ['render', 'smoke'], check => {
   const { man } = GLART, TW = TUNING.render.gl;
   for (const vid of Object.keys(VEH_P2)) {
@@ -3323,6 +3358,25 @@ test('edge lip: steered in at 0.7-1.0 gas from close, every rig reaches the rim 
     climb > 0 && mid === 0 && gap < 0, `overlays: climbing ${climb}, mid-trail ${mid}; tread bottom - crest ${n3(gap)} m`);
 });
 // ---- ghost contact: drawn boulders / chassis = the collision shapes --------------------------------------------------------
+test('belly in every lane: a shelf under the outer body panels (between the centre band and the tyres) stops a tall-enough body (no pass-through), a lower one high-centres it; every rig', ['lanes', 'full'], check => {
+  const rows = [], bad = [];
+  for (const id of ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(v => !VEH_ONLY || VEH_ONLY.test(v))) {
+    const probe = make(flat('rock'), { x: 0, y: 0 }, VEHICLES[id]).car, bw = probe.belly.bodyW;
+    const z0 = probe.belly.belly + 0.06, z1 = bw + 0.1;   // under the outer body panels: past the old centre-band samples (+-belly), clear of the tyres' tread
+    const res = {};
+    for (const dy of [2.0, 0.25]) {                                       // taller than any body / a low step under the panels
+      const { phys, car } = make(flat('rock', { zones: [{ x0: 10, x1: 14, surface: 'rock', z0, z1, dy }] }), { x: 0, y: 0 }, VEHICLES[id]);
+      shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', throttle: 0.5, fourWD: true, lockF: true, lockR: true });
+      let lift = 0; const y0 = car.chassis.getPosition().y;
+      run(phys, 12, () => { lift = Math.max(lift, car.chassis.getPosition().y - y0); });
+      const bx = car._box(), nose = car.chassis.getWorldPoint({ x: bx.x1, y: 0 }).x;
+      res[dy] = { nose, lift, x: car.getState().x };
+    }
+    rows.push(`${id} band z ${n2(z0)}..${n2(z1)}: tall -> nose x ${n2(res[2].nose)}, low -> x ${n2(res[0.25].x)} lift ${n3(res[0.25].lift)}`);
+    if (!(res[2].nose < 10.3) || !(res[0.25].x > 16 || res[0.25].lift > 0.05)) bad.push(id);
+  }
+  check('tall shelf under the outer panels stops the body at its face (nose x < 10.3); a 0.25 m step there is driven over or lifts the body', !bad.length, rows.join('; '));
+});
 test('ghost contact: drawn boulder + ridge meshes sit on the physics log circle (x +-r, top r: <= 6 % off); the chassis collides only where it is drawn, so a partial boulder beside the body stops the truck at its TYRE, touching what is drawn', ['lanes', 'smoke'], check => {
   const R = P3R, rows = [], bad = [];
   for (const [tag, log] of [['boulder', { x: 6, y: 0.35, r: 0.5, z0: 0.95, z1: 2.4, surface: 'rock' }], ['ridge', { x: 6, y: 0.1, r: 0.25, surface: 'rock' }]]) {
@@ -3367,13 +3421,13 @@ test('ghost contact: drawn boulder + ridge meshes sit on the physics log circle 
   check('chassis collision z span = the drawn chassis cross-section (+-3 cm; none past its nose), 0 and 60° yaw', okZ, spans.join(', '));
   check('near front TYRE stops touching the boulder (tyre-rock gap -10..+3 cm: soft-tyre deflection), not held off by the invisible chassis edge', gap > -0.1 && gap < 0.03, `tyre-rock gap ${n3(gap)} m, truck x ${n2(s.x)}`);
 });
-test('crawl yaw: below ~4 km/h the heading may reach 30° (cap: more clips into the ground), easing to 20° by ~13 km/h (no snap); the 2.5D truck draws with the camera-facing side in front at +-30°', ['steering', 'full'], check => {
+test('crawl yaw: below ~4 km/h the heading may reach 30° (35° walking pace, see walking-pace yaw), easing to 20° by ~13 km/h (no snap); the 2.5D truck draws with the camera-facing side in front at +-30°', ['steering', 'full'], check => {
   const { phys, car } = make(flat('rock'), { x: 0, y: 0 });
   car.z = -1.1; car._lateralSync(); run(phys, 1);
   shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.4, steer: 1, fourWD: true });
   let ym = 0; run(phys, 6, () => { ym = Math.max(ym, car.getState().yaw); return car.getState().z < 1.2; });
   const S = car.steerCfg;
-  check('L- crawl at full lock: heading passes 25° (cap 20° at speed), never past crawlYaw 30°', ym > 25 * Math.PI / 180 && ym <= S.crawlYaw + 1e-6, `max yaw ${n2(ym * 57.3)}°`);
+  check('L- crawl at full lock: heading passes 25° (cap 20° at speed), never past slowYaw', ym > 25 * Math.PI / 180 && ym <= S.slowYaw + 1e-6, `max yaw ${n2(ym * 57.3)}°`);
   // held at 30° and sped up: the cap closes at <= yawCapEase rad/s, heading eased in, ends at maxYaw
   const p2 = make(flat('rock'), { x: 0, y: 0 }), c = p2.car; c.yaw = 0.52; c._lateralSync(); run(p2.phys, 0.5);
   shiftTo(c, 'H'); Object.assign(c.controls, { range: 'H', throttle: 1, steer: 1, fourWD: true });
@@ -3390,6 +3444,83 @@ test('crawl yaw: below ~4 km/h the heading may reach 30° (cap: more clips into 
   }
   check('draws at +-30° without errors; the right-side tyres stay the near side (the ~49° far-side flip is past the cap)',
     out.every(o => !o.err) && out.every(o => !o.farNear), out.map(o => `${o.yw}: ${o.err ? o.err.message : 'ok'} right-side far ${o.farNear}`).join(', '));
+});
+// ---- walking-pace yaw: slowYaw (35°) below ~1.5 km/h, back to 30° by ~4 km/h, every rig -------------------------------------
+test('walking-pace yaw: every rig at full lock below ~1.5 km/h reaches the slowYaw cap (35°) with no tyre / chassis in the ground (physics lanes + the drawn body pose), lanes and wall shelves respected, deterministic; speeding up eases back inside the cap; turning away from a boulder clears it', ['steering', 'full'], check => {
+  const RIGS = ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05'].filter(id => !VEH_ONLY || VEH_ONLY.test(id)), rows = [], bad = [];
+  const D = Math.PI / 180, T = TRAIL;
+  // signed distance from a wheel centre to its own lane chain (planck: the collider it rests on), minus the radius = penetration
+  const lanePen = (lane, p, r) => { let d = 1e9, yc = null; for (const c of lane.chains) { if (!c) continue; const V = c.shape.m_vertices; for (let i = 1; i < V.length; i++) { const a = V[i - 1], b = V[i]; if (b.x < p.x - r - 0.5 || a.x > p.x + r + 0.5) continue; const dx = b.x - a.x, dy = b.y - a.y, u = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy))); d = Math.min(d, Math.hypot(p.x - a.x - u * dx, p.y - a.y - u * dy)); if (a.x <= p.x && b.x > p.x) yc = Math.max(yc ?? -1e9, a.y + (p.x - a.x) / dx * dy); } } return yc != null && p.y < yc ? r + d : r - d; };   // hub below the lane surface at its x = sunk through
+  const drawnY = (phys, x, z) => { const g = phys.groundAt(x); return g + TRAILMOD.laneOffset(T, phys.dyZones, x, g, z, z, 0, true) - TRAILMOD.edgeDrop(T, z); };
+  // one slow full-lock crawl: max yaw, tyre penetration into its lane, drawn body bottom vs the drawn ground, tyres inside a wall shelf
+  const crawl = (id, lv, sp, steer, wall) => {
+    const { phys, car } = make(lv, sp, VEHICLES[id]);
+    run(phys, 0.5); shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.05, steer, fourWD: true, lockF: true, lockR: true });
+    let ym = 0, wPen = 0, wAt = '', bPen = 0, wallIn = 0, vAt = 0;
+    const bx = car._box(), W = car.belly.bodyW, yb = Math.min(...[...function* () { for (let f = car.chassis.getFixtureList(); f; f = f.getNext()) for (const q of f.getShape().m_vertices) yield q.y; }()]);
+    run(phys, 24, i => {
+      const s = car.getState();
+      if (Math.abs(s.yaw) > ym) { ym = Math.abs(s.yaw); vAt = Math.abs(s.speed); }
+      // braking a little whenever it creeps above ~1.2 km/h: walking pace
+      car.controls.brake = Math.abs(s.speed) > 0.33 ? 0.35 : 0;
+      for (const w of car.wheels) { if (Math.abs(w.tire.z) > T.edge) continue; const q = lanePen(w.tire.lane, w.body.getPosition(), w.body.getFixtureList().getShape().getRadius()); if (q > wPen) { wPen = q; wAt = `${w.tire.side}${w.lx > 0 ? 'F' : 'R'} x ${n2(w.body.getPosition().x)} z ${n2(w.tire.z)} t ${n2(i / SPS)}`; } }
+      const vr = { ...s, angle: RM.camPitch(s) }, P = [0, 0, 0];
+      for (const lx of [bx.x0, bx.x1]) for (const lz of [-W, W]) { RM.bodyPoint(vr, lx, yb, lz, P); if (Math.abs(P[2]) < T.edge) bPen = Math.max(bPen, drawnY(phys, P[0], P[2]) - P[1]); }
+      if (wall) for (const w of car.wheels) { const p = w.body.getPosition(), r = car.cfg.wheels.radius, ov = Math.min(w.tire.z + w.tire.w / 2, wall.z1) - Math.max(w.tire.z - w.tire.w / 2, wall.z0); if (ov > T.treadIn + 0.05 && p.x + r * 0.5 > wall.x0 && p.x - r * 0.5 < wall.x1) wallIn = Math.max(wallIn, phys.groundAt(p.x) + wall.dy - (p.y - r)); }
+      return s.z > -1.7 && s.z < 1.7;
+    });
+    return { phys, car, ym, wPen, wAt, bPen, wallIn, vAt, fp: [car.getState().x, car.z, car.yaw, car.chassis.getAngle()].map(v => v.toFixed(9)).join() };
+  };
+  for (const id of RIGS) {
+    const S = { ...DEFAULT_STEER_T };
+    const a = crawl(id, flat('rock'), { x: 0, y: 0, z: -1.7 }, 1);
+    const b = crawl(id, slope(20), { ...onSlope(20, SLOPE_X0 + 6), z: -1.7 }, 1);
+    const wall = { x0: 7, x1: 12, z0: 0.55, z1: 3, dy: 0.9 };
+    const c = crawl(id, flat('rock', { zones: [{ x0: wall.x0, x1: wall.x1, surface: 'rock', z0: wall.z0, dy: wall.dy }] }), { x: 0, y: 0, z: -1.7 }, 1);
+    const a2 = crawl(id, flat('rock'), { x: 0, y: 0, z: -1.7 }, 1);
+    const row = { id, ym: Math.max(a.ym, b.ym) / D, v: a.vAt * 3.6, wPen: Math.max(a.wPen, b.wPen, c.wPen), bPen: Math.max(a.bPen, b.bPen, c.bPen), wallIn: c.wallIn, det: a.fp === a2.fp, wAt: [a, b, c].reduce((p, q) => q.wPen > p.wPen ? q : p).wAt + ' run ' + 'abc'[[a, b, c].indexOf([a, b, c].reduce((p, q) => q.wPen > p.wPen ? q : p))] };
+    rows.push(row);
+    if (!(row.ym > S.slowYaw / D - 2 && row.ym <= S.slowYaw / D + 1e-6) || row.wPen > 0.1 || row.bPen > 0.02 || row.wallIn > 0.1 || !row.det) bad.push(id);
+  }
+  check('every rig at walking pace: heading reaches slowYaw (35°) and never past it; tyre <= 10 cm into its lane (soft contact); drawn body bottom never in the drawn ground (flat, 20° slope, beside a wall shelf); no tyre inside the wall shelf; same input = same state',
+    rows.length && !bad.length, rows.map(r => `${r.id} yaw ${n2(r.ym)}° @${n2(r.v)} km/h, tyre ${n3(r.wPen)} (${r.wAt}), body ${n3(r.bPen)}, wall ${n3(r.wallIn)}${r.det ? '' : ' NONDET'}`).join('; '));
+  // held at 35° and sped up: the cap closes at <= yawCapEase rad/s (no heading snap) and the heading stays inside it
+  {
+    const p2 = make(flat('rock'), { x: 0, y: 0 }), c = p2.car, S = c.steerCfg; c.z = -1.5; c.yaw = S.slowYaw; c._lateralSync(); run(p2.phys, 0.5);
+    shiftTo(c, 'L'); Object.assign(c.controls, { range: 'L', throttle: 1, steer: 1, fourWD: true });
+    let dMax = 0, y0 = c.yaw, over = 0, vEnd = 0;
+    run(p2.phys, 3, () => {
+      dMax = Math.max(dMax, Math.abs(c.yaw - y0)); y0 = c.yaw; const v = Math.abs(c.getState().speed); vEnd = v;
+      const ks = Math.max(0, Math.min(1, (v - S.slowV0) / (S.slowV1 - S.slowV0))), ku = Math.max(0, Math.min(1, (v - S.crawlV0) / (S.crawlV1 - S.crawlV0)));
+      const cap = S.crawlYaw + (S.maxYaw - S.crawlYaw) * ku * ku * (3 - 2 * ku) + (S.slowYaw - S.crawlYaw) * (1 - ks * ks * (3 - 2 * ks));
+      over = Math.max(over, Math.abs(c.yaw) - cap - S.yawCapEase * 2);   // the closing limit trails the speed cap by its ease (<= ~2 s at 1 rad/s)
+      return c.z < 1.6;
+    });
+    check('speeding up from 35°: no heading snap (<= 0.6°/step), eases back inside the speed cap', dMax < 0.6 * D && over <= 0, `max step ${n3(dMax / D)}°, end yaw ${n2(c.yaw / D)}° at ${n2(vEnd * 3.6)} km/h`);
+  }
+  // turning away from a boulder: rig already at 30°, full lock away, the front-right tyre 0.8 m inside the boulder's z span 0.6 m
+  // ahead of its face: at the 30° cap the rig slid into it; with the walking-pace cap it turns out clear
+  {
+    const out = [], fails = [];
+    for (const id of RIGS) for (const cap of [30, 35]) {
+      const cfg = VEHICLES[id], Y0 = -30 * D, ZT = 1.2, BX = 12, BR = 0.85, R0 = cfg.wheels.radius;
+      const probe = new Vehicle(new PhysicsWorld(flat('rock')), cfg, { x: 0, y: 0, z: 0 }); probe.yaw = Y0; probe._lateralSync();
+      const fr = probe.wheels.filter(w => w.lx > 0).sort((p, q) => q.tire.z - p.tire.z)[0], xf = Math.max(...probe.wheels.map(w => w.body.getPosition().x));
+      const z0 = ZT + fr.tire.z + probe.tyreWidth / 2 / Math.cos(Y0) - 0.8;
+      const { phys, car } = make(flat('rock', { logs: [{ x: BX, y: BR * 0.9, r: BR, surface: 'rock', density: 2600, length: 1.6, embed: 0.1, z0, z1: 3 }] }), { x: BX - BR - R0 - 0.6 - xf, y: 0, z: ZT }, cfg);
+      car.steerCfg.slowYaw = cap * D; car.yaw = Y0; car._lateralSync();
+      shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.05, steer: -1, fourWD: true, lockF: true, lockR: true });
+      let touch = 0, res = 'stuck';
+      run(phys, 25, () => {
+        car.controls.brake = Math.abs(car.getState().speed) > 0.33 ? 0.35 : 0;
+        for (let k = phys.world.getContactList(); k; k = k.getNext()) { if (!k.isTouching() || !k.isEnabled()) continue; const ua = k.getFixtureA().getUserData() || {}, ub = k.getFixtureB().getUserData() || {}; if ((ua.rock && ua.zs && (ub.tire || ub.zsAt)) || (ub.rock && ub.zs && (ua.tire || ua.zsAt))) { touch++; break; } }
+        if (Math.min(...car.wheels.filter(w => w.lx > 0).map(w => w.body.getPosition().x)) > BX + BR + 0.2) { res = 'clear'; return false; }   // front axle past it
+      });
+      out.push(`${id} ${cap}°: ${res}${touch ? ` (touched ${n2(touch / SPS)} s)` : ''}`);
+      if (cap === 35 && (res !== 'clear' || touch > 0.1 * SPS)) fails.push(id);
+    }
+    check('turn away from a boulder at walking pace (at 30° already, front tyre 0.8 m in its span, 0.6 m short): every rig clears it at the 35° cap (a graze <= 0.1 s at most; 30° shown for reference)', !fails.length, out.join('; '));
+  }
 });
 // ---- lip at an angle: a held heading of 30 / 45 / 60° into the near lip at crawl, every rig -----------------------------------
 test('lip at an angle: crawling into the lip with the heading held at 15 / 22 / 30° (crawl cap 30°), every rig (L-, lockers): no jolt (drawn chassis accel < 25 m/s² before and while going over), no back-and-forth chatter, never stuck at the lip; it falls only with the centre >= tip.margin past the rim', ['edges', 'full'], check => {

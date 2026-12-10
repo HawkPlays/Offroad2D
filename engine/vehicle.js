@@ -23,6 +23,8 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 //   maxYaw    heading limit (rad)        maxSteer  front-wheel angle at full lock (rad)     rack  wheel-angle slew (rad/s)
 //   crawlYaw  heading limit at crawl speed (<= crawlV0 m/s along the heading), easing to maxYaw by crawlV1; speeding up with
 //             more yaw than that: the limit closes at <= yawCapEase rad/s, its rate building at yawCapAcc rad/s² (no snap)
+//   slowYaw   walking-pace heading limit: the full slowYaw below slowV0 m/s, fading (smoothstep) to crawlYaw by slowV1 (a fully
+//             steered rig can turn out beside a boulder); closes like the crawl limit (yawCapEase / yawCapAcc, never a snap)
 //   released  the wheels ease to straight while rolling (caster / release); the truck KEEPS its heading (no self-centring of the
 //             yaw, user 2026-11-30: a released lane change keeps drifting until steered back); parked = wheels hold their angle
 //   berm      nose easing toward straight while held by the edge lip or sliding along a side wall (rad/s per m/s)
@@ -30,7 +32,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 //   tipH      centre-of-mass height for the edge tip-over (m): the truck pivots about the rim edge once its centre is past it
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 30 * DEG, crawlV0: 1.0, crawlV1: 3.0, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 30 * DEG, crawlV0: 1.0, crawlV1: 3.0, slowYaw: 35 * DEG, slowV0: 1.5 / 3.6, slowV1: 4 / 3.6, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
 // committed fall (after the tip-over, _lateral / _startFall): released at commit·rollMax of roll (far side rollMaxFar: tipping
 // away from the camera shows the underside -- less); the roll keeps its rate, then eases to a stop at rollMax (decel ≥ rollDecel
 // rad/s², a heavy truck drops nearly straight down tilted onto its side: the 2.5D frame can't draw a body rolled past ~60°).
@@ -503,7 +505,9 @@ export class Vehicle {
       if (!this.tip) w.lane.z = w.z;   // tipping: the truck pivots about the rim (drawn), its tyres lift off -- the lanes keep the profile
                                        // they had (the far tyres sliding out with the swing rammed the berm into their bump stops)
       w.tire.h = this.yaw + (w.axle === 0 ? this.steerAngle : 0);   // tyre heading: its footprint's z shifts along x (physics _preSolve)
-      w.lane.x = w.body.getPosition().x; w.lane.r = this.cfg.wheels.radius; w.lane.rv = this._sideH();
+      // footprint reach along x: the tread runs ±R along the heading = ±R·cos h in x, so its z reaches ±R·sin h (lanes sample
+      // z + dx·tan h; reaching ±R in x overshot to R·tan h: 2.4 R sideways at a 67° steered heading)
+      w.lane.x = w.body.getPosition().x; w.lane.r = this.cfg.wheels.radius * Math.abs(Math.cos(w.tire.h)); w.lane.rv = this._sideH();
       if (!this.tip) w.lane.h = w.tire.h;   // every step (a quantised heading moved the footprint's zq in steps); frozen with lane z while tipping
     }
     const bl = this.belly; bl.x = this.chassis.getPosition().x;
@@ -551,8 +555,9 @@ export class Vehicle {
     // heading inertia: the yaw rate builds toward the bicycle-model rate over yawLag s (a heavy truck doesn't pivot instantly)
     let yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase * this._yawMul, yaw0 = this.yaw;
     this.yawRate = (this.yawRate || 0) + (yr0 - (this.yawRate || 0)) * (1 - Math.exp(-dt / Math.max(1e-3, S.yawLag)));
-    const vh = Math.abs(vx), ku = clamp((vh - S.crawlV0) / (S.crawlV1 - S.crawlV0), 0, 1);
-    const capV = this.tip ? Math.max(S.maxYaw, Math.abs(this.yaw)) : S.crawlYaw + (S.maxYaw - S.crawlYaw) * ku * ku * (3 - 2 * ku);   // tipping over the rim: the limit never closes on it   // crawl: wide heading limit, closing with speed
+    const vh = Math.abs(vx), ku = clamp((vh - S.crawlV0) / (S.crawlV1 - S.crawlV0), 0, 1), ks = clamp((vh - S.slowV0) / (S.slowV1 - S.slowV0), 0, 1);
+    const capV = this.tip ? Math.max(S.maxYaw, Math.abs(this.yaw)) : S.crawlYaw + (S.maxYaw - S.crawlYaw) * ku * ku * (3 - 2 * ku)
+      + Math.max(0, S.slowYaw - S.crawlYaw) * (1 - ks * ks * (3 - 2 * ks));   // walking pace: up to slowYaw, back to crawlYaw by slowV1   // tipping over the rim: the limit never closes on it   // crawl: wide heading limit, closing with speed
     const cp = capV, cn = capV, YC = this._yawCaps || (this._yawCaps = [cn, cp]);   // per side (- / +)
     // closing: its rate builds at yawCapAcc rad/s² up to yawCapEase rad/s (a closing limit that grabbed the heading at full rate
     // stepped the rear-axle pivot's sideways speed: a z jolt)
@@ -1410,6 +1415,7 @@ export class Vehicle {
    *  z 0 vs the bumper's z): a bad angle is slow (stalls at a lower tension), never a snap (only shock loading snaps the rope). */
   _winchAngle() {
     const wn = this.winch;
+    wn.mz = this.z;                                                   // rope path (physics Winch.path): runs from the truck's trail z like the drawn rope
     if (!wn.attached) { wn.pullK = 1; return; }
     const m = wn.mountWorld(), a = wn.anchorWorld(), arm = this.cfg.winch.mount[0] - this._rearLx;
     const mz = this.z + Math.sin(this.yaw) * arm, d = Math.atan2(-mz, Math.max(1e-3, Math.abs(a.x - m.x))) - this.yaw;
