@@ -513,8 +513,11 @@ export class RendererGL {
     const dev = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     this.q.mode = mode in QMODES || mode === 'auto' ? mode : 'auto';
     this.q.dpr = this.q.mode === 'auto' ? Math.min(dev, 1.5) : Math.min(dev, QMODES[this.q.mode]);
+    this._stochAll();
     this.resize();
   }
+  /** Stochastic (hex) ground tiling on every ground material that allows it, except on LOW quality (plain tiling: cheaper). */
+  _stochAll() { const on = this.q.mode !== 'low' ? 1 : 0; if (this._gmats) for (const m of this._gmats.values()) if (m.userData.stochOK) m.userData.ground.gStoch.value = on; }
   resize() {
     const c = this.canvas, dpr = Math.max(0.5, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, this.q.dpr));
     const w = Math.max(1, Math.round((c.clientWidth || 800) * dpr)), h = Math.max(1, Math.round((c.clientHeight || 450) * dpr));
@@ -589,7 +592,7 @@ export class RendererGL {
     const TR = this.terrain = new Terrain(level);
     this.surfaces = level.surfaces || {};
     for (const c of [...this.world.children]) { this.world.remove(c); c.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
-    this.chunks = []; this.logObjs = []; this._rutT = 0; this._gmats = new Map(); this._tints = new Map();
+    this.chunks = []; this.logObjs = []; this._stripBlobs = []; this._rutT = 0; this._gmats = new Map(); this._tints = new Map();
     this.topMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: this.tex });   // untextured look (no art / headless)
     this.faceMat = this.topMat;
     this._arc = new Map();
@@ -638,6 +641,7 @@ export class RendererGL {
     // cost one ~80 ms frame on the phone); unused classes (e.g. grassdirt) are never uploaded
     if (this.gl && this.art) {
       if (this.logDefs.some(d => isRock(d.surface) && (d.z0 != null || d.z1 != null))) this._gmat('boulder', 'boulder', true);
+      if (this.logDefs.some(d => isRock(d.surface) && d.z0 == null && d.z1 == null)) this._gmat('boulder', 'rock', true);   // rock strips
       for (const d of this.logDefs) if (!isRock(d.surface)) { const v = woodTex(d); this._gmat(v, v); }
       for (const m of this._gmats.values()) for (const k of ['gMapA', 'gNrmA', 'gMapB', 'gNrmB']) this.gl.initTexture(m.userData.ground[k].value);
       this.gl.compile(this.scene, this.camera);
@@ -665,7 +669,9 @@ export class RendererGL {
     const key = a + '|' + b + (tri ? '|' + (tri === 'steep' ? 'steep' : 'tri') : ''); let m = this._gmats.get(key);
     if (!m) {
       const G = TUNING.render.gl, M = G.texM, K = G.nrmK, nk = ((K[a] ?? 1) + (K[b] ?? 1)) / 2, T3 = tri === true;   // per-class strength (weak maps lifted)
-      m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: G.nrm * nk * (T3 ? 1.2 : 1), tri: T3, steep: tri === 'steep' }); this._gmats.set(key, m);
+      const ground = c => !/^(log|plank|boulder)/.test(c);           // directional grain (bark, boards) keeps plain tiling
+      m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: G.nrm * nk * (T3 ? 1.2 : 1), tri: T3, steep: tri === 'steep', stoch: ground(a) && ground(b) }); this._gmats.set(key, m);
+      if (m.userData.stochOK) m.userData.ground.gStoch.value = this.q && this.q.mode === 'low' ? 0 : 1;
       if (this.stutter) this.stutter.note('mat ' + key);
     }
     return m;
@@ -965,7 +971,8 @@ export class RendererGL {
     this.scene.add(root);
     if (!this.truckBlob) { this.truckBlob = this._blob(12, 6, TUNING.render.gl.blobTruck, this.scene); }
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(6, 4, TUNING.render.gl.blobTyre, this.scene));
-    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
+    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
+    this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
     RC.set(key, { truck: this.truck, mats: tyreMats });
   }
   /** Start screen: build every rig once (geometry, tyre lug sampling, materials + env map, GPU programs + texture uploads into a
@@ -1168,6 +1175,55 @@ export class RendererGL {
       X.diff.position.set((pa.x + pb.x) / 2, (pa.y + pb.y) / 2 - 0.02, (za + zb) / 2);
     }
     root.updateMatrixWorld(true);
+    this._fallClear(v);
+  }
+  /** Falling off the edge (visual only): the drawn truck never sinks through the trail (the free fall drops every contact, a
+   *  rear end still over the trail at an angle went straight down through it). Body box corners + tyre
+   *  bottoms / sides found inside the drawn ground (below _groundAt by > 2 cm) need the whole rig moved OUT (toward the side it
+   *  went off: +z toward the camera, −z away) until the ground under each such point has dropped below it (the rim / face);
+   *  the shift only grows during one fall (it tips over the lip, then falls away, never back into the trail). */
+  /** Per mesh of the rig: its extreme vertices along 26 directions (local coords, deduplicated): a cheap hull for _fallClear. */
+  _hullPts(K) {
+    const dirs = m => { const D = []; for (let x = -m; x <= m; x++) for (let y = -m; y <= m; y++) for (let z = -m; z <= m; z++) if (x || y || z) D.push([x, y, z]); return D; }, D1 = dirs(1), out = [], G = new Map();
+    K.root.traverse(o => {
+      if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
+      const hit = G.get(o.geometry); if (hit) { out.push([o, hit]); return; }   // shared geometry: once
+      if (o.name === 'rim') return;                                     // inside the tyre
+      if (o.name === 'tyre') {                                          // tyre: its outer cylinder (r, ±tw/2 and centre), 20 angles: no vertex scan
+        const pts = []; for (let i = 0; i < 20; i++) { const a = i / 20 * Math.PI * 2; for (const z of [-K.tw / 2, 0, K.tw / 2]) pts.push(Math.cos(a) * K.r, Math.sin(a) * K.r, z); }
+        G.set(o.geometry, pts); out.push([o, pts]); return;
+      }
+      const D = D1;
+      const P = o.geometry.attributes.position, best = D.map(() => [-Infinity, -1]);
+      for (let k = 0; k < P.count; k++) { const x = P.getX(k), y = P.getY(k), z = P.getZ(k); for (let d = 0; d < D.length; d++) { const q = x * D[d][0] + y * D[d][1] + z * D[d][2]; if (q > best[d][0]) { best[d][0] = q; best[d][1] = k; } } }
+      const ks = [...new Set(best.map(b => b[1]).filter(k => k >= 0))], pts = [];
+      for (const k of ks) pts.push(P.getX(k), P.getY(k), P.getZ(k));
+      G.set(o.geometry, pts); out.push([o, pts]);
+    });
+    return out;
+  }
+  _fallClear(v) {
+    const K = this.truck, root = K.root;
+    if (!v.falling || !K.box) { this._fallDz = 0; return 0; }       // tipping = an exact pivot about the rim (physics): only the free fall needs it
+    const sd = Math.sign(v.z || v.roll || 1), P = this._fcP || (this._fcP = new THREE.Vector3()), W = this._fcW || (this._fcW = []);
+    if (!K.hull) K.hull = this._hullPts(K);                             // extreme vertices of every drawn part (once per rig)
+    // world points low enough to meet the trail (below its highest top + 0.4 m); then the smallest shift >= the last one that
+    // clears ALL of them at once (a point clear at its own shift can be back inside the lip / berm at a larger one)
+    let n = 0;
+    for (const [o, pts] of K.hull) {
+      if (!o.visible) continue;
+      for (let k = 0; k < pts.length; k += 3) {
+        P.set(pts[k], pts[k + 1], pts[k + 2]).applyMatrix4(o.matrixWorld);
+        if (P.y < this._groundAt(P.x, 0) + 0.8) { W[n++] = P.x; W[n++] = P.y; W[n++] = P.z; }
+      }
+    }
+    const clear = d => { for (let i = 0; i < n; i += 3) if (W[i + 1] < this._groundAt(W[i], W[i + 2] + sd * d) + 0.01) return false; return true; };   // 1 cm clear: the hull is sparse
+    let dz = this._fallDz || 0;
+    if (!clear(dz)) { let lo = dz; dz += 0.04; while (dz < 3 && !clear(dz)) { lo = dz; dz += 0.04 + (dz - (this._fallDz || 0)) * 0.25; }
+      for (let it = 0; it < 4; it++) { const m = (lo + dz) / 2; if (clear(m)) dz = m; else lo = m; } }   // refine the step it cleared at
+    this._fallDz = dz;
+    if (dz > 0) { root.position.z += sd * dz; root.updateMatrixWorld(true); }
+    return dz;
   }
 
   /** Tyre / rim light terms (gl-wheel tyreMaterial): a floor x albedo + a cool fresnel rim light grow with the atmosphere's
@@ -1350,6 +1406,8 @@ export class RendererGL {
         if (o) { this.world.remove(o); o.geometry.dispose(); }
         o = this.logObjs[i] = this._stripMesh(i, l, d); this.world.add(o);
         Object.assign(o.userData, { x: l.x, y: l.y, a: l.a, kind: 'log', idx: i });
+        const SB = this._stripBlobs || (this._stripBlobs = []), sb = SB[i] || (SB[i] = this._blob(10, 24, G.strip.blob));   // contact shadow under the strip
+        this._blobPlace(sb, l.x, 0, l.r * G.strip.blobW, T.rim ?? 2.85, 0, G.strip.blob);
         o.position.set(l.x, l.y, 0); o.rotation.set(0, 0, l.a);
         continue;
       }
@@ -1434,17 +1492,24 @@ export class RendererGL {
           scale: sc, cx: side * l.r * (0.85 + 0.35 * h(key, 11 + q)), cy: -l.r + sc * l.r * 0.55, NR: 8, NL: 14 }));
       }
     });
-    const nv = parts.reduce((a, q) => a + q.pos.length / 3, 0), pos = new Float32Array(3 * nv), idx = [], cav = new Float32Array(nv);
+    const nv = parts.reduce((a, q) => a + q.pos.length / 3, 0), pos = new Float32Array(3 * nv), idx = [], cav = new Float32Array(nv), pid = new Uint16Array(nv);
     let o = 0;
-    for (const q of parts) { pos.set(q.pos, 3 * o); cav.set(q.cav, o); for (const k of q.idx) idx.push(k + o); o += q.pos.length / 3; }
+    parts.forEach((q, pi) => { pos.set(q.pos, 3 * o); cav.set(q.cav, o); pid.fill(pi, o, o + q.pos.length / 3); for (const k of q.idx) idx.push(k + o); o += q.pos.length / 3; });
     const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); groundAttrs(geo, nv);
     geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
-    const A = geo.attributes;
+    // stones read apart from rock ground (same rock class under them): boulder art blended with rock per stone (gw.x), each stone its
+    // own tone / hue (± 14 %, warm / cool) on a lighter base (S.lift), weathered tops; contact AO: darker toward the drawn ground
+    // (S.ao within S.aoH m + 0.2 r of it) and on the underside, so every stone sits IN the ground with a dark seam at its base
+    const S = G.strip, A = geo.attributes, N = A.normal.array;
     for (let k = 0; k < nv; k++) {
-      const y = pos[3 * k + 1] / l.r, sh = (0.62 + 0.38 * clamp(y * 0.7 + 0.7, 0, 1)) * (1 + 0.22 * Math.min(0, cav[k]) + 0.06 * Math.max(0, cav[k])) * (1 + 0.12 * fbm(pos[3 * k] * 2, pos[3 * k + 1] * 2, pos[3 * k + 2] * 2, i + 3, 2));
-      A.gcA.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); A.gcB.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); A.gw.setXY(k, 0, clamp(1 + 0.12 * cav[k], 0.85, 1.12));
+      const p = pid[k], tone = S.lift * (1 + S.tone * (h(i * 31 + p, 21) * 2 - 1)), warm = (h(i * 31 + p, 22) - 0.5) * S.hue, mix = clamp(0.25 + 0.6 * h(i * 31 + p, 23), 0, 1);
+      const X = pos[3 * k], Y = pos[3 * k + 1], Z = pos[3 * k + 2], g = gy(X, Z), above = g == null ? 1 : Y - g;
+      const ao = lerp(S.ao, 1, clamp(above / (S.aoH + 0.2 * l.r), 0, 1) ** 0.7) * (1 - 0.25 * Math.max(0, -N[3 * k + 1]));
+      const y = Y / l.r, sh = tone * ao * (0.7 + 0.3 * clamp(y * 0.7 + 0.7, 0, 1)) * (1 + 0.24 * Math.min(0, cav[k]) + 0.08 * Math.max(0, cav[k])) * (1 + 0.14 * fbm(X * 2, Y * 2, Z * 2, i + 3, 2)) * (1 + 0.08 * Math.max(0, N[3 * k + 1]));
+      const r = t.r * sh * (1 + warm), gg = t.g * sh, b = t.b * sh * (1 - warm);
+      A.gcA.setXYZ(k, r, gg, b); A.gcB.setXYZ(k, r * 0.96, gg * 0.96, b * 0.96); A.gw.setXY(k, mix, clamp(1 + 0.12 * cav[k], 0.85, 1.12));
     }
-    const m = new THREE.Mesh(geo, this._gmat('rock', 'rock', true)); m.castShadow = m.receiveShadow = true;
+    const m = new THREE.Mesh(geo, this._gmat('boulder', 'rock', true)); m.castShadow = m.receiveShadow = true;
     return m;
   }
   /** Seat a boulder on the drawn ground: the physics circle rests on the 2D ground profile, the 3D lanes can dip a few cm below

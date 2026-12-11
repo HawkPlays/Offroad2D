@@ -3203,6 +3203,32 @@ test('webgl rig (headless): tipping / falling over the edge the wheels and sprin
   }
   check('every rig', !bad.length, bad.join('; '));
 });
+test('webgl fall (headless): driving off either edge, every rig tips over the lip and falls AWAY from the trail (+z near / −z far): no body or tyre vertex inside the drawn trail (> 3 cm below it) while tipping / falling; the drawn shift only grows', ['render', 'smoke'], check => {
+  const cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
+  for (const sd of [1, -1]) for (const id of Object.keys(VEHICLES).filter(id => !VEH_ONLY || VEH_ONLY.test(id))) {
+    const cfg = VEHICLES[id], { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg), G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
+    G.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    run(phys, 1); shiftTo(car, 'L');
+    Object.assign(car.controls, { fourWD: true, lockF: true, lockR: true, range: 'L', throttle: 0.3, steer: 0.8 * sd });
+    let worst = 0, frames = 0, back = 0, prev = 0, side = 0, fell = false;
+    run(phys, 10, i => {
+      const s = car.getState(); fell = fell || s.fell;
+      if (!(s.tipping || s.falling) || i % 3) return !(s.fell && frames > 20);
+      G._poseTruck(s); frames++;
+      const dz = G._fallDz || 0; if (dz < prev - 1e-9) back++; prev = dz; side = Math.sign(G.truck.root.position.z);
+      G.truck.root.traverse(o => {
+        if (!o.isMesh || !o.visible || !o.geometry.attributes.position) return;
+        const P = o.geometry.attributes.position, e = o.matrixWorld.elements, st = Math.max(1, Math.floor(P.count / 300));
+        for (let k = 0; k < P.count; k += st) {
+          const x = P.getX(k), y = P.getY(k), z = P.getZ(k), wx = e[0] * x + e[4] * y + e[8] * z + e[12], wy = e[1] * x + e[5] * y + e[9] * z + e[13], wz = e[2] * x + e[6] * y + e[10] * z + e[14];
+          worst = Math.max(worst, G._groundAt(wx, wz) - wy);
+        }
+      });
+      return !(s.fell && frames > 20);
+    });
+    check(`${id} ${sd > 0 ? 'near' : 'far'} side: falls ${sd > 0 ? 'toward' : 'away from'} the camera, never inside the trail`, frames > 5 && fell && side === sd && worst <= 0.03 && !back, `${frames} frames, deepest ${n3(worst)} m inside, shift ${n2(prev)} m, ${back} steps back`);
+  }
+});
 test('webgl smoke pool (headless): nose up 35 deg on the flat the exhaust never goes into the ground -- it spreads both ways along it, then rises; no more puffs than level (the Bogger\'s tall stacks stay clear)', ['render', 'smoke'], check => {
   const lv = flat('rock'), cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {

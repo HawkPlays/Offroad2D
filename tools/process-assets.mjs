@@ -470,7 +470,7 @@ const PBR = [
   ['Dirt',       'tex_dirt',      { mean: [0.36, 0.27, 0.19], flat: 0.9, ao: 0.6 }, 'trail top dirt (+ face under dirt / mud / clay)'],
   ['Mud',        'tex_mud',       { mean: [0.27, 0.19, 0.13], flat: 0.95, ao: 0.6, sat: 1.25 }, 'trail top mud, slickmud (own tint), browner'],
   ['Rock',       'tex_rock',      { mean: [0.33, 0.315, 0.29], flat: 0.9, ao: 0.7 }, 'trail top rock (+ face under rock / scree)'],
-  ['Gravel',     'tex_gravel',    { mean: [0.46, 0.43, 0.38], flat: 0.8, ao: 0.6 }, 'trail top gravel, scree, ford bed (+ face under gravel)'],
+  ['Gravel',     'tex_gravel',    { mean: [0.44, 0.44, 0.43], flat: 0.8, ao: 0.6, sat: 0.5 }, 'grey stony gravel (not dirt): trail top gravel, scree, ford bed (+ face under gravel)'],
   ['Clay',       'tex_clay',      { mean: [0.48, 0.34, 0.24], flat: 0.8, ao: 0.6 }, 'trail top clay, slickclay (own tint)'],
   ['Grass_dirt', 'tex_grassdirt', { mean: [0.36, 0.30, 0.20], flat: 0.9, ao: 0.6 }, 'future "grassdirt" top surface (no level uses it yet)'],
   ['Log_1',      'tex_log1',      { mean: [0.30, 0.23, 0.17], flat: 0.8, ao: 0.6 }, 'wood logs, variant 1 (cedar bark; grain along v = the log axis)'],

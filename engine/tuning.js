@@ -35,6 +35,9 @@ export const TUNING = {
       nrmK: { dirt: 1.4, rock: 1.2, boulder: 1.7, log1: 1.8, log2: 1.0, plank_h: 2.6, plank_v: 2.6, gravel: 1.0, mud: 0.9, clay: 0.9, grassdirt: 1.0 },
       // bridge deck boards (gl-detail boardsGeometry): board width / open seam / top chamfer (m), variants cycled per plank, normal
       // map x nrm x nrmK x this, art board seams per pack (texture units: board k = off + k / n .. off + (k + 1) / n across the boards)
+      // rock strips (full-width rock logs): base lift over the rock tint, per-stone tone ± / warm-cool hue, contact AO (shade at the
+      // drawn ground, fades within aoH m + 0.2 r), contact-shadow blob opacity + half width (x r)
+      strip: { lift: 1.12, tone: 0.14, hue: 0.12, ao: 0.42, aoH: 0.12, blob: 0.5, blobW: 1.5 },
       deck: { board: 0.22, gap: 0.014, chamfer: 0.011, variants: 3, nrm: 1.4, seams: { plank_h: { off: 0.039, n: 13 }, plank_v: { off: 0, n: 10 } } },
       // displacement (assets/gl/*_disp.bin, gl-detail.js; once at build): amplitude (m) off the contact zone; the contact zone
       // (tyre / chassis) stays within gl-detail TOL (−7 % / +2 % of the physics radius); faceTop: no displacement this far (m)
