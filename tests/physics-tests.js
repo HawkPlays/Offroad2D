@@ -1874,13 +1874,14 @@ test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the ro
 
 // ---- 12c. slope hold (stiction): stopped on a slope, in gear off the gas / braked, it stays put -----------------------------
 /** Stopped (braked 2 s, settled) on a `deg` rock incline (facing up), then `mode` for 1 s settle + 10 s: x / z drift (m). */
-function parkDrift(cfg, deg, mode, extra = {}, yaw = 0) {
+function parkDrift(cfg, deg, mode, extra = {}, yaw = 0, opt = {}) {
   const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 20;
   const { phys, car } = make(slope(deg, 'rock', extra), { x, y: (x - SLOPE_X0) * t, angle: deg * Math.PI / 180 }, cfg);
   if (yaw) { car.yaw = yaw; car._lateralSync(); }
   const rg = mode === 'brake' ? 'L' : mode;
-  shiftTo(car, rg); Object.assign(car.controls, { brake: 1, throttle: 0, range: rg });
+  shiftTo(car, rg); Object.assign(car.controls, { brake: 1, throttle: 0, range: rg, fourWD: !!opt.fourWD });
   run(phys, 2);
+  if (opt.off) car.ignition();                         // key off: parked in gear, engine dead
   car.controls.brake = mode === 'brake' ? 1 : 0;
   run(phys, 1);
   const s0 = car.getState(), x0 = s0.x, z0 = s0.z;
@@ -1987,6 +1988,29 @@ test('slope hold: stopped on 10 / 20 / 30° rock, every rig, braked or in gear (
   }
   check('braked (all four brakes, near-standstill stiction up to the tyre grip): <= 2 cm', !bad.brake.length, bad.brake.join('; ') || `worst ${n3(worst.brake)} m`);
   check('in gear, no gas, no brake: the engine static hold (L- strongest ... H weakest) keeps it within 2 cm', !bad.gear.length, bad.gear.join('; ') || `worst ${n3(worst.gear)} m`);
+});
+test('respawn: _teleport (RESET / checkpoint) zeroes the body-roll damper state (sRoll / sRollV): no roll kick after a respawn', ['recover', 'smoke'], check => {
+  const roll = poke => {
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0.5 });
+    run(phys, 1);
+    if (poke) { car.sRoll = 0.08; car.sRollV = 1.5; }
+    car.recover(0.9, 0);
+    const a = [car.sRoll, car.sRollV];
+    const tr = []; run(phys, 1, () => { tr.push(car.getState().bodyRoll); });
+    return { a, tr };
+  };
+  const A = roll(false), B = roll(true), d = Math.max(...A.tr.map((r, i) => Math.abs(r - B.tr[i])));
+  check('sRoll = sRollV = 0 right after the respawn; the 1 s roll trace matches an unpoked respawn', B.a[0] === 0 && B.a[1] === 0 && d < 1e-9, `after ${B.a.map(n3).join(' / ')}, max roll diff ${d.toExponential(1)}`);
+});
+test('slope hold 45°: stopped on 45° rock, every rig: braked, and in gear (L- / L) with the engine OFF in 4WD: drift <= 2 cm in 10 s', ['braking', 'full'], check => {
+  const bad = { brake: [], off: [] }, worst = { brake: 0, off: 0 };
+  for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const mode of ['brake', 'L-', 'L']) {   // L+ / H staticG (0.6 / 0.55 g) < sin 45° = 0.71 g: they roll, by design
+    const k = mode === 'brake' ? 'brake' : 'off', d = parkDrift(VEHICLES[id], 45, mode, {}, 0, { fourWD: true, off: k === 'off' }), m = Math.hypot(d.dx, d.dz);
+    worst[k] = Math.max(worst[k], m);
+    if (!(m <= 0.02)) bad[k].push(`${id} ${mode}: ${n3(d.dx)} m`);
+  }
+  check('45° braked (4WD): <= 2 cm', !bad.brake.length, bad.brake.join('; ') || `worst ${n3(worst.brake)} m`);
+  check('45° in gear, engine off, 4WD, no brake: <= 2 cm', !bad.off.length, bad.off.join('; ') || `worst ${n3(worst.off)} m`);
 });
 test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked, or in L- / H (20° up; Low gears creep on the flat): z drift <= 2 cm in 10 s', ['braking', 'full'], check => {
   const bad = []; let worst = 0;
@@ -3202,6 +3226,21 @@ test('webgl smoke pool (headless): nose up 35 deg on the flat the exhaust never 
   }
 });
 
+test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs)', ['render', 'smoke'], check => {
+  const cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
+  for (const id of Object.keys(VEHICLES)) {
+    const cfg = VEHICLES[id], phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 });
+    const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }); G.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    let zMax = 0, x0 = 9, x1 = -9, y0 = 9, y1 = -9;
+    G.truck.body.traverse(o => { if (!o.isMesh || !o.geometry.attributes.position) return; const P = o.geometry.attributes.position; for (let i = 0; i < P.count; i++) zMax = Math.max(zMax, Math.abs(P.getZ(i))); });
+    const tube = new Set((cfg.look || {}).tube || []), drawn = cfg.chassis.shapes.filter(sh => !tube.has(sh.kind)), panels = G.truck.body.children.slice(0, drawn.length);   // tube kinds = cages along the same outline
+    for (const m of panels) { m.geometry.computeBoundingBox(); const b = m.geometry.boundingBox; x0 = Math.min(x0, b.min.x); x1 = Math.max(x1, b.max.x); y0 = Math.min(y0, b.min.y); y1 = Math.max(y1, b.max.y); }
+    let X0 = 9, X1 = -9, Y0 = 9, Y1 = -9; for (const sh of drawn) for (const [x, y] of sh.points) { X0 = Math.min(X0, x); X1 = Math.max(X1, x); Y0 = Math.min(Y0, y); Y1 = Math.max(Y1, y); }
+    const W = car._chW(), dxy = Math.max(Math.abs(x0 - X0), Math.abs(x1 - X1), Math.abs(y0 - Y0), Math.abs(y1 - Y1));
+    check(`${id}: drawn |z| <= chassis half-width ${n3(W)} m (+5 mm)`, zMax <= W + 0.005, `drawn ${n3(zMax)} m`);
+    check(`${id}: panel outline = the physics chassis outline (< 1 mm)`, dxy < 1e-3, `off ${n3(dxy)} m`);
+  }
+});
 test('webgl particles (headless): sizes are metres (point size = m x px per m, not raw px), a backfire spits flame + smoke behind the body, ticks only smoke', ['render', 'smoke'], check => {
   const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {
@@ -3362,9 +3401,9 @@ test('webgl detail (headless, art + displacement): boulders, wood logs, rock-str
       const F = c.fgeo.attributes.position.array, GDp = TUNING.render.gl.disp;
       for (let k = 0; k < F.length; k += 3) { const yTop = G.terrain.surfY(F[k], rim); if (yTop - F[k + 1] < GDp.faceTop - 0.01) { W.f[0]++; if (F[k + 2] < rim - 1e-6 || F[k + 2] > rim + (T.dropW || 0.3) + 1e-6) W.f[1]++; } }
     }
-    for (const B of G.bridgeObjs) {                                    // deck top: grooves down only, ≤ groove
-      const Pg = B.deck.geometry.attributes.position.array, hh = (B.def.thickness ?? 0.14) / 2;
-      for (let k = 0; k < Pg.length; k += 3) if (Pg[k + 1] > 0) { W.d[0]++; W.d[1] = Math.max(W.d[1], Pg[k + 1] - hh); W.d[2] = Math.min(W.d[2], Pg[k + 1] - hh); }
+    for (const B of G.bridgeObjs) for (const D of B.decks) {          // deck boards: tops (up-facing) never above the physics plank, sunk ≤ 1.2 cm
+      const Pg = D.geometry.attributes.position.array, Ng = D.geometry.attributes.normal.array, hh = (B.def.thickness ?? 0.14) / 2;
+      for (let k = 0; k < Pg.length; k += 3) { W.d[1] = Math.max(W.d[1], Pg[k + 1] - hh); if (Ng[k + 1] > 0.95 && Pg[k + 1] > hh - 0.03) { W.d[0]++; W.d[2] = Math.min(W.d[2], Pg[k + 1] - hh); } }
     }
   }
   // tyres: every truck, its tyre art, the crown band (lug grooves sunk in, never out)
@@ -3382,7 +3421,7 @@ test('webgl detail (headless, art + displacement): boulders, wood logs, rock-str
   check('rock-strip stones: top never above the circle + 2 %, the crown reaches it within −7 %', W.s[0] > 5 && W.s[1] <= TOL.hi + 1e-6 && W.s[2] >= TOL.lo - 1e-6);
   check('trail top = the shared surface (never displaced)', W.t[0] > 1000 && W.t[1] < 1e-4);
   check('dense rock faces exist; their rim strip (faceTop) is undisplaced', W.f[0] > 50 && W.f[1] === 0);
-  check('bridge deck top: never above the physics plank, grooves ≤ disp.groove', W.d[0] > 100 && W.d[1] <= 1e-6 && W.d[2] >= -TUNING.render.gl.disp.groove - 1e-6);
+  check('bridge deck boards: never above the physics plank top, board tops sunk ≤ 1.2 cm', W.d[0] > 100 && W.d[1] <= 1e-6 && W.d[2] >= -0.012 - 1e-6);
   check('tyre tread: never past the physics radius, crown within −7 %', W.ty[0] > 500 && W.ty[1] <= 1e-6 && W.ty[2] >= TOL.lo - 1e-6);
 });
 // regression: "Cannot read properties of undefined (reading 'array') at _chunkY" (draw): with art, a rock-wall chunk's dense face
@@ -3409,7 +3448,7 @@ test('webgl ruts re-shape (headless, art): draw re-shapes the chunks near the tr
   }
   check('some level has a dense rock-wall chunk (the case that threw)', dense > 0, dense);
 });
-test('webgl winch rope (headless): the drawn rope never passes through the drawn ground (taut: bends over crests / the trail edge; slack: sags and lies on the ground), ends at the drum + the anchor', ['render', 'smoke'], check => {
+test('webgl winch rope (headless): the drawn rope never passes through the drawn ground (taut: bends over crests / the trail edge; slack: sags and lies on the ground), ends at the drum + the anchor ring', ['render', 'smoke'], check => {
   let n = 0;
   for (const id of Object.keys(LEVELS)) {
     const lv = LEVELS[id]; if (!(lv.anchors || []).length) continue;
@@ -3424,7 +3463,8 @@ test('webgl winch rope (headless): the drawn rope never passes through the drawn
       for (let i = 1; i < P.length - 1; i++) { const gy = G._groundAt(P[i][0], P[i][2]); under = Math.max(under, gy - P[i][1]); if (P[i][1] - gy < 0.03) onG++; }
       const tag = `${id} anchor x ${a.x} from ${back} m back, ${extra ? 'slack +3 m' : 'taut'}`;
       check(`${tag}: never under the ground`, under <= 0.002, `${(under * 100).toFixed(1)} cm under`);
-      check(`${tag}: ends at the drum + the anchor`, Math.hypot(P[0][0] - mx, P[0][1] - my) < 1e-6 && Math.hypot(P.at(-1)[0] - a.x, P.at(-1)[1] - a.y) < 1e-6);
+      const ring = G.anchorObjs[lv.anchors.indexOf(a)].children.find(o => o.geometry && o.geometry.type === 'TorusGeometry'), RP = ring && ring.position;
+      check(`${tag}: ends at the drum + the anchor ring (= the physics rope end, ropeEndZ)`, Math.hypot(P[0][0] - mx, P[0][1] - my) < 1e-6 && RP && Math.hypot(P.at(-1)[0] - RP.x, P.at(-1)[1] - RP.y, P.at(-1)[2] - RP.z) < 1e-6 && Math.abs(RP.z - TRAILMOD.ropeEndZ(TRAIL)) < 1e-6 && RP.x === a.x && RP.y === a.y);
       if (extra) check(`${tag}: slack lies on the ground`, onG >= 3, `${onG} points on the ground`);
       else check(`${tag}: taut = no sag (as long as the chord, longer only over a crest)`, len >= chord - 0.05 && onG <= P.length - 2, `len ${len.toFixed(2)} chord ${chord.toFixed(2)}`);
     }
@@ -3520,7 +3560,7 @@ test('webgl physics coverage (headless): every physics body and every fixture of
       if (u.kind === 'chassis') { if (!G.truck || !G.truck.body.children.length) miss.push('chassis'); continue; }
       if (u.kind === 'wheel') { const i = car.wheels.findIndex(w => w.body === b), w = G.truck.wheels[i]; if (!w || !w.userData.spin.children.find(o => o.name === 'tyre')) miss.push('wheel ' + i); continue; }
       if (u.kind === 'log') { const i = phys.logs.indexOf(b); if (!ok(G.logObjs[i], pos.x, pos.y)) miss.push(`log ${i} @${pos.x.toFixed(1)}`); continue; }
-      if (u.kind === 'plank') { const B = G.bridgeObjs[u.bridge]; if (!B || B.deck.count !== (lists[u.bridge] || []).length) miss.push(`plank (bridge ${u.bridge})`); continue; }
+      if (u.kind === 'plank') { const B = G.bridgeObjs[u.bridge]; if (!B || B.decks.reduce((n, D) => n + D.count, 0) !== (lists[u.bridge] || []).length) miss.push(`plank (bridge ${u.bridge})`); continue; }
       for (let f = b.getFixtureList(); f; f = f.getNext()) {            // static fixtures on the ground body
         const fu = f.getUserData() || {}, sh = f.getShape(), t = sh.getType();
         if (fu.terrain && fu.lane) continue;                            // per-wheel lane colliders: copies of the ground runs (drawn as the trail)
@@ -3700,7 +3740,7 @@ test('crawl yaw: below ~4 km/h the heading may reach 30° (35° walking pace, se
     out.every(o => !o.err) && out.every(o => !o.farNear), out.map(o => `${o.yw}: ${o.err ? o.err.message : 'ok'} right-side far ${o.farNear}`).join(', '));
 });
 test('winch angle + yaw band: pull efficiency uses the far-edge rope row (ropeRowZ) like the drawn rope; L- at ~3 km/h (no brake) reaches 35°; canvas truck frame = bodyPoint', ['steering', 'smoke'], check => {
-  const { phys, car } = make({ ...flat('rock'), anchors: [{ x: 12, y: 1 }] }, { x: 0, y: 0 }), zA = TRAILMOD.ropeRowZ(TRAIL), bad = [];
+  const { phys, car } = make({ ...flat('rock'), anchors: [{ x: 12, y: 1 }] }, { x: 0, y: 0 }), zA = TRAILMOD.ropeEndZ(TRAIL), bad = [];
   for (const [dx, z, yaw] of [[12, 0, 0], [6, 1.2, 0.3], [6, -1.2, -0.3], [5, 0, -0.4], [0.3, 0, 0]]) {
     car.z = z; car.yaw = yaw; car._lateralSync(); const m = car.winch.mountWorld(); car.winch.attach({ x: m.x + dx, y: 1 }); car._winchAngle();
     const mz = z + Math.sin(yaw) * (car.cfg.winch.mount[0] - car._rearLx), w = Math.max(0, Math.cos(Math.atan2(zA - mz, Math.max(dx, Math.abs(zA - mz) / Math.tan(25 * Math.PI / 180))) - yaw));

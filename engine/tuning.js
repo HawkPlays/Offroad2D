@@ -33,6 +33,9 @@ export const TUNING = {
       // normal strength per class (x nrm): the processed maps differ in mean tilt (boulder 0.12, log1 0.11, planks 0.06 vs mud
       // 0.28): weak ones are lifted toward ~0.2 so no surface reads flat
       nrmK: { dirt: 1.4, rock: 1.2, boulder: 1.7, log1: 1.8, log2: 1.0, plank_h: 2.6, plank_v: 2.6, gravel: 1.0, mud: 0.9, clay: 0.9, grassdirt: 1.0 },
+      // bridge deck boards (gl-detail boardsGeometry): board width / open seam / top chamfer (m), variants cycled per plank, normal
+      // map x nrm x nrmK x this, art board seams per pack (texture units: board k = off + k / n .. off + (k + 1) / n across the boards)
+      deck: { board: 0.22, gap: 0.014, chamfer: 0.011, variants: 3, nrm: 1.4, seams: { plank_h: { off: 0.039, n: 13 }, plank_v: { off: 0, n: 10 } } },
       // displacement (assets/gl/*_disp.bin, gl-detail.js; once at build): amplitude (m) off the contact zone; the contact zone
       // (tyre / chassis) stays within gl-detail TOL (−7 % / +2 % of the physics radius); faceTop: no displacement this far (m)
       // below the rim (the edge lip is physics), full by faceFull; plank board gaps cut down ≤ groove m (deck top never rises)
@@ -173,7 +176,7 @@ export const TUNING = {
   winchSlack: { slackBoost: 3, slackRef: 0.5, tensionRef: 0.1 },
   // -- winch rope path (trail.js ropeHull; physics pull + GL drawn rope share it): n samples on the straight mount -> anchor line
   //   (anchor row at z = -(rim + 0.05) + rowIn), r = rope radius (the path clears the ground / obstacle tops by 1.2 r)
-  rope: { n: 32, r: 0.016, rowIn: 0.35 },
+  rope: { n: 32, r: 0.016, rowIn: 0.35, ring: 0.3 },   // ring: anchor ring centre, m in front of the post / trunk axis (rope end)
 
   // -- surfaces: soft = no 4WD / locker hard-ground penalties (mud, bog, clay, snow, sand, water) -------------------------
   softSurface: /mud|bog|clay|snow|sand|swamp|silt|water|river|ford/,

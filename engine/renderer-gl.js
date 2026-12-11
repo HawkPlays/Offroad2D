@@ -10,11 +10,11 @@ import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { BRIDGE } from './physics.js';
 import { createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
-import { edgeDrop, ropeHull, ropeRowZ } from './trail.js';
+import { edgeDrop, ropeHull, ropeRowZ, ropeEndZ } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30 } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
-import { dispMap, triDisp, logGeometry, lumpStone, plankGeometry, postGeometry } from './gl-detail.js';
+import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
 import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, creaseNormals, blobTexture, fbm } from './gl-ground.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -671,6 +671,13 @@ export class RendererGL {
     return m;
   }
 
+  /** Bridge board material (cached per pack): the ground material of the plank pack with TUNING gl.deck.nrm x the normal map
+   *  (the grain + board edges read in relief, not as flat paper). */
+  _deckMat(pk) {
+    const key = 'deck|' + pk; let m = this._gmats.get(key);
+    if (!m) { const G = TUNING.render.gl; m = groundMaterial(this.art.ground, pk, pk, G.texM[pk], G.texM[pk], { normal: G.nrm * (G.nrmK[pk] ?? 1) * G.deck.nrm, macro: 0.1 }); this._gmats.set(key, m); }
+    return m;
+  }
   /** Terrain chunk: base columns i0..i1 of run g x the depth rows; y = Terrain.nodeY (+ the rim drop past the rim). Two meshes:
    *  the trail top (rows zs) and the near front face (rows zf: rim -> drop -> floor). With art: ground material of this run's
    *  class (top) / face class (face); blend = {side −1 start / +1 end, h: the neighbour run, bw: zone m}: the chunk blends
@@ -863,9 +870,10 @@ export class RendererGL {
       for (const [k, r] of RC) if (k.endsWith('|art') !== !!this.art) { r.truck.root.traverse(o => { if (o.geometry) o.geometry.dispose(); }); RC.delete(k); }
     }
     const pt = shape.paint || {}, lk = shape.look || {}, tube = new Set(lk.tube || []);
-    // body panels reach the tyre outer faces (flush fenders): a narrower placeholder let the far tyre (lifted up the screen by the
-    // oblique depth) poke above the hood / bed; the ladder frame stays inside the tyres (F)
-    const r = shape.wheelRadius, h = shape.halfTrack || 0.9, tw = shape.tyreWidth || 0.4, B = h + tw / 2, F = (h - tw / 2 - 0.1) * 0.62;
+    // body panels = the physics chassis exactly: its x-y outline (shape.shapes, no arch cut-outs) and its z half-width
+    // (vehicle _chW = halfTrack − tyreWidth / 2, the tyre inner faces): the chassis collides, so a wider drawn body read as clipping.
+    // The tyres run beside the body (no fenders / flares past B); the ladder frame stays inside (F)
+    const r = shape.wheelRadius, h = shape.halfTrack || 0.9, tw = shape.tyreWidth || 0.4, B = Math.max(0.3, h - tw / 2), F = (h - tw / 2 - 0.1) * 0.62;
     const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
     const mats = { frame: pt.frame || '#2a2d33', hood: pt.body || '#d4622b', cab: pt.body || '#d4622b', bed: pt.bed || pt.body || '#b9531f' };
     const box = {};
@@ -888,14 +896,14 @@ export class RendererGL {
     for (const [si, s0] of shape.shapes.entries()) {
       const s = SH[si], b = box[s.kind] || (box[s.kind] = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity });
       for (const p of s0.points) { b.x0 = Math.min(b.x0, p[0]); b.x1 = Math.max(b.x1, p[0]); b.y0 = Math.min(b.y0, p[1]); b.y1 = Math.max(b.y1, p[1]); }
-      const hw = s.kind === 'frame' ? F : B - (s.draw || 0), geo = this._extrude(s.kind === 'frame' ? s.points : cut(s.points), hw);
+      const hw = s.kind === 'frame' ? F : B - (s.draw || 0), geo = this._extrude(s.points, hw);
       if (!tube.has(s.kind)) body.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: lin(mats[s.kind] || pt.body || '#c06030'), flatShading: true })));
     }
     const cab = shape.shapes.find(s => s.kind === 'cab');
     if (cab && !tube.has('cab')) {                                      // side windows: the cab outline shrunk toward its centre
       let cx = 0, cy = 0; for (const p of cab.points) { cx += p[0]; cy += p[1]; } cx /= cab.points.length; cy /= cab.points.length;
       const win = cab.points.map(p => [lerp(cx, p[0], 0.74), lerp(cy + 0.1, p[1], 0.66)]);
-      body.add(new THREE.Mesh(this._extrude(win, B + 0.012), new THREE.MeshLambertMaterial({ color: lin('#1b2730'), emissive: lin('#0a1218') })));
+      body.add(new THREE.Mesh(this._extrude(win, B + 0.004), new THREE.MeshLambertMaterial({ color: lin('#1b2730'), emissive: lin('#0a1218') })));
     }
     const fb = box.frame || { x0: -2, x1: 2, y0: -0.2, y1: 0.3 }, hb = box.hood || fb, cb = box.cab || fb;
     // lamps: emissive headlight blocks + red tail lights; one spot light (the headlight beam)
@@ -1032,18 +1040,7 @@ export class RendererGL {
     const pane = (c, p, q, a, b, hw) => { const dx = q[0] - p[0], dy = q[1] - p[1], n = Math.hypot(dx, dy), nx = dy / n * 0.012, ny = -dx / n * 0.012, at = u => [p[0] + dx * u, p[1] + dy * u], P = at(a), Q = at(b);
       prism(c, [[P[0] - nx, P[1] - ny], [Q[0] - nx, Q[1] - ny], [Q[0] + nx, Q[1] + ny], [P[0] + nx, P[1] + ny]], -hw, hw); };
     const noseY = hb.y1 - 0.02, hx = hb.x1, rx = bb ? bb.x0 : fb.x0, tailTop = bb ? bb.y1 : cb.y0;
-    // wheel arches: dark inner well between the tyres, flare band round the opening on both sides
-    const fl = style === 'wedge' ? body : trim, fy = fb.y1, fw = r * 1.08;
-    const band = (c, a) => { const t0 = a.yc >= fy ? 0 : Math.asin(Math.min(0.95, (fy - a.yc) / Rw)), O = [], I = []; if (a.yc > fy) { O.push([a.x + Rw + 0.055, fy]); I.push([a.x + Rw, fy]); }
-      for (let i = 0; i <= 12; i++) { const t = t0 + (Math.PI - 2 * t0) * i / 12; O.push([a.x + (Rw + 0.055) * Math.cos(t), a.yc + (Rw + 0.055) * Math.sin(t)]); I.push([a.x + Rw * Math.cos(t), a.yc + Rw * Math.sin(t)]); }
-      if (a.yc > fy) { O.push([a.x - Rw - 0.055, fy]); I.push([a.x - Rw, fy]); }
-      for (const p of [...O, ...I]) p[0] = Math.max(fb.x0 + 0.01, Math.min(fb.x1 - 0.01, p[0]));
-      const P = [...O, ...I.reverse()]; prism(c, P, B - 0.02, B + 0.04); prism(c, P, -B - 0.04, -B + 0.02); };
-    for (const a of arches) { const front = a.x > 0; if (style === 'buggy' && !front) continue;
-      if (!(style === 'truggy' && !front)) { const R = Rw + 0.012, W = [[Math.max(a.x - R, fb.x0 + 0.06), fy - 0.03], [Math.min(a.x + R, fb.x1 - 0.1), fy - 0.03]];   // inner well: the arch, filled, between the tyres
-        for (let i = 0; i <= 10; i++) { const t = Math.PI * i / 10, y = a.yc + R * Math.sin(t); if (y > fy - 0.02) W.push([Math.max(fb.x0 + 0.06, Math.min(fb.x1 - 0.1, a.x + R * Math.cos(t))), y]); }
-        prism(dark, W, -zi, zi); }
-      if (style !== 'buggy') band(fl, a); }
+    // (no arch wells / flare bands: the body is the physics chassis, inboard of the tyres: nothing to cut, nothing past B)
     // front + rear bumper
     const by = fb.y0 + 0.08, bt = by + (style === 'bogger' ? 0.24 : 0.17);
     const bc = style === 'wedge' || style === 'truggy' ? dark : trim;
@@ -1070,7 +1067,7 @@ export class RendererGL {
       box(dark, cb.x1 - 0.62, cb.x1 - 0.48, cb.y1, cb.y1 + 0.13, -B * 0.7, B * 0.7, false); for (let i = 0; i < 4; i++) disc('lamp', cb.x1 - 0.47, cb.y1 + 0.065, (i - 1.5) * B * 0.36, 0.05, 0.03);
       if (bb) { box(dark, bb.x0 + 0.08, bb.x1 - 0.2, bb.y1 - 0.02, bb.y1 + 0.006, -B * 0.86, B * 0.86, false); for (const s of [-1, 1]) { tube(trim, [bb.x0 + 0.06, bb.y1 + 0.1, s * B * 0.95], [bb.x1 - 0.2, bb.y1 + 0.1, s * B * 0.95], 0.03); for (const x of [bb.x0 + 0.1, (bb.x0 + bb.x1) / 2, bb.x1 - 0.24]) tube(trim, [x, bb.y1 - 0.02, s * B * 0.95], [x, bb.y1 + 0.1, s * B * 0.95], 0.022); } }   // open bed + rails
     } else if (style === 'buggy') {
-      const C = cab ? cab.points : [], cg = '#c9ced6', H = zi + 0.02; if (C.length) cage(cg, C, H, 0.032);
+      const C = cab ? cab.points : [], cg = '#c9ced6', H = B - 0.05; if (C.length) cage(cg, C, H, 0.032);
       const top = C.reduce((m, p) => (p[1] > m[1] + 1e-6 || (Math.abs(p[1] - m[1]) < 1e-6 && p[0] < m[0]) ? p : m), [0, -9]);
       for (const s of [-1, 1]) { tube(cg, [top[0], top[1], s * H], [fb.x0 + 0.08, fb.y1 + 0.12, s * H * 0.8], 0.032); tube(cg, [fb.x0 + 0.08, fb.y1 + 0.12, s * H * 0.8], [fb.x0 + 0.08, fb.y0 + 0.3, s * H * 0.8], 0.032); }   // rear stays
       tube(cg, [fb.x0 + 0.08, fb.y1 + 0.12, -H * 0.8], [fb.x0 + 0.08, fb.y1 + 0.12, H * 0.8], 0.032);
@@ -1098,7 +1095,7 @@ export class RendererGL {
       const acc = pt.accent || '#e6e6ec', sy = cb.y1 - 0.06, tx = fb.x0;
       lamp('box', hx - 0.02, hb.y0 + 0.05, B * 0.64, 0.22, 0.026); box('tail', tx - 0.02, tx + 0.03, (bb ? bb.y0 : fb.y1) + 0.06, (bb ? bb.y0 : fb.y1) + 0.11, -B * 0.84, B * 0.84, false);
       box(dark, fb.x1 - 0.2, fb.x1 + 0.05, fb.y0, fb.y0 + 0.035, -B * 0.96, B * 0.96, false);                                                      // splitter
-      for (const s of [-1, 1]) { box(body, tx + 0.16, tx + 0.36, (bb ? bb.y1 : fb.y1) - 0.1, sy, s * B * 0.74 - 0.02, s * B * 0.74 + 0.02, false); box(dark, -0.78, -0.36, cb.y0 + 0.02, cb.y0 + 0.11, s * B - 0.01, s * B + 0.016, false); }   // wing posts, side intakes
+      for (const s of [-1, 1]) { box(body, tx + 0.16, tx + 0.36, (bb ? bb.y1 : fb.y1) - 0.1, sy, s * B * 0.74 - 0.02, s * B * 0.74 + 0.02, false); box(dark, -0.78, -0.36, cb.y0 + 0.02, cb.y0 + 0.11, Math.min(s * (B - 0.024), s * (B + 0.002)), Math.max(s * (B - 0.024), s * (B + 0.002)), false); }   // wing posts, side intakes
       prism(body, [[tx + 0.04, sy], [tx + 0.44, sy - 0.05], [tx + 0.44, sy - 0.015], [tx + 0.04, sy + 0.035]], -B * 0.96, B * 0.96);                // rear wing
       if (bb) for (let i = 0; i < 4; i++) { const x = bb.x1 - 0.12 - i * 0.15, y = bb.y1 - 0.004 - i * 0.012; box(dark, x - 0.1, x, y, y + 0.02, -B * 0.5, B * 0.5, false); }   // engine louvres
       prism(acc, [[cb.x1 + 0.1, hb.y1 - 0.02], [hx - 0.1, hb.y0 + 0.125], [hx - 0.1, hb.y0 + 0.137], [cb.x1 + 0.1, hb.y1 - 0.008]], -0.1, 0.1);     // nose stripe
@@ -1503,8 +1500,8 @@ export class RendererGL {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.BufferAttribute(col, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
   }
-  /** Bridges (built at setLevel): per bridge one InstancedMesh of deck planks (gl-detail plankGeometry = the physics plank box,
-   *  boards across the trail from plank_h, grooves cut down only), the 4 physics entry / exit posts (static ground fixtures:
+  /** Bridges (built at setLevel): per bridge G.deck.variants InstancedMeshes of deck planks (gl-detail boardsGeometry: real
+   *  ≈ 22 cm boards across the trail on the physics plank, tops never above it), the 4 physics entry / exit posts (static ground fixtures:
    *  exact boxes, plank_v grain along the post), middle posts riding their plank (bound once, like 2.5D) and sagging rope rails
    *  through the post tops (instanced segments; a span stretched > 1.6x its rest length = snapped, hidden). */
   _bridges(level) {
@@ -1517,8 +1514,16 @@ export class RendererGL {
       const ax = def.from[0], ay = def.from[1], bx = def.to[0], by = def.to[1], span = Math.hypot(bx - ax, by - ay);
       const n = def.planks ?? Math.max(6, Math.round(span / 0.9)), t = def.thickness ?? 0.14, hw = span / n / 2;   // ≈ physics (sag adds < 0.3 %)
       const pk = deckOf(def), deckM = art ? this._gmat(pk, pk) : new THREE.MeshLambertMaterial({ color: lin(def.wood === 'grey' ? '#6e6a62' : '#7a5b3a'), map: this.tex });
-      const deck = new THREE.InstancedMesh(art ? plankGeometry(hw, t / 2, W, { disp: art.disp[pk], tile: G.texM[pk], groove: G.disp.groove, vert: pk === 'plank_v' }) : new THREE.BoxGeometry(2 * hw, t, 2 * W), deckM, n + 2);
-      deck.count = 0; deck.frustumCulled = false; deck.castShadow = deck.receiveShadow = true; deck.userData = { kind: 'plank', bridge: bi };
+      // deck = real boards (gl-detail boardsGeometry, ≈ G.board m wide, across the trail) on the physics planks; G.deckVar variants
+      // (board pick / jitter) cycled plank by plank so the pattern doesn't repeat every plank; boards get a stronger normal map
+      const DK = G.deck, boardM = art ? this._deckMat(pk) : deckM, decks = [];
+      for (let v = 0; v < DK.variants; v++) {
+        const geo = boardsGeometry(hw, t / 2, W, { seed: v + bi * 7, tile: G.texM[pk], seams: DK.seams[pk], vert: pk === 'plank_v', board: DK.board, gap: DK.gap, chamfer: DK.chamfer });
+        const m = new THREE.InstancedMesh(geo, boardM, Math.ceil((n + 2) / DK.variants) + 1);
+        m.count = 0; m.frustumCulled = false; m.castShadow = m.receiveShadow = true; m.userData = { kind: 'plank', bridge: bi, variant: v };
+        decks.push(m);
+      }
+      const deck = decks[0];
       const posts = [];
       for (const [px, py] of [[ax, ay], [bx, by]]) for (const sd of [-1, 1]) {   // physics: BoxShape(0.09, 0.7) at (px ± 0.15, py + 0.55)
         const m = new THREE.Mesh(postGeometry(0.09, 0.7, 0.09, posts.length + bi * 4), postM);
@@ -1532,9 +1537,9 @@ export class RendererGL {
         mids.push(m); this.world.add(m);
       }
       const rails = new THREE.InstancedMesh(unit, ropeM, 2 * (nm + 1) * 6); rails.count = 0; rails.frustumCulled = false; rails.userData.kind = 'rail';
-      this.world.add(deck, rails);
+      this.world.add(...decks, rails);
       const appr = [this._approach(def, ax, ay, 1, pk, deckM), this._approach(def, bx, by, -1, pk, deckM)];
-      this.bridgeObjs.push({ def, deck, posts, mids, rails, xa, xb, nm, bind: null, appr });
+      this.bridgeObjs.push({ def, deck, decks, posts, mids, rails, xa, xb, nm, bind: null, appr });
       this._gorgeWall(def);
     });
   }
@@ -1600,9 +1605,18 @@ export class RendererGL {
    *  drum -> hooked anchor, yellow while hooked / tight). Tree: tapered bark trunk + a dark crown of lumpy spheres + strap. */
   _anchors(level) {
     this.anchorObjs = [];
-    const T = this.terrain.trail, zA = ropeRowZ(T), art = this.art;
+    const T = this.terrain.trail, zA = ropeRowZ(T), zR = ropeEndZ(T), art = this.art;
     const bark = art ? this._gmat('log1', 'log1') : null, postM = art ? this._gmat('plank_v', 'plank_v') : new THREE.MeshLambertMaterial({ color: lin('#5b4026'), map: this.tex });
     const crownM = new THREE.MeshLambertMaterial({ color: lin('#2f5a2a'), flatShading: true }), strapM = new THREE.MeshLambertMaterial({ color: lin('#e2742a') });
+    const steelM = new THREE.MeshStandardMaterial({ color: lin('#6d6a64'), metalness: 0.7, roughness: 0.45 });
+    // the ring = the rope's end (ropeEndZ, shared with the physics rope): a steel ring lying in the rope's x-z plane, centred on
+    // (a.x, a.y, zR), held by a bolt (post) or a strap tab (tree) from the post / trunk face
+    const ringAt = (g, a, z0, tabM, tab) => {
+      const RR = 0.075, ring = new THREE.Mesh(new THREE.TorusGeometry(RR, 0.017, 8, 20), steelM); ring.rotation.x = Math.PI / 2; ring.position.set(a.x, a.y, zR); g.add(ring);
+      const L = zR - RR - z0 + 0.02, sh = tab ? new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.012, L), tabM) : new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, L, 8), tabM);
+      if (!tab) sh.rotation.x = Math.PI / 2;
+      sh.position.set(a.x, a.y, z0 + L / 2 - 0.02); g.add(sh);
+    };
     for (const a of level.anchors || []) {
       const gy = this.terrain.surfY(a.x, zA), g = new THREE.Group(); g.userData = { kind: 'anchor', x: a.x, y: a.y };
       if (a.kind === 'tree') {
@@ -1615,16 +1629,17 @@ export class RendererGL {
         for (const [dx, dy, r, dz] of [[0, 0.5, 1.2, 0], [-0.85, 0.05, 0.85, 0.3], [0.9, 0.1 + 0.2 * k, 0.85, -0.3], [0.15, 1.35, 0.85, 0.1], [-0.3, 0.75, 0.6, 0.5]]) {
           const c = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), crownM); c.position.set(a.x + dx, top + dy, zA + dz); g.add(c);
         }
-        const s = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.14, 12, 1, true), strapM); s.position.set(a.x, a.y, zA); g.add(s);
+        const s = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.08, 14, 1, true), strapM); s.position.set(a.x, a.y, zA); g.add(s);
+        ringAt(g, a, zA + 0.25, strapM, true);
       } else {
         const h = a.y + 0.25 - (gy - 0.1), m = new THREE.Mesh(postGeometry(0.11, h / 2, 0.11, a.x), postM); m.position.set(a.x, gy - 0.1 + h / 2, zA); g.add(m);
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.03, 6, 16), strapM); ring.position.set(a.x, a.y, zA + 0.12); g.add(ring);
+        ringAt(g, a, zA + 0.11, steelM, false);
       }
       g.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
       this.world.add(g); this.anchorObjs.push(g);
     }
     this.rope = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 6, 1), new THREE.MeshLambertMaterial({ color: lin('#d8c070') }), ROPE_N);
-    this.rope.count = 0; this.rope.frustumCulled = false; this.rope.castShadow = true; this.rope.visible = false; this.rope.userData.zA = zA; this.rope.userData.kind = 'rope'; this.world.add(this.rope);
+    this.rope.count = 0; this.rope.frustumCulled = false; this.rope.castShadow = true; this.rope.visible = false; this.rope.userData.zA = zR; this.rope.userData.kind = 'rope'; this.world.add(this.rope);
   }
   /** Winch rope: a polyline of ROPE_N segments. Taut = the shortest path that stays on / above the drawn ground (trail.js
    *  ropeHull: upper convex hull of the ground + obstacle tops under the line: it bends over crests, trail edges, rocks and logs;
@@ -1724,16 +1739,17 @@ export class RendererGL {
   _planks(P) {
     const M = this._pm || (this._pm = new THREE.Matrix4()), q = this._pq || (this._pq = new THREE.Quaternion()), s = this._ps || (this._ps = new THREE.Vector3()), p = this._pp || (this._pp = new THREE.Vector3());
     const Z = this._pz || (this._pz = new THREE.Vector3(0, 0, 1)), one = this._p1 || (this._p1 = new THREE.Vector3(1, 1, 1));
-    for (const B of this.bridgeObjs || []) B.deck.count = 0;
+    for (const B of this.bridgeObjs || []) for (const D of B.decks) D.count = 0;
     const lists = this._plk || (this._plk = []);
     for (const B of this.bridgeObjs || []) { const L = lists[B.deck.userData.bridge] || (lists[B.deck.userData.bridge] = []); L.length = 0; }
     for (let i = 0; i < P.length; i++) {
-      const k = P[i], B = this.bridgeObjs && this.bridgeObjs[k.b]; if (!B || B.deck.count >= B.deck.instanceMatrix.count) continue;
+      const k = P[i], B = this.bridgeObjs && this.bridgeObjs[k.b]; if (!B) continue;
+      const D = B.decks[lists[k.b].length % B.decks.length]; if (D.count >= D.instanceMatrix.count) continue;   // plank i -> variant i % n
       p.set(k.x, k.y, 0); q.setFromAxisAngle(Z, k.a);
-      B.deck.setMatrixAt(B.deck.count++, M.compose(p, q, one)); lists[k.b].push(k);
+      D.setMatrixAt(D.count++, M.compose(p, q, one)); lists[k.b].push(k);
     }
     for (const B of this.bridgeObjs || []) {
-      B.deck.instanceMatrix.needsUpdate = true;
+      for (const D of B.decks) D.instanceMatrix.needsUpdate = true;
       const PL = lists[B.deck.userData.bridge] || [], ya = B.def.from[1], yb = B.def.to[1];
       if (B.appr) for (const m of B.appr) this._approachTop(m, PL);
       // middle posts: bound once to the plank under their rest station (index + offset along it), then ride it

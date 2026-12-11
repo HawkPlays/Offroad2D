@@ -2,7 +2,7 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
-import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, microNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv, ropeHull, ropeRowZ } from './trail.js';
+import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, microNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv, ropeHull, ropeEndZ } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
@@ -174,14 +174,14 @@ export class Winch {
     this.reel = 0;          // +1 reel in, -1 pay out, 0 hold
     this.pullK = 1;         // pull efficiency (rope angle off the heading)
     this.target = null;
-    this.mz = 0;            // trail z of the rope's mount end (vehicle: truck z); the anchor end runs to ropeRowZ
+    this.mz = 0;            // trail z of the rope's mount end (vehicle: truck z); the anchor end runs to ropeEndZ (the anchor's ring)
     this._hu = []; this._p = { len: 0, ux: 1, uy: 0, ax: -1, ay: 0, bends: 0 };
   }
 
   /** Taut rope path from world mount m to anchor a (ropeHull over the live ground / obstacle tops, shared with the drawn rope):
    *  {len (x-y path length), ux, uy (unit, mount -> its next bend), ax, ay (unit, anchor -> its next bend), bends}. */
   path(m, a) {
-    const P = this._p, ph = this.phys, N = TUNING.rope.n, lift = TUNING.rope.r * 1.2, z0 = this.mz, z1 = ropeRowZ(TRAIL), dx = a.x - m.x;
+    const P = this._p, ph = this.phys, N = TUNING.rope.n, lift = TUNING.rope.r * 1.2, z0 = this.mz, z1 = ropeEndZ(TRAIL), dx = a.x - m.x;
     const hu = ropeHull(m.y, a.y, N, u => ph.ropeTop(m.x + dx * u, z0 + (z1 - z0) * u) + lift, this._hu), n = hu.n;
     let len = 0;
     for (let i = 1; i < n; i++) len += Math.hypot((hu[i][0] - hu[i - 1][0]) * dx, hu[i][1] - hu[i - 1][1]);
