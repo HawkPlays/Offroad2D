@@ -15,7 +15,7 @@ import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigi
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
-import { waterGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
+import { waterGeometry, bankGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
 import { Spotter } from './spotter.js';
 import { paintIcon } from './icons.js';
 import { str } from './strings.js';
@@ -668,7 +668,10 @@ export class RendererGL {
     this.waterObjs = [];
     const add = (geo, m) => { const o = new THREE.Mesh(geo, m); o.receiveShadow = true; o.renderOrder = 2; o.userData.kind = 'water'; this.world.add(o); this.waterObjs.push(o); return o; };
     const gA = (x, z) => this._groundAt(x, z);
-    for (const q of level.water || []) { const G = waterGeometry(q, gA, rim); add(G.top, top); add(G.face, face); }
+    for (const q of level.water || []) {
+      const G = waterGeometry(q, gA, rim); add(G.top, top); add(G.face, face);
+      if (this.art) { const b = new THREE.Mesh(bankGeometry(q, gA, rim, W.bank), this._gmat('dirt', 'mud')); b.castShadow = b.receiveShadow = true; b.userData.kind = 'bank'; this.world.add(b); }   // earth banks hold it
+    }
     // fords (ground runs on a water surface): a thin sheet W.ford over the drawn ground, its depth breathing a little (ripples / sheen)
     for (const g of this.terrain.ground) if (isWater(g.surface) && g.base.length >= 2) {
       const x0 = g.base[0][0], x1 = g.base[g.base.length - 1][0];

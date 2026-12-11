@@ -38,6 +38,39 @@ export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
   return { top, face, wet };
 }
 
+/** Earth banks holding a water band at both trail edges (a real pool, not a sheet standing over the rim): per side a berm just
+ *  OUTSIDE the rim (rim − 2 cm .. rim + 0.6 m: never where a tyre on the trail rides), its crest W.bank m above the water where
+ *  the water stands above the rim top, flush with the rim top elsewhere (tapers out where the pool gets shallow), outer slope down
+ *  onto the drawn edge drop. Ground attributes for a triplanar ground material (gcA / gcB shade: wet + dark under the crest). */
+export function bankGeometry(q, groundAt, rim, crest = 0.05, step = 0.2) {
+  const x0 = q.x0 - 0.6, x1 = q.x1 + 0.6, nx = Math.max(2, Math.ceil((x1 - x0) / step)), PZ = [-0.02, 0.06, 0.22, 0.4, 0.6];
+  const pos = [], sh = [], idx = [];
+  for (const sd of [-1, 1]) {
+    const b = pos.length / 3;
+    for (let i = 0; i <= nx; i++) {
+      const x = x0 + (x1 - x0) * i / nx, gr = groundAt(x, sd * rim), inB = x >= q.x0 && x <= q.x1 ? 1 : Math.max(0, 1 - Math.min(Math.abs(x - q.x0), Math.abs(x - q.x1)) / 0.6);
+      const top = Math.max(gr, gr + (q.y + crest - gr) * inB);       // crest over the water where it stands above the rim top
+      PZ.forEach((u, k) => {
+        const z = sd * (rim + u), y = k === 0 ? gr : k < 3 ? top - (k === 2 ? 0.02 : 0) : k === 3 ? top - 0.12 : Math.min(top - 0.3, groundAt(x, z) + 0.02);
+        pos.push(x, Math.max(y, k === 0 ? y : groundAt(x, z) - 0.05), z); sh.push(k <= 1 ? 0.55 : k === 2 ? 0.7 : 0.8);   // wet + dark at the waterline
+      });
+    }
+    const n = PZ.length;
+    for (let i = 0; i < nx; i++) for (let k = 0; k + 1 < n; k++) {
+      const a = b + i * n + k, c = a + n;
+      if (sd > 0) idx.push(a, a + 1, c, c, a + 1, c + 1); else idx.push(a, c, a + 1, a + 1, c, c + 1);
+    }
+  }
+  const g = new THREE.BufferGeometry(), nv = pos.length / 3;
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const gcA = new Float32Array(3 * nv), gw = new Float32Array(2 * nv), guv = new Float32Array(2 * nv);
+  for (let k = 0; k < nv; k++) { gcA.fill(sh[k], 3 * k, 3 * k + 3); gw[2 * k] = 0.35; gw[2 * k + 1] = sh[k] < 0.6 ? 0.5 : 0.9; guv[2 * k] = pos[3 * k]; guv[2 * k + 1] = pos[3 * k + 1] + Math.abs(pos[3 * k + 2]); }   // uv runs up the bank (no stretch on its slopes)
+  g.setAttribute('gcA', new THREE.BufferAttribute(gcA, 3)); g.setAttribute('gcB', new THREE.BufferAttribute(gcA.slice(), 3));
+  g.setAttribute('gw', new THREE.BufferAttribute(gw, 2)); g.setAttribute('guv', new THREE.BufferAttribute(guv, 2));
+  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
+  return g;
+}
+
 const waterPars = () => `uniform float uT; uniform sampler2D uNrm; uniform float uHasN; uniform vec4 uRip[4]; uniform vec3 uShal; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uFace; uniform vec3 uSky; vec3 wNw = vec3(0.0, 1.0, 0.0);
 varying float vWd; varying vec3 vWp;
 float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -64,13 +97,14 @@ export function waterMaterial(nrm, face = false) {
       .replace('#include <color_fragment>', `#include <color_fragment>
   float dk = smoothstep(0.0, ${W.deepD.toFixed(3)}, vWd), dk2 = sqrt(dk);
   vec3 wc = mix(uShal, uDeep, dk2) * (0.94 + 0.12 * wNoise(vWp.xz * 0.3 + uT * 0.02));   // murky: darker with depth
-  float shore = smoothstep(-0.005, 0.05, vWd);
+  float shore = smoothstep(-0.004, 0.006, vWd);                    // crisp waterline (a real edge, not a fade to clear)
   float foam = uFace > 0.5 ? 0.0 : (1.0 - smoothstep(0.0, ${W.foamD.toFixed(3)}, vWd)) * smoothstep(0.35, 0.75, wNoise(vWp.xz * 7.0 + vec2(uT * 0.25, -uT * 0.18)) * 0.7 + wNoise(vWp.xz * 2.1 - uT * 0.05) * 0.5);
   float rip = 0.0;
   for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = length(d); rip += uRip[i].z * sin(r * 9.0 - uT * 5.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)); }
   foam = max(foam, clamp(abs(rip) * 0.55 - 0.12, 0.0, 0.5));
   diffuseColor.rgb = mix(wc, uFoam, foam * 0.7);
-  diffuseColor.a = uFace > 0.5 ? ${W.faceA.toFixed(3)} * smoothstep(0.0, 0.08, vWd) : mix(${W.shallowA.toFixed(3)}, ${W.deepA.toFixed(3)}, dk) * shore;`)
+  diffuseColor.a = uFace > 0.5 ? ${W.faceA.toFixed(3)} : mix(${W.shallowA.toFixed(3)}, ${W.deepA.toFixed(3)}, dk) * shore;
+  float wl = 1.0 - smoothstep(0.0, 0.025, vWd); diffuseColor.rgb = mix(diffuseColor.rgb, uFoam * 0.8, wl * 0.5); diffuseColor.a = max(diffuseColor.a, wl * shore * 0.85);   // meniscus line`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   if (uFace < 0.5) {
     // two scales: a big slow swell (noise gradient, swellL m, swellA) + faint fine ripples (the normal map, nTile m, nStr), slow drift
