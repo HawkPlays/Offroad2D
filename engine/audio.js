@@ -87,7 +87,7 @@ for (let i = 1; i <= 4; i++) SFX['suspC' + i] = `vehicle/susp/clink_${i}.ogg`;  
 //   groans: one voice per axle while it twists / works under load; gain + pitch swell with twist x motion x load
 //   clinks: per wheel, only above CLINK_RATE travel/s of compression or on bottom-out; both silent for an airborne wheel
 const SUSP_GROANS = [['suspG1', 0.64, 1.95], ['suspG2', 0.8, 2.4], ['suspG3', 0.15, 1.08], ['suspG4', 0.05, 1.95], ['suspG5', 0.15, 1.45], ['suspG6', 1.06, 4.3]];
-const SUSP_CLINKS = [['suspC1', 1.64, 0.26], ['suspC2', 0.34, 0.24], ['suspC3', 0.56, 0.24], ['suspC3', 1.09, 0.25], ['suspC4', 0.48, 0.22]];
+const SUSP_CLINKS = [['suspC1', 1.7505, 0.26], ['suspC2', 0.3565, 0.24], ['suspC3', 0.5695, 0.24], ['suspC3', 1.108, 0.25], ['suspC4', 0.5, 0.22]];   // starts 1-3 ms before each hit (cuts 13-122 ms early opened on creak noise = a dull clink)
 // levels: groan / clink x AMB_REF = rms at the mixer (full groan ~ -20 dBFS, clinks -24 .. -17: over a crawling engine's ~ -28); measured crawls
 // peak at ~4 travel/s, 99.9 % < 2.5, so clinkRate 2.2 = only the hard hits
 export const SUSP = { twist0: 0.12, twist1: 0.55, rate1: 0.5, groan: 1.9, groanExp: 0.55, groanLp: 4500, clinkRate: 2.2, clinkSpan: 4, bottom: 0.95, clink: 2.0, clinkGain: [0.45, 1.1], clinkLp: 7500,
@@ -124,6 +124,40 @@ const LOOP = {
   wind:    { type: 'lowpass',  f0: 6000, f1: 6000, q: 0.5, gain: 1 },      // ambient bed (level gain by ambient(), not setLoop)
   scrape:  { type: 'bandpass', f0: 900, f1: 4200, q: 0.6, gain: 1.10, full: 4,  r0: 0.85, rk: 0.35 },
 };
+// Tyre crunch (terrain/tyres/, tools/sfx-loops.mjs TYRES): the slow rolling sound of each surface, level by every grounded tyre's WHEEL speed x load
+// (crunchMix), strongest at a crawl; above `fade` m/s the old tyre-noise loops take over. A surface with two takes drifts between them (one take at
+// a time, `swap` s each, `xf` s equal-power handover) so a held crawl doesn't repeat. Dirt only has a stopped take: kept quiet.
+// SCRUB: the front tyres twisting on the spot: level by how fast the steering turns x load, gone by `v1` m/s; starts at a random place in the take.
+const TYRE_DIR = 'terrain/tyres/';
+export const CRUNCH = { takes: { rock: ['a', 'b'], gravel: ['a', 'b'], mud: ['a', 'b'], dirt: ['a'] }, gain: { rock: 0.63, gravel: 0.52, mud: 0.54, dirt: 0.2 },
+  v0: 0.06, full: 1.5, fade: [3, 9], far: 0.35, swap: [3, 7], xf: 1.2, oldLow: 0.2, oldV: [1, 4.5] };
+export const SCRUB = { takes: { rock: ['scrub_rock'], gravel: ['scrub_gravel'], mud: ['scrub_mud_a', 'scrub_mud_b'], dirt: ['scrub_dirt'] }, gain: { rock: 0.75, gravel: 0.68, mud: 0.64, dirt: 0.45 },
+  r0: 0.12, r1: 0.95, v0: 0.6, v1: 2.6, up: 0.03, dn: 0.09 };
+for (const k in CRUNCH.takes) for (const t of CRUNCH.takes[k]) {
+  SFX[`cr_${k}_${t}`] = `${TYRE_DIR}roll_${k}_${t}.ogg`;
+  LOOP[`cr_${k}_${t}`] = { type: 'lowpass', f0: 3800, f1: 12000, q: 0.5, gain: 1, r0: 0.84, rk: 0.34 };
+}
+for (const k in SCRUB.takes) for (const t of SCRUB.takes[k]) SFX[t] = `${TYRE_DIR}${t}.ogg`;
+/** Crunch family of a surface name: rock | gravel | mud | dirt, null = none (wood, water, ice, glass, air). */
+export const crunchCat = n => (!n || /wood|log|bridge|plank|timber|water|river|ford|stream|ice|glass/.test(n) ? null : /mud|bog|clay|swamp|marsh/.test(n) ? 'mud' : /gravel|scree|pebble/.test(n) ? 'gravel' : /rock|stone|boulder|granite|slab/.test(n) ? 'rock' : 'dirt');
+/** Crunch level per family (pure) from the wheels {grounded, surface, omega, radius, load}: wheel speed curve x sqrt(load share), summed over the tyres / 4.
+ *  Returns out {rock, gravel, mud, dirt: level 0..~1.2, v: mean wheel speed of the contributing tyres}. */
+export function crunchMix(ws, weightN, out = {}, C = CRUNCH) {
+  const sm = (x, a, b) => { const u = clamp01((x - a) / (b - a)); return u * u * (3 - 2 * u); }, ref = (weightN || 15000) / 4;
+  out.rock = out.gravel = out.mud = out.dirt = out.v = 0; let n = 0;
+  for (const w of ws) {
+    const c = w.grounded ? crunchCat(w.surface) : null, s = Math.abs(w.omega || 0) * (w.radius || 0.45); if (!c || s < C.v0) continue;
+    out[c] += Math.pow(clamp01((s - C.v0) / (C.full - C.v0)), 0.65) * (1 - (1 - C.far) * sm(s, C.fade[0], C.fade[1])) * Math.sqrt(Math.min(2, (w.load == null ? ref : w.load) / ref)) / 4;
+    out.v += s; n++;
+  }
+  if (n) out.v /= n;
+  return out;
+}
+/** Steering scrub 0..1 (pure): steer rate (rad/s at the front wheels), truck speed, front load share. */
+export function scrubLevel(rate, speed, load = 1, S = SCRUB) {
+  const sm = (x, a, b) => { const u = clamp01((x - a) / (b - a)); return u * u * (3 - 2 * u); };
+  return sm(Math.abs(rate), S.r0, S.r1) * (1 - sm(Math.abs(speed), S.v0, S.v1)) * Math.sqrt(Math.max(0, Math.min(1.6, load)));
+}
 const SURF_CATS = ['stones', 'gravel', 'mud', 'wood'];
 // Ambient (setAmbient(level)): per biome = level scenery.pal (a level `ambient {}` key overrides any field). Levels are fractions
 // of AMB_REF = the rms of an idling engine at the mixer (engine slider 100 %); each take is rms-normalised on load (ambNorm).
@@ -685,7 +719,7 @@ export function createAudio(opts = {}) {
         .then(decode)
         .then(b => {
           if (!g) return;
-          buf[name] = LOOP[name] ? seamlessLoop(ctx, b, name === 'stones' ? 0.6 : 0.5) : b;
+          buf[name] = LOOP[name] && !name.startsWith('cr_') ? seamlessLoop(ctx, b, name === 'stones' ? 0.6 : 0.5) : b;
           if (AMB_NORM.includes(name)) ambNorm[name] = normGain(buf[name]);
           if (LOOP[name]) startLoop(name);
           smp.loaded.push(name);
@@ -825,7 +859,7 @@ export function createAudio(opts = {}) {
   }
   const jitter = (a = 0.06) => 1 + (Math.random() * 2 - 1) * a;
   const between = r => r[0] + (r[1] - r[0]) * Math.random();
-  const trig = { lift: 0, pop: 0, limiter: 0, limPop: 0, groan: 0, clink: 0 }, popper = createPopper();   // trigger counts since load (api.triggers)
+  const trig = { lift: 0, pop: 0, limiter: 0, limPop: 0, groan: 0, clink: 0, scrub: 0 }, popper = createPopper();   // trigger counts since load (api.triggers)
 
   // ---- one-shots ------------------------------------------------------------------------------
   const env = (param, t, peak, attack, decay) => {
@@ -1489,7 +1523,8 @@ export function createAudio(opts = {}) {
       const a = acc[cat], c = LOOP[cat];
       if (!vox[cat]) continue;
       const drive = a.n > 0 ? a.drive / a.n : 0, k = clamp01(drive / c.full), sk = clamp01((a.n > 0 ? a.slip / a.n : 0) / 4);
-      const lvl = drive < 0.15 ? 0 : c.gain * a.n * Math.pow(k, 0.6) * (1 + 0.4 * sk);
+      const under = cat === 'wood' || !buf.cr_rock_a ? 1 : lerp(CRUNCH.oldLow, 1, clamp01((drive - CRUNCH.oldV[0]) / (CRUNCH.oldV[1] - CRUNCH.oldV[0])));   // crawling: the crunch takes carry it
+      const lvl = drive < 0.15 ? 0 : under * c.gain * a.n * Math.pow(k, 0.6) * (1 + 0.4 * sk);
       setLoop(cat, lvl, k, sk, t);
     }
     // on the planks the engine steps back (up to WOOD_DUCK at full wood share while rolling) so the deck rumble carries
@@ -1504,6 +1539,38 @@ export function createAudio(opts = {}) {
     setLoop('deep', LOOP.deep.gain * deep * (0.35 + 0.65 * Math.sqrt(kw)), kw, 0, t);
     if (entry > 1 && cool.splash <= 0) {                  // chassis dropping into the water: one big splash
       if (shot(buf.splashBig ? 'splashBig' : 'splashSmall', clamp01(0.35 + entry / 8), { rate: jitter(), dur: 1.8, release: 0.6 })) cool.splash = 2;
+    }
+  }
+
+  /** Rolling crunch per surface (CRUNCH) + steering scrub (SCRUB). */
+  function crunch2(v, t, dt) {
+    const M = crunchMix(v.wheels || [], v.weightN, sx.crM || (sx.crM = {}));
+    const S = sx.crS || (sx.crS = {});
+    for (const k in CRUNCH.takes) {
+      const T = CRUNCH.takes[k], q = S[k] || (S[k] = { x: 0, to: 0, t: 0 }), lvl = M[k] * CRUNCH.gain[k];
+      if (T.length > 1) {
+        if (lvl <= 0.001) { q.idle = (q.idle || 0) + dt; if (q.idle > 0.8) { q.x = q.to = Math.random() < 0.5 ? 0 : 1; q.t = between(CRUNCH.swap); q.idle = -1e9; } }
+        else { q.idle = 0; if ((q.t -= dt) <= 0) { q.to = 1 - q.to; q.t = between(CRUNCH.swap) + CRUNCH.xf; } }
+        q.x += Math.max(-dt / CRUNCH.xf, Math.min(dt / CRUNCH.xf, q.to - q.x));
+      }
+      const kv = clamp01(M.v / 5);
+      setLoop(`cr_${k}_a`, lvl * Math.cos(q.x * Math.PI / 2), kv, 0.15, t);
+      if (T[1]) setLoop(`cr_${k}_b`, lvl * Math.sin(q.x * Math.PI / 2), kv, 0.15, t);
+    }
+    // scrub: one voice while the front wheels turn (a new turn = a new random place in the take)
+    const st = v.steer || 0, rate = sx.steer0 == null || dt <= 0 ? 0 : (st - sx.steer0) / dt; sx.steer0 = st;
+    const F = (v.wheels || []).filter(w => w.axle === 0 && w.grounded), q = sx.scrub || (sx.scrub = { l: 0, src: null, rest: 0 });
+    const cat = F.length ? crunchCat(F[0].surface) || (F[1] && crunchCat(F[1].surface)) : null;
+    const ld = F.reduce((a, w) => a + (w.load || 0), 0) / ((v.weightN || 15000) / 2), to = cat ? scrubLevel(rate, v.speed || 0, ld) : 0;
+    q.l += (to - q.l) * (1 - Math.exp(-dt / (to > q.l ? SCRUB.up : SCRUB.dn)));
+    if (!q.src && q.l > 0.06 && cat) {
+      const N = SCRUB.takes[cat], n = N[Math.floor(Math.random() * N.length)], b = buf[n];
+      if (b) { q.src = shot(n, 0.0001, { loop: true, offset: 0.01 + Math.random() * Math.max(0, b.duration - 0.1), rate: jitter(0.08), lp: 9000 }); q.g = SCRUB.gain[cat]; if (q.src) trig.scrub++; }
+    }
+    if (q.src) {
+      q.src._gain.gain.setTargetAtTime(q.g * q.l, t, 0.02);
+      q.rest = q.l < 0.02 ? q.rest + dt : 0;
+      if (q.rest > 0.15) { try { q.src.stop(t + 0.1); } catch (_) {} q.src = null; q.rest = 0; }
     }
   }
 
@@ -1628,7 +1695,7 @@ export function createAudio(opts = {}) {
       const c = SUSP_CLINKS[Math.floor(Math.random() * SUSP_CLINKS.length)];
       if (!buf[c[0]]) continue;
       const rate = jitter(S.pitch) * mk;
-      shot(c[0], S.clink * AMB_REF * (ambNorm[c[0]] || 0) * hitGain(k, ...S.clinkGain), { offset: c[1], dur: c[2] / rate, rate, lp: S.clinkLp * (0.7 + 0.3 * k), attack: 0.002, release: 0.1 });
+      shot(c[0], S.clink * AMB_REF * (ambNorm[c[0]] || 0) * hitGain(k, ...S.clinkGain), { offset: c[1], dur: c[2] / rate, rate, lp: S.clinkLp * (0.7 + 0.3 * k), attack: 0.0005, release: 0.1 });
       q.cool = between(S.cool); trig.clink++;
     }
     for (let a = 0; a + 1 < ws.length; a += 2) {
@@ -1798,6 +1865,7 @@ export function createAudio(opts = {}) {
       ambient(dt, t);
       if (muted) { for (const n in vox) if (!ENG_LOOPS.includes(n)) vox[n].g.gain.setTargetAtTime(0, t, 0.05); return; }   // one-shots not worth scheduling
       surfaces(v, t, dt);
+      crunch2(v, t, dt);
       pebbles(v, dt);
       impacts(v, dt);
       chassisStress(v, dt);
@@ -1913,6 +1981,7 @@ export function createAudio(opts = {}) {
       st.len = null; st.pay = 0; st.bodyHit = true; st.bodyCool = 0.15;
       st.body = null; st.stalled = false; st.misfire = false; st.axle = [false, false];
       for (const q of sx.groan) if (q && q.src) { if (ctx) stopShot(q.src, ctx.currentTime); q.src = null; }
+      if (sx.scrub && sx.scrub.src) { if (ctx) stopShot(sx.scrub.src, ctx.currentTime); sx.scrub.src = null; sx.scrub.l = 0; } sx.steer0 = null;
       sx.groan.length = 0; sx.clink.length = 0; sx.susp.length = 0;      // teleport: no compression spike
       if (g && sx.lim) { g.engLim.gain.cancelScheduledValues(ctx.currentTime); g.engLim.gain.setValueAtTime(1, ctx.currentTime); } sx.lim = false;
       sx.wet.length = 0; sx.bodyWet = false; sx.hot = false; // a teleport into water is not an entry splash

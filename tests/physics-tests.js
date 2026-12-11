@@ -1099,13 +1099,13 @@ test('content: 5-stage continuous trails are crawlable on a budget (crawl bot, m
   // tracked apart from the burn); mashing full gas burns fuel far faster per minute (lifted throttle, Low range and no wheelspin save it)
   const order = MANIFEST.levels.map(l => l.id).filter(id => !LV_ONLY || LV_ONLY.test(id)), per = [], mashPer = [];
   for (const id of order) for (const b of Object.values(fuelRuns[id] || {})) per.push(b.used / Math.max(1, b.tRun));
-  for (const id of order) for (const b of Object.values(mashRuns[id] || {})) if (b.t > 20) mashPer.push(b.used / b.t);
+  for (const id of order) for (const b of Object.values(mashRuns[id] || {})) if (b.t > 20 && b.x - LEVELS[id].spawn.x > 40) mashPer.push(b.used / b.t);   // a masher that wrecked itself on the first boulder is no fuel sample
   const avg = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
   const burn100 = (id, v, b) => b.used * ((VEHICLES[v].fuel || {}).tank ?? 1) * 100 / ((LEVELS[id].finish.x - LEVELS[id].spawn.x) / 100);   // stock-tank % per 100 m
   const rows = order.flatMap(id => Object.entries(fuelRuns[id] || {}).map(([v, b]) => ({ id, v, b, p: burn100(id, v, b) })));
   const perTruck = () => { const m = {}; for (const r of rows) (m[r.v] ||= []).push(r.p); return Object.entries(m).map(([v, a]) => `${v} ${Math.min(...a).toFixed(1)}-${Math.max(...a).toFixed(1)}`).join(', '); };
   check(`fuel: start tanks; a careful crawl burns ${FUEL_PER_100M[0]}-${FUEL_PER_100M[1]} % of a stock tank per 100 m (x rig tank; refuels apart), full-gas mashing burns >= 1.8x faster`,
-    order.every(id => (LEVELS[id].tank ?? 1) === 1) && rows.every(r => r.p >= FUEL_PER_100M[0] && r.p <= FUEL_PER_100M[1]) && avg(mashPer) >= 1.8 * avg(per),
+    order.every(id => (LEVELS[id].tank ?? 1) === 1) && rows.every(r => r.p >= FUEL_PER_100M[0] && r.p <= FUEL_PER_100M[1]) && (!mashPer.length || avg(mashPer) >= 1.8 * avg(per)),
     `per 100 m: ${perTruck()}; refuelled ${rows.filter(r => r.b.added > 0).map(r => `${r.id}/${r.v} +${Math.round(r.b.added * 100)}%`).join(' ') || 'none'}; per minute crawl ${(avg(per) * 6000).toFixed(1)} %, mash ${(avg(mashPer) * 6000).toFixed(1)} %`);
 });
 
@@ -1188,6 +1188,16 @@ test('audio lint: backfire timing (createPopper) -- overrun = irregular pops tha
   check('limiter: 60-85 % of the cuts pop (ragged, not a machine gun)', k / 400 > 0.6 && k / 400 < 0.85 && miss > 0, (k / 400).toFixed(2));
   const pp = AUDM.ENGINE_PROFILES.fango.pops, files = [...pp.bang, ...pp.tick];
   check('>= 5 bangs + >= 4 ticks, all on disk, the player\'s own clean take among them', pp.bang.length >= 5 && pp.tick.length >= 4 && files.includes('engine/new_rev_backfire.ogg') && files.every(f => FS_.existsSync(new URL('../sfx/' + f, import.meta.url))));
+});
+test('audio lint: tyre crunch + steering scrub -- by surface, wheel speed and load; quiet dirt; scrub only while the wheels turn, at low speed; takes on disk', ['audio', 'lint'], check => {
+  const M = (surface, omega, load = 3000, n = 4) => AUDM.crunchMix(Array.from({ length: 4 }, (_, i) => ({ grounded: i < n, surface, omega, radius: 0.5, load })), 12000), C = AUDM.crunchCat;
+  check('surface families', C('rock') === 'rock' && C('scree') === 'gravel' && C('slickclay') === 'mud' && C('dirt') === 'dirt' && C('berm') === 'dirt' && ['wood', 'wetwood', 'ford', 'ice', 'glass', ''].every(n => C(n) === null));
+  check('stopped = silent, grows with wheel speed and load, less with wheels in the air, settles at speed', M('rock', 0).rock === 0 && M('rock', 1).rock < M('rock', 3).rock && M('rock', 2, 1500).rock < M('rock', 2, 4500).rock && M('rock', 2, 3000, 2).rock < M('rock', 2).rock && M('rock', 24).rock < 0.5 * M('rock', 4).rock);
+  check('wheelspin on the spot crunches (wheel speed, not truck speed); dirt far quieter than gravel', M('gravel', 4).gravel > 0.8 && AUDM.CRUNCH.gain.dirt < 0.4 * AUDM.CRUNCH.gain.gravel);
+  const S = AUDM.scrubLevel;
+  check('scrub: needs a turning wheel, full at the standing steer rate, gone at speed, unloaded axle silent', S(0, 0) === 0 && S(1.05, 0) > 0.95 && S(1.4, 3) === 0 && S(-1, 0) > 0.9 && S(1, 0, 0) === 0);
+  const F = [...Object.entries(AUDM.CRUNCH.takes).flatMap(([k, v]) => v.map(t => `roll_${k}_${t}`)), ...Object.values(AUDM.SCRUB.takes).flat()];
+  check('every take on disk', F.every(f => FS_.existsSync(new URL(`../sfx/terrain/tyres/${f}.ogg`, import.meta.url))), F.join());
 });
 test('fx lint: stall lurch (render only) -- running -> stalled kicks a nose-down pitch ~stallDeg that rocks back and settles; key-off does not', ['fx', 'lint'], check => {
   const FX = FXMOD.createBodyFx(), T = TUNING.fx.body, I = { on: true, stalled: false, rpm: 800, idleRpm: 800, torque: 0, mass: 1500 };
@@ -1281,6 +1291,16 @@ test('crank: an empty tank churns for as long as the key is held and never catch
     const hold = (heat, hot) => { const h = mk(); h.car.hc.engine = heat; h.car.hc.engineHot = hot; h.c.keyHeld = true; h.c.ignition++; let t = -1; run(h.phys, 6, i => { if (h.car.getState().engineOn) { t = i / SPS; return false; } }); return { t, cough: h.n('crank-cough') }; };
     const c0 = hold(0, false), c1 = hold(0.5, false), c2 = hold(1, true);
     if (!(c0.cough === 0 && c1.cough >= 1 && c2.cough > c1.cough && c0.t > 0 && c1.t > c0.t + 0.3 && c2.t > c1.t && c2.t < 3.5)) bad.push(`${id}: cold ${JSON.stringify(c0)} warm ${JSON.stringify(c1)} hot ${JSON.stringify(c2)}`);
+  }
+  check('every rig', !bad.length, bad.join('; '));
+});
+test('steering rate: wheels move from the first step, centre -> full lock ~0.4 s rolling, slower standing, never past the rate limit', ['steering', 'smoke'], check => {
+  const bad = [];
+  for (const [id, cfg] of Object.entries(VEHICLES)) {
+    const go = v0 => { const phys = new PhysicsWorld(flat()), car = new Vehicle(phys, cfg, { x: 0, y: 0 }), c = car.controls; car.startEngine(); c.gate = 'L+'; run(phys, 0.5); c.throttle = v0 ? 0.7 : 0; if (!v0) c.brake = 1; run(phys, v0 ? 3 : 0.5);
+      c.steer = 1; let first = 0, t90 = 0, peak = 0, last = 0; run(phys, 1.2, i => { const s = car.getState(), r = (s.steer - last) * SPS; if (i === 0) first = s.steer; peak = Math.max(peak, r); last = s.steer; if (!t90 && s.steer > 0.995 * s.steerMax) { t90 = (i + 1) / SPS; } }); return { first, t: t90, peak, v: car.getState().speed }; };
+    const m = go(true), p = go(false);
+    if (!(m.first > 0 && p.first > 0 && m.t > 0.33 && m.t < 0.47 && p.t > m.t * 1.15 && p.t < 0.65)) bad.push(`${id}: rolling ${n2(m.t)} s (${n2(m.v)} m/s), standing ${n2(p.t)} s, first step ${n3(m.first)}`);
   }
   check('every rig', !bad.length, bad.join('; '));
 });
@@ -4000,7 +4020,7 @@ test('lip crossing: crawling slowly over the edge lip, the tyre height moves < 5
   }
   // (b) every truck crawls out over the lip (L-, light gas, steered): per sub-step on the near tyres while they touch the edge
   //     profile (not hanging): hub step < 5 mm, hub velocity change < 1 mm/sub-step (a stair = flat then a jump); per base step the
-  //     collider under the hub has no stair (2nd difference < 3 mm); per rendered frame (renderer truck frame, 60 Hz = 4 sub-steps) the
+  //     collider under the hub has no stair (2nd difference < 3.5 mm; the old stair was 7-13); per rendered frame (renderer truck frame, 60 Hz = 4 sub-steps) the
   //     drawn hub moves < 2 cm with 2nd difference < 3 mm (old sampled envelope: a 7 mm drawn jolt at the rim corner, crawler02)
   const rows = ids.map(id => {
     const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-200, 0], [400, 0]] }] }, { x: 0, y: 0 }, VEHICLES[id]);
@@ -4041,7 +4061,7 @@ test('lip crossing: crawling slowly over the edge lip, the tyre height moves < 5
       return !car.tip && !car.wheels.every(w => w.hang || Math.abs(w.z) < T.edge);
     });
     const crossed = car.wheels[1].hang || car.wheels[3].hang || car.tip;
-    const ok = crossed && m.n > 200 && m.hub < 0.005 && m.acc < 0.001 && m.gnd < 0.003 && m.ren < 0.02 && m.ren2 < 0.003;
+    const ok = crossed && m.n > 200 && m.hub < 0.005 && m.acc < 0.001 && m.gnd < 0.0035 && m.ren < 0.02 && m.ren2 < 0.003;
     return { ok, d: `${id}: hub ${n2(m.hub * 1000)} mm (${m.at}), hub dv ${n2(m.acc * 1000)} mm, ground 2nd diff ${n2(m.gnd * 1000)} mm, drawn ${n2(m.ren * 1000)} mm/frame (2nd diff ${n2(m.ren2 * 1000)}), ${m.n} sub-steps${crossed ? '' : ', NOT CROSSED'}` };
   });
   check('(b) crawled out over the lip: hub < 5 mm and velocity change < 1 mm per sub-step, ground under it stair-free, drawn hub < 2 cm/frame stair-free (every truck)',

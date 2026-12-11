@@ -56,5 +56,7 @@
 - Steering: WHEEL = tick per `STEER_DETENT` 22° + `steerCenter` + `steerLock`; TILT = notch + lock + `steerResist`; `steerLoad` firms pulses. `tactile` kinds also fire `onTactile` → `audio.steerClick`.
 - Glue maps physics events (`HAPTIC`) + `renderer.onKick` trauma ≥ 0.12 → thump. `window.OffroadNativeHaptics` takes every cue.
 
+- DEBUG tile (FPS row + copyable ⧉ LOG) is ON by default while playtesting (`OPTIONS` `on`).
+
 ## Future
 - Language pack: remind the user at a later dev stage.

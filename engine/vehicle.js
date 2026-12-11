@@ -33,7 +33,7 @@ export const RECOVER = { margin: 0.35, step: 0.25, back: 8, lift: 0.12, grace: 1
 // Kinematic bicycle on the trail speed vx: yaw' = vx/cos(yaw)·tan(steer)/wheelbase, z' = vx·tan(yaw).
 //   wallStep  a lateral rise (zone dy) taller than this under a tyre's leading edge is a side wall (m)
 const WINCH_SIDE = Math.tan(25 * Math.PI / 180);   // cap on the far-edge offset's share of the rope angle (_winchAngle)
-export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 30 * DEG, crawlV0: 6 / 3.6, crawlV1: 3.0, slowYaw: 35 * DEG, slowV0: 3.5 / 3.6, slowV1: 6 / 3.6, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 3, release: 0.45, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
+export const DEFAULT_STEER = { maxYaw: 20 * DEG, crawlYaw: 30 * DEG, crawlV0: 6 / 3.6, crawlV1: 3.0, slowYaw: 35 * DEG, slowV0: 3.5 / 3.6, slowV1: 6 / 3.6, yawCapEase: 1.0, yawCapAcc: 2, maxSteer: 32 * DEG, rack: 1.4, rackStill: 0.75, release: 0.95, caster: 3.5, yawLag: 0.15, berm: 1.5, bermMax: 0.5, tipH: 0.85, wallStep: 0.25 };
 // committed fall (after the tip-over, _lateral / _startFall): released at commit·rollMax of roll (far side rollMaxFar: tipping
 // away from the camera shows the underside -- less); the roll keeps its rate, then eases to a stop at rollMax (decel ≥ rollDecel
 // rad/s², a heavy truck drops nearly straight down tilted onto its side: the 2.5D frame can't draw a body rolled past ~60°).
@@ -552,7 +552,9 @@ export class Vehicle {
     // released: the wheels ease back (caster: exponential, time constant 1/caster s at speed, capped at release·rack rad/s); the
     // heading is NOT pulled back to the trail axis: it keeps whatever the wheels leave it at (the driver steers it straight)
     const tgt = st * S.maxSteer;   // released: wheels ease to straight (never past it: no counter-steer overshoot)
-    const rate = S.rack * (this.driveline && this.driveline.fourWD ? TUNING.fourWD.rack : 1) * (st ? 1 : roll * S.release), dS = tgt - this.steerAngle;   // 4WD steers heavier
+    // steering rate limit: moves from the first step, centre -> full lock ~0.4 s rolling, ~0.53 s standing (the tyres scrub: rackStill, gone by 1.5 m/s)
+    const still = S.rackStill + (1 - S.rackStill) * clamp((Math.abs(vx) - 0.2) / 1.3, 0, 1);
+    const rate = S.rack * still * (this.driveline && this.driveline.fourWD ? TUNING.fourWD.rack : 1) * (st ? 1 : roll * S.release), dS = tgt - this.steerAngle;   // 4WD steers heavier
     this.steerAngle += clamp(st ? dS : dS * (1 - Math.exp(-S.caster * roll * dt)), -rate * dt, rate * dt);
     // heading inertia: the yaw rate builds toward the bicycle-model rate over yawLag s (a heavy truck doesn't pivot instantly)
     let yr0 = vx / Math.cos(this.yaw) * Math.tan(this.steerAngle) / this.wheelbase * this._yawMul, yaw0 = this.yaw;

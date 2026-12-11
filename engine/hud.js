@@ -32,7 +32,7 @@ const TOGGLES = [                                    // reset to off on every ru
   { id: 'fourWD',  label: '4WD', cls: 'btn tog',  key: 'Digit1' },
 ];
 const OPTIONS = [                                    // pause-panel switches; persist across runs
-  { id: 'debug', label: 'DEBUG', key: 'KeyG' },
+  { id: 'debug', label: 'DEBUG', key: 'KeyG', on: true },   // on by default (playtest): FPS row + the copyable stutter log
   { id: 'mute',  label: 'MUTE',  key: 'KeyM' },
 ];
 /** Saved HUD prefs (o2d.ui): steer mode + tilt range (MENU -> STEERING), control size scales (MENU -> RESIZE HUD), graphics quality
@@ -823,7 +823,7 @@ export function createHud(root, handlers = {}) {
     strong: pBtn(hapRow, 'seg-b', 'vibration strong', () => { setUi('haptics', 'strong'); buzz('commit'); }, 'vibe'),
   };
   if (!hapticsSupported()) hapRow.classList.add('gone');
-  for (const o of OPTIONS) setOption(o.id, false);
+  for (const o of OPTIONS) setOption(o.id, !!o.on);
   // left-cluster box for the canvas debug overlay (renderer dodges it); re-measured on resize / size change
   let dodge = null, spotBox = null;
   // the bottom-centre tray stays screen-centred when it fits between the two thumb clusters, else slides / shrinks into the gap

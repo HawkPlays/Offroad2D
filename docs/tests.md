@@ -4,7 +4,7 @@
 - Tiers (cumulative, each test is tagged `test(name, [system, tier], fn)`): `lint` (no physics, ~1 s) ⊂ `smoke` (one short run per system: determinism on a recorded input stream, spawn + settle of every level × truck, suspension, shifting, holds, winch, steering, edges, lanes, terrain, rough, water, damage, recover, level + control locks, fx / render / audio smoke, ui) ⊂ `full` (everything; merges only). Systems: see `SYSTEMS` in the test file.
 - `node tests/physics-tests.js --tier lint|smoke|full` (default full; `O2D_TIER`). `--list` prints `tier system name` per test without running.
 - Static level / truck / strings rules are NOT in the physics tests: `node tools/level-lint.js` (level-lint.md); the lint tier runs it.
-- `--jobs N` (full / smoke): N worker processes (`tests/run-parallel.js`). It splits the tests by their last time (`tests/test-times.json`; refresh with `--save-times` on a full run), splits the content crawl per level, merges the PASS / FAIL lines, exit 1 on any FAIL or crashed worker. The content workers step the sim at 90 Hz (`--crawl-hz 120` = off; see Crawl step below).
+- `--jobs N` (full / smoke): N worker processes (`tests/run-parallel.js`). It splits the tests by their last time (`tests/test-times.json`; refresh with `--save-times` on a full run), splits the content crawl per level, merges the PASS / FAIL lines, exit 1 on any FAIL or crashed worker. The content workers step at 120 Hz (`--crawl-hz 90` = faster; see Crawl step below).
 - Output is terse: one `PASS|FAIL  name  [secs]` line per test plus a final count. Check detail prints only for failing checks, or for all with `--verbose` (or `O2D_VERBOSE=1`).
 - Related tests only: `node tests/physics-tests.js --only <words>` (comma list or repeated `--only`; matches tests whose name contains any word), e.g. `--only H-gate`, `--only water,start screen`.
 - Regex filter: `O2D_ONLY=<regex>` (e.g. `O2D_ONLY=^content`, `O2D_ONLY=spec-00`). `O2D_LEVELS=<regex>` limits the content crawl to levels, `O2D_VEH` to trucks, `O2D_CRAWL=1` runs only the planned crawl.
@@ -23,6 +23,7 @@
 
 ## Crawl step (90 Hz) — decision
 - `O2D_HZ=<n>` overrides `TUNING.sim.hz` for one process (before physics loads). The 20 level × rig crawl-bot runs at 90 Hz vs 120 Hz: sim time delta ≤ +1.11 % (mean +0.3 %), fuel at the finish ±1 point, 0 outcome flips (pass / winch use identical). Tolerance used: pass / winch equal, time ≤ 2 %, fuel ≤ 2 points. The full content test (crawl, mashers, straight, fuel band) passes at 90 Hz.
+- 2026-12-11 (steering rate 0.4 s): default back to 120 Hz. At 90 Hz level03 + crawler02 now needs the winch on the last climb (+7 %), at 100 / 120 Hz it doesn't. `--crawl-hz 90` still works for quick looks.
 - 60 Hz is rejected (1.6× faster): level03 + Hippo (crawler02) starts needing the winch (+8 % time). 80 Hz flips the same run.
 - After ANY physics-system change, re-run the 90 Hz vs 120 Hz delta check (tolerance above) before trusting `--jobs` results; else use `--crawl-hz 120`.
 - Only `--jobs` runs apply it (content workers, `--crawl-hz`); a single-process run keeps 120 Hz.

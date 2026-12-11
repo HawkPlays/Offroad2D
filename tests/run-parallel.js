@@ -27,9 +27,9 @@ export async function main(argv = process.argv.slice(2)) {
   const times = await readFile(TIMES, 'utf8').then(JSON.parse, () => ({}));
   const content = JSON.parse(await readFile(new URL('../content.json', import.meta.url), 'utf8')).levels.map(l => l.id);
   // tasks (one worker process each, run `jobs` at a time, heaviest first): the content crawl test = one task per level at `--crawl-hz`
-  // (default 90: within the crawl tolerance, see tests.md; 120 = the normal step; 1 job = normal step), every other test packed
+  // (default 120 = the game's step; 90 is faster but flips level03 + Bogger at its limit, see tests.md; 1 job = normal step), every other test packed
   // into 2 x jobs groups by last time
-  const crawlHz = +arg(argv, '--crawl-hz') || 90, CRAWL = /^content: 5-stage/, tasks = [];
+  const crawlHz = +arg(argv, '--crawl-hz') || 120, CRAWL = /^content: 5-stage/, tasks = [];
   for (const n of names.filter(n => CRAWL.test(n))) for (const id of content) tasks.push({ names: [n], levels: [id], w: (times[n] || 600) / content.length, hz: crawlHz !== 120 && jobs > 1 ? crawlHz : null });
   const rest = names.filter(n => !CRAWL.test(n)).map(n => ({ n, w: times[n] || 15 })).sort((a, b) => b.w - a.w), groups = Array.from({ length: Math.min(rest.length, 2 * jobs) }, () => ({ names: [], w: 0 }));
   for (const t of rest) { const g = groups.reduce((m, x) => (x.w < m.w ? x : m)); g.names.push(t.n); g.w += t.w; }

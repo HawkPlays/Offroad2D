@@ -851,9 +851,7 @@ export class RendererGL {
       const b = box[s.kind] || (box[s.kind] = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity });
       for (const p of s.points) { b.x0 = Math.min(b.x0, p[0]); b.x1 = Math.max(b.x1, p[0]); b.y0 = Math.min(b.y0, p[1]); b.y1 = Math.max(b.y1, p[1]); }
       const hw = s.kind === 'frame' ? F : B, geo = this._extrude(s.points, hw);
-      if (tube.has(s.kind)) {
-        body.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: lin(mats[s.kind] || pt.body || '#888') })));
-      } else body.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: lin(mats[s.kind] || pt.body || '#c06030'), flatShading: true })));
+      if (!tube.has(s.kind)) body.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: lin(mats[s.kind] || pt.body || '#c06030'), flatShading: true })));
     }
     const cab = shape.shapes.find(s => s.kind === 'cab');
     if (cab && !tube.has('cab')) {                                      // side windows: the cab outline shrunk toward its centre
@@ -864,11 +862,8 @@ export class RendererGL {
     const fb = box.frame || { x0: -2, x1: 2, y0: -0.2, y1: 0.3 }, hb = box.hood || fb, cb = box.cab || fb;
     // lamps: emissive headlight blocks + red tail lights; one spot light (the headlight beam)
     const lampM = new THREE.MeshBasicMaterial({ color: lin('#fff2c4') }), tailM = new THREE.MeshBasicMaterial({ color: lin('#ff3020') });
+    const PR = this._rigParts(shape, { fb, hb, cb, bb: box.bed || null, B, F, r, pt, style: lk.style || 'truck', cab, bed: shape.shapes.find(s => s.kind === 'bed'), lampM, tailM }); for (const m of PR) body.add(m);
     const front = Math.max(fb.x1, hb.x1), ly = clamp(hb.y0 + 0.12, fb.y0, hb.y1);
-    for (const sd of [-1, 1]) {
-      const l = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.2), lampM); l.position.set(front - 0.04, ly, sd * B * 0.68); body.add(l);
-      const t = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.14), tailM); t.position.set(fb.x0 + 0.02, fb.y1 - 0.06, sd * B * 0.8); body.add(t);
-    }
     const G = TUNING.render.gl, spot = new THREE.SpotLight(0xfff0d0, 0, G.lampDist, G.lampAngle, 0.55, 1.2);
     spot.position.set(front, ly, 0); spot.target.position.set(front + 10, ly - 1.6, 0); body.add(spot, spot.target);
     // wheels (gl-wheel.js, parametric: physics tyre radius + width): tread art wrapped around, face art on both caps; untextured
@@ -917,8 +912,8 @@ export class RendererGL {
       root.add(l, s, c); links.push(l); shocks.push(s); coils.push(c);
     }
     // exhaust outlet (chassis frame): behind the cab above the roof, or a tail pipe just BEHIND the body (inside it the body hides the smoke)
-    let stack = { x: cb.x0 - 0.07, y: cb.y1 + 0.28, z: -B * 0.55 };
-    if (lk.style && lk.style !== 'truck') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
+    let stack = { x: cb.x0 - 0.09, y: cb.y1 + 0.3, z: B * 0.5 };   // = the Bogger's drawn stacks
+    if (lk.style && lk.style !== 'truck' && lk.style !== 'bogger') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
     const hood = { x: lerp(hb.x0, hb.x1, 0.6), y: hb.y1 + 0.05, z: 0 };     // overheat steam
     root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     this.scene.add(root);
@@ -982,6 +977,96 @@ export class RendererGL {
     const K = this.truck; if (!K) return;
     for (const c of [...K.body.children]) if (c !== K.spot && c !== K.spot.target) K.body.remove(c);
     K.body.add(obj);
+  }
+  /** Placeholder details on top of the physics outlines (the 3D models will replace the whole body group, swapBody): per style glass, flares,
+   *  bumpers, lights, cage / rear end. Everything stays within a few cm of the physics boxes. One merged mesh per colour (few draw calls).
+   *  Chassis frame: x forward, y up, z right; B = half body width (tyre outer face), r = tyre radius, wheels at x = +-wheelbase / 2. */
+  _rigParts(shape, { fb, hb, cb, bb, B, F, r, pt, style, cab, bed, lampM, tailM }) {
+    const L = new Map(), wb = (shape.wheelbase || 2.6) / 2, trim = pt.trim || '#2a2b2f', dark = '#17181b', glass = '#1b2730', steel = '#8d939b', body = pt.body || '#c06030';
+    const put = (c, g) => { const a = g.index ? g.toNonIndexed() : g; (L.get(c) || L.set(c, []).get(c)).push(a.attributes.position.array, a.attributes.normal.array); };
+    const box = (c, x0, x1, y0, y1, z0, z1, both = true) => { for (const s of both && z0 > -z1 + 1e-6 ? [1, -1] : [1]) put(c, new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, s * (z0 + z1) / 2)); };
+    const prism = (c, pts, z0, z1) => put(c, this._extrude(pts, (z1 - z0) / 2).translate(0, 0, (z0 + z1) / 2));
+    const tube = (c, a, b, rad = 0.03) => { const A = new THREE.Vector3(...a), D = new THREE.Vector3(...b).sub(A), n = D.length(); if (n < 1e-3) return;
+      put(c, new THREE.CylinderGeometry(rad, rad, n, 6, 1).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), D.normalize())).translate(A.x + D.x * n / 2, A.y + D.y * n / 2, A.z + D.z * n / 2)); };
+    const disc = (c, x, y, z, rad, w = 0.05) => put(c, new THREE.CylinderGeometry(rad, rad, w, 14, 1).rotateZ(Math.PI / 2).translate(x, y, z));   // faces fore / aft
+    const cage = (c, pts, hw, rad) => { for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; for (const s of [-1, 1]) tube(c, [p[0], p[1], s * hw], [q[0], q[1], s * hw], rad); tube(c, [p[0], p[1], -hw], [p[0], p[1], hw], rad); } };
+    // a pane laid just outside the edge p -> q of a (counter-clockwise) side outline, from share a to b of it
+    const pane = (c, p, q, a, b, hw) => { const dx = q[0] - p[0], dy = q[1] - p[1], n = Math.hypot(dx, dy), nx = dy / n * 0.012, ny = -dx / n * 0.012, at = u => [p[0] + dx * u, p[1] + dy * u], P = at(a), Q = at(b);
+      prism(c, [[P[0] - nx, P[1] - ny], [Q[0] - nx, Q[1] - ny], [Q[0] + nx, Q[1] + ny], [P[0] + nx, P[1] + ny]], -hw, hw); };
+    const noseY = hb.y1 - 0.02, hx = hb.x1, rx = bb ? bb.x0 : fb.x0, tailTop = bb ? bb.y1 : cb.y0;
+    // fender flares over the four tyres + a sill between them
+    const fl = style === 'wedge' ? body : trim, fy = fb.y1 - 0.02, fw = r * 1.08;
+    for (const sx of [1, -1]) if (!(style === 'buggy' || (style === 'truggy' && sx < 0))) {
+      const x = sx * wb, e = Math.min(x + fw, fb.x1 - 0.02), w = Math.max(x - fw, fb.x0 + 0.02);
+      prism(fl, [[w, fy], [e, fy], [e - 0.12, fy + 0.1], [w + 0.12, fy + 0.1]], B - 0.02, B + 0.045); prism(fl, [[w, fy], [e, fy], [e - 0.12, fy + 0.1], [w + 0.12, fy + 0.1]], -B - 0.045, -B + 0.02);
+    }
+    // front + rear bumper
+    const by = fb.y0 + 0.08, bt = by + (style === 'bogger' ? 0.24 : 0.17);
+    const bc = style === 'wedge' || style === 'truggy' ? dark : trim;
+    if (style !== 'buggy') { box(bc, fb.x1 - 0.14, fb.x1 + 0.04, by, bt, -B * 0.92, B * 0.92, false); box(bc, fb.x0 - 0.04, fb.x0 + 0.12, by, bt, -B * 0.92, B * 0.92, false); }
+    // glass: windscreen on the cab's front edge, rear window on its back edge
+    if (cab && !((shape.look || {}).tube || []).includes('cab')) {
+      const P = cab.points, n = P.length; let wi = -1, ri = -1;
+      for (let i = 0; i < n; i++) { const a = P[i], b = P[(i + 1) % n], rise = b[1] - a[1]; if (rise > 0.2 && b[0] < a[0] - 0.1) wi = i; if (rise < -0.2 && b[0] <= a[0] - 0.05 + 0.3 && a[0] < (cb.x0 + cb.x1) / 2) ri = ri < 0 ? i : ri; }
+      if (wi >= 0) pane(glass, P[wi], P[(wi + 1) % n], 0.1, 0.92, B * 0.86);
+      if (ri >= 0) pane(glass, P[ri], P[(ri + 1) % n], 0.08, 0.5, B * 0.78);
+    }
+    const lamp = (kind, x, y, z, a, b) => { for (const s of [-1, 1]) kind === 'round' ? (disc(dark, x - 0.02, y, s * z, a * 1.2, 0.06), disc('lamp', x + 0.012, y, s * z, a, 0.04)) : box('lamp', x - 0.03, x + 0.03, y - b, y + b, s * z - a, s * z + a, false); };
+    const tail = (x, y, z, a, b) => { for (const s of [-1, 1]) box('tail', x - 0.02, x + 0.03, y - b, y + b, s * z - a, s * z + a, false); };
+    if (style === 'jeep') {
+      box(dark, hx - 0.03, hx + 0.01, hb.y0 + 0.03, noseY - 0.03, -B * 0.42, B * 0.42, false); for (let i = -3; i <= 3; i++) box(body, hx - 0.02, hx + 0.02, hb.y0 + 0.03, noseY - 0.03, i * B * 0.12 - 0.02, i * B * 0.12 + 0.02, false);
+      lamp('round', hx, hb.y0 + 0.17, B * 0.62, 0.09); tail(rx, tailTop - 0.12, B * 0.84, 0.06, 0.09);
+      disc('#1a1a1c', rx - 0.06, hb.y0 + 0.28, 0, r * 0.72, 0.16); disc(steel, rx - 0.15, hb.y0 + 0.28, 0, r * 0.34, 0.03);           // spare on the tailgate
+      const ry = cb.y1 + 0.09, a = cb.x0 + 0.1, b = cb.x1 - 0.45; for (const s of [-1, 1]) { tube(dark, [a, ry, s * B * 0.78], [b, ry, s * B * 0.78], 0.02); for (const x of [a, b]) tube(dark, [x, cb.y1, s * B * 0.78], [x, ry, s * B * 0.78], 0.016); }
+      for (let i = 0; i <= 4; i++) { const x = lerp(a, b, i / 4); tube(dark, [x, ry, -B * 0.78], [x, ry, B * 0.78], 0.016); }                  // roof rack
+      for (const s of [-1, 1]) tube(dark, [-wb + fw + 0.05, fb.y0 + 0.02, s * B * 0.94], [wb - fw - 0.05, fb.y0 + 0.02, s * B * 0.94], 0.035);   // rock sliders
+    } else if (style === 'bogger') {
+      box(dark, hx - 0.03, hx + 0.012, hb.y0 + 0.05, noseY - 0.04, -B * 0.5, B * 0.5, false); for (let i = 0; i < 3; i++) box(steel, hx - 0.02, hx + 0.02, hb.y0 + 0.09 + i * 0.1, hb.y0 + 0.12 + i * 0.1, -B * 0.5, B * 0.5, false);
+      lamp('box', hx, hb.y0 + 0.2, B * 0.72, 0.11, 0.08); tail(rx, tailTop - 0.14, B * 0.86, 0.06, 0.11);
+      for (const s of [-1, 1]) { const x = cb.x0 - 0.09; tube(steel, [x, fb.y1, s * B * 0.5], [x, cb.y1 + 0.3, s * B * 0.5], 0.055); }                  // twin stacks behind the cab
+      box(dark, cb.x1 - 0.62, cb.x1 - 0.48, cb.y1, cb.y1 + 0.13, -B * 0.7, B * 0.7, false); for (let i = 0; i < 4; i++) disc('lamp', cb.x1 - 0.47, cb.y1 + 0.065, (i - 1.5) * B * 0.36, 0.05, 0.03);
+      if (bb) { box(dark, bb.x0 + 0.08, bb.x1 - 0.2, bb.y1 - 0.02, bb.y1 + 0.006, -B * 0.86, B * 0.86, false); for (const s of [-1, 1]) { tube(trim, [bb.x0 + 0.06, bb.y1 + 0.1, s * B * 0.95], [bb.x1 - 0.2, bb.y1 + 0.1, s * B * 0.95], 0.03); for (const x of [bb.x0 + 0.1, (bb.x0 + bb.x1) / 2, bb.x1 - 0.24]) tube(trim, [x, bb.y1 - 0.02, s * B * 0.95], [x, bb.y1 + 0.1, s * B * 0.95], 0.022); } }   // open bed + rails
+    } else if (style === 'buggy') {
+      const C = cab ? cab.points : [], cg = '#c9ced6', H = B * 0.74; if (C.length) cage(cg, C, H, 0.032);
+      const top = C.reduce((m, p) => (p[1] > m[1] + 1e-6 || (Math.abs(p[1] - m[1]) < 1e-6 && p[0] < m[0]) ? p : m), [0, -9]);
+      for (const s of [-1, 1]) { tube(cg, [top[0], top[1], s * H], [fb.x0 + 0.08, fb.y1 + 0.12, s * H * 0.8], 0.032); tube(cg, [fb.x0 + 0.08, fb.y1 + 0.12, s * H * 0.8], [fb.x0 + 0.08, fb.y0 + 0.3, s * H * 0.8], 0.032); }   // rear stays
+      tube(cg, [fb.x0 + 0.08, fb.y1 + 0.12, -H * 0.8], [fb.x0 + 0.08, fb.y1 + 0.12, H * 0.8], 0.032);
+      box(body, cb.x0 + 0.1, cb.x1, cb.y0, cb.y0 + 0.17, H - 0.03, H + 0.02);                                                   // door panels
+      for (const s of [-1, 1]) { box(dark, -0.62, -0.1, cb.y0, cb.y0 + 0.14, s * H * 0.45 - 0.2, s * H * 0.45 + 0.2, false); box(dark, -0.74, -0.6, cb.y0, cb.y0 + 0.62, s * H * 0.45 - 0.2, s * H * 0.45 + 0.2, false); }   // seats
+      box('#4b5058', fb.x0 + 0.2, cb.x0 - 0.02, fb.y1, fb.y1 + 0.3, -B * 0.34, B * 0.34, false); box(steel, fb.x0 + 0.3, cb.x0 - 0.12, fb.y1 + 0.3, fb.y1 + 0.36, -B * 0.22, B * 0.22, false);   // rear engine
+      for (const s of [-1, 1]) tube(cg, [fb.x1 - 0.15, fb.y0 + 0.1, s * B * 0.45], [fb.x1 + 0.03, fb.y0 + 0.36, s * B * 0.45], 0.03); tube(cg, [fb.x1 + 0.03, fb.y0 + 0.36, -B * 0.5], [fb.x1 + 0.03, fb.y0 + 0.36, B * 0.5], 0.03);
+      lamp('round', hx - 0.02, hb.y0 + 0.16, B * 0.42, 0.08); box(dark, top[0] + 1.06, top[0] + 1.16, top[1] + 0.02, top[1] + 0.1, -H * 0.8, H * 0.8, false); box('lamp', top[0] + 1.15, top[0] + 1.18, top[1] + 0.03, top[1] + 0.09, -H * 0.76, H * 0.76, false);
+      tail(fb.x0 + 0.06, fb.y1 + 0.1, H * 0.62, 0.07, 0.035);
+    } else if (style === 'truggy') {
+      const acc = pt.accent || dark, cg = '#d7dbe0', H = B * 0.8;
+      box(acc, hx - 0.02, hx + 0.014, hb.y0 + 0.02, hb.y0 + 0.13, -B * 0.5, B * 0.5, false); lamp('box', hx, hb.y0 + 0.17, B * 0.66, 0.16, 0.035);
+      prism(acc, [[hb.x0 + 0.3, hb.y1 - 0.015], [hx - 0.42, hb.y1 - 0.055], [hx - 0.42, hb.y1 - 0.03], [hb.x0 + 0.3, hb.y1 + 0.05]], -B * 0.3, B * 0.3);   // hood scoop
+      if (bb && bed) {                                                            // rear end: floor, half sides, tailgate, cage, spare, fuel cell
+        box(dark, bb.x0 + 0.03, bb.x1, bb.y0, bb.y0 + 0.05, -B * 0.95, B * 0.95, false); box(pt.bed || body, bb.x0, bb.x1, bb.y0, bb.y0 + 0.24, B - 0.05, B); box(pt.bed || body, bb.x0, bb.x0 + 0.05, bb.y0, bb.y0 + 0.3, -B, B, false);
+        for (const s of [-1, 1]) prism(trim, [[-wb - fw * 0.55, bb.y0 - 0.02], [-wb + fw, bb.y0 - 0.02], [-wb + fw - 0.12, bb.y0 + 0.08], [-wb - fw * 0.55 + 0.02, bb.y0 + 0.08]], s * B - (s < 0 ? 0.045 : 0.02), s * B + (s < 0 ? 0.02 : 0.045));
+        cage(cg, bed.points, H, 0.034); for (const s of [-1, 1]) tube(cg, [bb.x0, bb.y0 + 0.05, s * H], [bb.x1, bb.y1 - 0.02, s * H], 0.026);
+        put('#1a1a1c', new THREE.CylinderGeometry(r * 0.74, r * 0.74, 0.22, 16, 1).rotateZ(0.5).translate(lerp(bb.x0, bb.x1, 0.42), bb.y0 + 0.42, 0)); put(steel, new THREE.CylinderGeometry(r * 0.34, r * 0.34, 0.25, 12, 1).rotateZ(0.5).translate(lerp(bb.x0, bb.x1, 0.42), bb.y0 + 0.42, 0));
+        box(steel, bb.x1 - 0.3, bb.x1 - 0.06, bb.y0 + 0.05, bb.y0 + 0.32, -B * 0.4, B * 0.4, false);
+      }
+      box(dark, cb.x1 - 0.62, cb.x1 - 0.52, cb.y1, cb.y1 + 0.08, -B * 0.62, B * 0.62, false); box('lamp', cb.x1 - 0.53, cb.x1 - 0.505, cb.y1 + 0.015, cb.y1 + 0.068, -B * 0.58, B * 0.58, false);
+      tail(rx - 0.005, fb.y1 + 0.2, B * 0.8, 0.1, 0.05);
+    } else if (style === 'wedge') {
+      const acc = pt.accent || '#e6e6ec', sy = cb.y1 - 0.06, tx = fb.x0;
+      lamp('box', hx - 0.02, hb.y0 + 0.05, B * 0.64, 0.22, 0.026); box('tail', tx - 0.02, tx + 0.03, (bb ? bb.y0 : fb.y1) + 0.06, (bb ? bb.y0 : fb.y1) + 0.11, -B * 0.84, B * 0.84, false);
+      box(dark, fb.x1 - 0.2, fb.x1 + 0.05, fb.y0, fb.y0 + 0.035, -B * 0.96, B * 0.96, false);                                                      // splitter
+      for (const s of [-1, 1]) { box(body, tx + 0.16, tx + 0.36, (bb ? bb.y1 : fb.y1) - 0.1, sy, s * B * 0.74 - 0.02, s * B * 0.74 + 0.02, false); box(dark, -wb + fw, wb - fw, fb.y0 + 0.02, fb.y0 + 0.11, s * B - 0.03, s * B + 0.02, false); box(dark, cb.x0 + 0.06, cb.x0 + 0.5, cb.y0 + 0.1, cb.y0 + 0.24, s * (B + 0.004) - 0.006, s * (B + 0.004) + 0.006, false); }   // wing posts, sills, side intakes
+      prism(body, [[tx + 0.04, sy], [tx + 0.44, sy - 0.05], [tx + 0.44, sy - 0.015], [tx + 0.04, sy + 0.035]], -B * 0.96, B * 0.96);                // rear wing
+      if (bb) for (let i = 0; i < 4; i++) { const x = bb.x1 - 0.12 - i * 0.15, y = bb.y1 - 0.004 - i * 0.012; box(dark, x - 0.1, x, y, y + 0.02, -B * 0.5, B * 0.5, false); }   // engine louvres
+      prism(acc, [[cb.x1 + 0.1, hb.y1 - 0.02], [hx - 0.1, hb.y0 + 0.125], [hx - 0.1, hb.y0 + 0.137], [cb.x1 + 0.1, hb.y1 - 0.008]], -0.1, 0.1);     // nose stripe
+    }
+    const out = [];
+    for (const [c, A] of L) {
+      let n = 0; for (let i = 0; i < A.length; i += 2) n += A[i].length;
+      const p = new Float32Array(n), q = new Float32Array(n); let o = 0; for (let i = 0; i < A.length; i += 2) { p.set(A[i], o); q.set(A[i + 1], o); o += A[i].length; }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.BufferAttribute(q, 3));
+      out.push(new THREE.Mesh(g, c === 'lamp' ? lampM : c === 'tail' ? tailM : new THREE.MeshLambertMaterial({ color: lin(c), emissive: c === glass ? lin('#0a1218') : 0x000000 })));
+    }
+    return out;
   }
   _extrude(pts, hw) {
     const s = new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], p[1])));
@@ -1703,7 +1788,7 @@ export class RendererGL {
         const [p, d] = this._pipe();
         c.copy(SMOKEC).lerp(GREYC, 0.5).lerp(SOOTC, so);                // thin grey haze, a little denser with the revs; soot black when bogged
         if (this.stutter) this.stutter.first('fx', 'smoke');
-        while (acc[4] >= 1) { acc[4] -= 1; const s = (0.9 + 3.4 * k) * (0.7 + 0.6 * rnd()), u = rnd() * 0.06 * Math.abs(v.vx || 0); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, (v.vx || 0) * 0.5 + d.x * s, (v.vy || 0) * 0.5 + d.y * s + (rnd() - 0.5) * 0.15, d.z * s + (rnd() - 0.5) * 0.2, c, 0.14 + 0.1 * k + 0.42 * so, 1 + 0.8 * rnd() + 0.5 * so, 0.13 + 0.08 * rnd() + 0.015 * Math.abs(v.vx || 0) + 0.06 * so, 0.65 + 0.35 * so); }
+        while (acc[4] >= 1) { acc[4] -= 1; const s = (0.9 + 3.4 * k) * (0.7 + 0.6 * rnd()), u = rnd() * 0.06 * Math.abs(v.vx || 0); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, (v.vx || 0) * 0.5 + d.x * s, (v.vy || 0) * 0.5 + d.y * s + (rnd() - 0.5) * 0.15, d.z * s + (rnd() - 0.5) * 0.2, c, 0.14 + 0.1 * k + 0.3 * so, 1 + 0.8 * rnd() + 0.5 * so, 0.13 + 0.08 * rnd() + 0.015 * Math.abs(v.vx || 0) + 0.06 * so, 0.65 + 0.35 * so); }
       }
     }
   }

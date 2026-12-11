@@ -7,7 +7,8 @@ Files: `engine/trail.js` (`TRAIL`), `engine/vehicle.js` (`DEFAULT_STEER`, per tr
 - Yaw rate lags the bicycle rate by `yawLag` 0.15 s (`yawRate`).
 - The heading turns about the REAR axle (`_rearLx`: z += −xr·Δsin yaw): rear tyres track inside, never swing out into walls/boulders.
 - z' = vx·tan yaw, no z clamp.
-- Held input = wheel angle held. Released = wheels ease to STRAIGHT only (`caster` 3.5 /s exp, ≤ `release`·`rack` rad/s, never past 0).
+- Rate limit: `rack` 1.4 rad/s = centre to full lock in ~0.4 s, × `rackStill` 0.75 standing (~0.53 s, gone by 1.5 m/s), × 0.85 in 4WD; moves from the first step (no lag, no smoothing). Test 'steering rate'.
+- Held input = wheel angle held. Released = wheels ease to STRAIGHT only (`caster` 3.5 /s exp, ≤ `release` 0.95·`rack` rad/s, never past 0).
 - Released steering KEEPS the heading: no yaw self-centring (user decision; a released lane change keeps drifting until steered back). Tests steer actively to hold a line. Test 'steering holds its angle'.
 - Parked + released = wheels keep their angle.
 - Each wheel (lx, lz = ±halfTrack) sits at its rotated (x, z); joint anchors slide lx(cos−1) − lz·sin along chassis x (left side leads turning right → angled log/ledge hits). Wheel z picks surfaces + its lane.

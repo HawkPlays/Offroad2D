@@ -125,6 +125,46 @@ function popCut(a, b, out) {
   let pk = 0; for (let k = 0; k < n; k++) { x[k] *= Math.min(1, k / i) * (k > n - o ? Math.cos((k - n + o) / o * Math.PI / 2) ** 2 : 1); pk = Math.max(pk, Math.abs(x[k])); }
   encode(x.map(v => v * 0.9 / pk), out); console.log(out, `${((b - a) * 1000).toFixed(0)} ms, rms ${(20 * Math.log10(rmsOf(x) * 0.9 / pk)).toFixed(1)} dB`);
 }
+/** Tyre loops (audio.js CRUNCH / SCRUB): out: [src, a, b, opt]. Each is ONE clean uncut stretch of a take (varying takes give several variants, never
+ *  mixed together), slow level drift (> 0.8 s) evened out within +-8 dB so the crunch itself stays, stray clicks limited, then the wrap crossfaded
+ *  120 ms. lp / hp Hz (steep): the rock roll has whistling tones at 17-20 kHz (recorder artefacts) -> lp 7 kHz; its rumble sits < 200 Hz, where a phone
+ *  plays nothing -> `grit` saturates it into the mids. */
+const TT = 'terrain/tyres/';
+export const TYRES = {
+  [TT + 'roll_rock_a.ogg']: [TT + 'rock_roll_steer.ogg', 0.13, 3.05, { lp: 7000, hp: 60, grit: 3 }],
+  [TT + 'roll_rock_b.ogg']: [TT + 'rock_stopped_steer.ogg', 0.15, 1.98, { lp: 9000, hp: 80 }],
+  [TT + 'roll_gravel_a.ogg']: [TT + 'gravel_roll_steer.ogg', 1.14, 3.4, { hp: 80 }],
+  [TT + 'roll_gravel_b.ogg']: [TT + 'gravel_stopped_steer.ogg', 1.75, 5.5, { hp: 80 }],
+  [TT + 'roll_mud_a.ogg']: [TT + 'mud_roll_steer.ogg', 0.3, 4.4, { hp: 50 }],
+  [TT + 'roll_mud_b.ogg']: [TT + 'mud_roll_steer.ogg', 5.0, 10.1, { hp: 50 }],
+  [TT + 'roll_dirt_a.ogg']: [TT + 'dirt_stopped_steer.ogg', 1.9, 4.05, { hp: 80, lp: 6000 }],
+  [TT + 'scrub_rock.ogg']: [TT + 'rock_stopped_steer.ogg', 0.5, 1.98, { hp: 80, lp: 10000 }],
+  [TT + 'scrub_gravel.ogg']: [TT + 'gravel_stopped_steer.ogg', 0.15, 5.5, { hp: 80 }],
+  [TT + 'scrub_mud_a.ogg']: [TT + 'mud_stopped_steer.ogg', 0.2, 6.4, { hp: 50 }],
+  [TT + 'scrub_mud_b.ogg']: [TT + 'mud_stopped_steer2.ogg', 0.2, 9.8, { hp: 50 }],
+  [TT + 'scrub_dirt.ogg']: [TT + 'dirt_stopped_steer.ogg', 0.3, 4.05, { hp: 80 }],
+};
+/** RBJ biquad, run n times. */
+function filt(x, type, f, n = 1, q = 0.707) {
+  const w = 2 * Math.PI * f / SR, al = Math.sin(w) / 2 / q, c = Math.cos(w), s = type === 'lp' ? 1 - c : 1 + c, b = [s / 2, type === 'lp' ? s : -s, s / 2], a0 = 1 + al;
+  for (; n > 0; n--) { let x1 = 0, x2 = 0, y1 = 0, y2 = 0; x = x.map(v => { const y = (b[0] * v + b[1] * x1 + b[2] * x2 + 2 * c * y1 - (1 - al) * y2) / a0; x2 = x1; x1 = v; y2 = y1; y1 = y; return y; }); }
+  return x;
+}
+function tyreCut(src, a, b, o, out) {
+  const X = Math.round(0.12 * SR), s0 = Math.round(a * SR), n = Math.round((b - a) * SR);
+  let x = decode(SFX + src).slice(s0 - X, s0 + n);                         // X of pre-roll before a: faded into the tail
+  if (x.length < n + X) throw new Error(`${out}: needs ${X / SR} s before a`);
+  if (o.hp) x = filt(x, 'hp', o.hp, 2); if (o.lp) x = filt(x, 'lp', o.lp, 4);
+  const W = Math.round(0.4 * SR), N = x.length, E = new Float64Array(N + 1), all = rmsOf(x); for (let i = 0; i < N; i++) E[i + 1] = E[i] + x[i] * x[i];
+  x = x.map((v, i) => { const p = Math.max(0, i - W), q = Math.min(N, i + W); return v * Math.max(0.4, Math.min(2.5, all / Math.sqrt((E[q] - E[p]) / (q - p) + 1e-12))); });
+  if (o.grit) { const k = o.grit / (rmsOf(x) * 3), lo = x, d = filt(x.map(v => Math.tanh(v * k) / k), 'hp', 220, 1); x = lo.map((v, i) => 0.5 * v + 1.6 * d[i]); if (o.lp) x = filt(x, 'lp', o.lp, 2); }
+  const y = x.slice(X);
+  let c = 0, p = 0, q = 0; for (let i = 0; i < X; i++) { const u = y[n - X + i], v = x[i]; c += u * v; p += u * u; q += v * v; } c /= Math.sqrt(p * q + 1e-12);
+  for (let i = 0; i < X; i++) { const [g, h] = xfGain((i + 0.5) / X, c); y[n - X + i] = y[n - X + i] * g + x[i] * h; }
+  const R = rmsOf(y), g = 0.07 / R; for (let i = 0; i < n; i++) y[i] *= g;             // -23 dB rms; transients over 0.45 eased (a lone click would repeat every loop)
+  for (let i = 0; i < n; i++) { const m = Math.abs(y[i]); if (m > 0.45) y[i] = Math.sign(y[i]) * (0.45 + 0.2 * Math.tanh((m - 0.45) / 0.2)); }
+  encode(y, out); let pk = 0; for (const v of y) pk = Math.max(pk, Math.abs(v)); console.log(out, `${(n / SR).toFixed(2)} s, rms ${(20 * Math.log10(rmsOf(y))).toFixed(1)} dB, peak ${pk.toFixed(2)}`);
+}
 const rmsOf = (y, i0 = 0, i1 = y.length) => { let e = 0; for (let i = i0; i < i1; i++) e += y[i] * y[i]; return Math.sqrt(e / Math.max(1, i1 - i0)); };
 const limit = y => { for (let i = 0; i < y.length; i++) { const v = y[i], m = Math.abs(v); if (m > 0.7) y[i] = Math.sign(v) * (0.7 + 0.28 * Math.tanh((m - 0.7) / 0.28)); } return y; };
 function encode(y, out) {
@@ -219,6 +259,7 @@ else if (cmd === 'build') {
   for (const [out, [src, a, b, o]] of Object.entries(MAP)) if (out.includes(only)) { meta[out] = cut(src, a, b, out, o); console.log(out, JSON.stringify(meta[out])); }
   mkdirSync(SFX + 'engine/pops', { recursive: true });
   for (const [out, r] of Object.entries(POPS)) if (out.includes(only)) popCut(...r, out);
+  for (const [out, r] of Object.entries(TYRES)) if (out.includes(only)) tyreCut(...r, out);
   for (const [out, r] of Object.entries(LEVEL)) if (out.includes(only)) level(...r, out);
   writeFileSync(J, JSON.stringify(meta, null, 1) + '\n');
 }
