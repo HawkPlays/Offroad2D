@@ -723,13 +723,13 @@ export class RendererGL {
   _sceneTick(v, dt) {
     const t = this.t, W = TUNING.render.gl.water;
     for (const m of [this._wMat, this._wFace]) if (m) m.userData.water.uT.value = t;
+    if (this._wMat) this._wMat.userData.water.uSky.value.copy(this.hemi.color).multiplyScalar(this.hemi.intensity);   // sky light colour for the reflection
     if (this._wMat) {                                                  // ripple rings round the tyres in the water (stronger when moving)
       const R = this._wMat.userData.water.uRip.value, wd = v && v.wade, sp = v ? Math.hypot(v.vx || 0, v.vy || 0) : 0;
       for (let i = 0; i < 4; i++) {
         const o = v && v.wheels && v.wheels[i], d = wd && o ? wd.depth[i] || 0 : 0, k = d > 0.03 ? Math.min(1, 0.25 + sp * 0.35) * Math.min(1, d / 0.2) : 0;
         if (o) { R[i].x = o.x; R[i].y = o.z ?? 0; } R[i].z += (k - R[i].z) * Math.min(1, dt * 4);
       }
-      if (this._applyWaterEnv) this._applyWaterEnv();
     }
     for (const F of this.flags || []) waveFlag(F.m.geometry, t, F.ph);
     for (const C of this._cpObjs || []) {
@@ -746,13 +746,6 @@ export class RendererGL {
       U.uWet.value.x = U.uWet.value.y > 0.5 ? Math.max(U.uWet.value.x, ly) : ly; U.uWet.value.y = 1;
     } else U.uWet.value.y = Math.max(0, U.uWet.value.y - dry);
     for (let a = 0; a < 2; a++) { const T2 = K.wetT[a].uWet.value, inW = wd && (wd.depth[2 * a] > 0.03 || wd.depth[2 * a + 1] > 0.03); T2.y = inW ? 1 : Math.max(0, T2.y - dry); T2.x = 99; K.wetT[a].uRootInv.value.copy(U.uRootInv.value); }
-  }
-  /** Water reflections: the atmosphere env map on the water (like the rims). */
-  _applyWaterEnv() {
-    const ck = this.atmoName + (this.art ? '|art' : '');
-    if (!this.gl || this._wEnvOn === ck) return;
-    this._wEnvOn = ck; const e = this._env(this.atmoName);
-    for (const m of [this._wMat, this._wFace]) if (m) { m.envMap = e; m.envMapIntensity = TUNING.render.gl.water.env; m.needsUpdate = true; }
   }
   /** SPOTTER inset (renderer.js spotter.js on a 2D overlay canvas above the GL view; same box / modes as 2.5D). The overlay's
    *  data side is a renderer.js instance (level, ground, colours, rig shape), never drawn itself. */

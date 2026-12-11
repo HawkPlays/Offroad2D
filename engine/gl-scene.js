@@ -38,7 +38,7 @@ export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
   return { top, face, wet };
 }
 
-const waterPars = () => `uniform float uT; uniform sampler2D uNrm; uniform float uHasN; uniform vec4 uRip[4]; uniform vec3 uShal; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uFace;
+const waterPars = () => `uniform float uT; uniform sampler2D uNrm; uniform float uHasN; uniform vec4 uRip[4]; uniform vec3 uShal; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uFace; uniform vec3 uSky; vec3 wNw = vec3(0.0, 1.0, 0.0);
 varying float vWd; varying vec3 vWp;
 float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float wNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -52,9 +52,9 @@ float wSwell(vec2 p) { return wNoise(p * ${(1 / TUNING.render.gl.water.swellL).t
  *  it (uRip xyzw = x, z, strength, -), glossy. face: the near wall (darker, no foam). */
 export function waterMaterial(nrm, face = false) {
   const W = TUNING.render.gl.water;
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: W.rough, metalness: 0, transparent: true, depthWrite: false, side: face ? THREE.DoubleSide : THREE.FrontSide });
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: W.rough, metalness: 0, envMapIntensity: 0, transparent: true, depthWrite: false, side: face ? THREE.DoubleSide : THREE.FrontSide });
   const U = { uT: { value: 0 }, uNrm: { value: nrm || null }, uHasN: { value: nrm ? 1 : 0 }, uRip: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) },
-    uShal: { value: lin(W.shallow) }, uDeep: { value: lin(W.deep) }, uFoam: { value: lin(W.foam) }, uFace: { value: face ? 1 : 0 } };
+    uShal: { value: lin(W.shallow) }, uSky: { value: new THREE.Color(0.5, 0.55, 0.6) }, uDeep: { value: lin(W.deep) }, uFoam: { value: lin(W.foam) }, uFace: { value: face ? 1 : 0 } };
   m.userData.water = U;
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
@@ -78,9 +78,14 @@ export function waterMaterial(nrm, face = false) {
     vec2 n1 = uHasN > 0.5 ? texture2D(uNrm, vWp.xz * ${(1 / W.nTile).toFixed(4)} + vec2(uT * 0.012, uT * 0.007)).xy * 2.0 - 1.0 : vec2(0.0);
     vec2 g = sw + n1 * ${W.nStr.toFixed(3)};
     for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = max(1e-3, length(d)); g += d / r * uRip[i].z * cos(r * 9.0 - uT * 5.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)) * 0.25; }
-    normal = normalize((viewMatrix * vec4(normalize(vec3(-g.x, 1.0, -g.y)), 0.0)).xyz);
+    wNw = normalize(vec3(-g.x, 1.0, -g.y)); normal = normalize((viewMatrix * vec4(wNw, 0.0)).xyz);
   }`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.6, foam);');
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.6, foam);')
+      // sky reflection: the oblique 2.5D camera looks horizontally (every pixel 'grazing' for three's Fresnel), so Schlick runs
+      // against a virtual view 35° down toward the camera side: faint looking down, brighter where a ripple tilts toward grazing
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  if (uFace < 0.5) { float cv = clamp(dot(wNw, vec3(0.0, 0.5736, 0.8192)), 0.0, 1.0), fr = 0.02 + 0.98 * pow(1.0 - cv, 5.0);
+    totalEmissiveRadiance += uSky * fr * (1.0 - foam) * ${W.env.toFixed(3)}; }`);
   };
   m.customProgramCacheKey = () => 'o2d-water';
   return m;
