@@ -19,6 +19,7 @@ import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttr
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
+const UP3 = new THREE.Vector3(0, 1, 0);
 /** How dusty a surface is (haze, grit) 0..1: bare rock / wood hardly give any, wet ground none. */
 export const dustOf = n => (/mud|bog|clay|slick|swamp|ford|water|river|wet|ice|snow/.test(n || '') ? [0, 0] : /wood|log|plank|bridge/.test(n || '') ? [0.04, 0] : /scree|gravel/.test(n || '') ? [0.6, 1]
   : /rock|stone|boulder|granite|slab/.test(n || '') ? [0.12, 0.2] : /grass/.test(n || '') ? [0.35, 0.5] : [1, 0.7]);
@@ -847,10 +848,26 @@ export class RendererGL {
     const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
     const mats = { frame: pt.frame || '#2a2d33', hood: pt.body || '#d4622b', cab: pt.body || '#d4622b', bed: pt.bed || pt.body || '#b9531f' };
     const box = {};
-    for (const s of shape.shapes) {
-      const b = box[s.kind] || (box[s.kind] = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity });
-      for (const p of s.points) { b.x0 = Math.min(b.x0, p[0]); b.x1 = Math.max(b.x1, p[0]); b.y0 = Math.min(b.y0, p[1]); b.y1 = Math.max(b.y1, p[1]); }
-      const hw = s.kind === 'frame' ? F : B, geo = this._extrude(s.points, hw);
+    // wheel arches: the upper outlines are cut round each tyre at full bump (Rw = r + 5 cm), as high as the panel above allows, so a compressed
+    // wheel moves up INTO an arch and not through the body side; a dark inner well closes the tunnel between the two tyres of an axle
+    const SH = shape.shapes.map(s => { if (s.kind !== 'bed' || lk.style !== 'jeep') return s; const mx = Math.max(...s.points.map(p => p[0])); return { ...s, points: s.points.map(p => (p[0] > mx - 1e-6 ? [p[0] + 0.14, p[1]] : p)), draw: 0.004 }; });   // the bed runs a little under the cab's slanted back: no V gap (4 mm narrower: no flicker)
+    const panels = SH.filter(s => s.kind !== 'frame' && !tube.has(s.kind)), Rw = r + 0.05, topAt = x => { let t = -Infinity; for (const s of panels) for (let i = 0; i < s.points.length; i++) { const a = s.points[i], b = s.points[(i + 1) % s.points.length];
+      if (Math.abs(a[0] - b[0]) > 1e-6 && x >= Math.min(a[0], b[0]) - 1e-6 && x <= Math.max(a[0], b[0]) + 1e-6) t = Math.max(t, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])); } return t; };
+    const arches = (shape.axles || []).map(a => { let yc = a.y1; for (let u = -0.8; u <= 0.801; u += 0.2) { const t = topAt(a.x + u * Rw); if (t > -Infinity) yc = Math.min(yc, t - 0.09 - Rw * Math.sqrt(1 - u * u)); } return { x: a.x, yc }; });
+    const archY = x => { let y = -Infinity; for (const a of arches) { const d = Math.abs(x - a.x); if (d < Rw) y = Math.max(y, a.yc + Math.sqrt(Rw * Rw - d * d)); } return y; };
+    const cut = pts => {                                               // an outline with its flat bottom edge replaced by the arches over it
+      const y0 = Math.min(...pts.map(p => p[1])), n = pts.length, k = pts.findIndex((p, i) => Math.abs(p[1] - y0) < 1e-6 && Math.abs(pts[(i + 1) % n][1] - y0) < 1e-6);
+      if (k < 0) return pts;
+      const a = pts[k], b = pts[(k + 1) % n], X = [a[0], b[0]], lo = Math.min(a[0], b[0]), hi = Math.max(a[0], b[0]);
+      for (const w of arches) for (let i = 0; i <= 14; i++) { const x = w.x - Rw * Math.cos(Math.PI * i / 14); for (const q of i === 0 ? [x - 1e-4, x + 1e-4] : i === 14 ? [x - 1e-4, x + 1e-4] : [x]) if (q > lo + 1e-3 && q < hi - 1e-3) X.push(q); }
+      X.sort((p, q) => (a[0] < b[0] ? p - q : q - p));
+      const low = X.map(x => [x, Math.max(y0, archY(x))]), rest = []; for (let i = 2; i < n; i++) rest.push(pts[(k + i) % n]);
+      return [...low, ...rest];
+    };
+    for (const [si, s0] of shape.shapes.entries()) {
+      const s = SH[si], b = box[s.kind] || (box[s.kind] = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity });
+      for (const p of s0.points) { b.x0 = Math.min(b.x0, p[0]); b.x1 = Math.max(b.x1, p[0]); b.y0 = Math.min(b.y0, p[1]); b.y1 = Math.max(b.y1, p[1]); }
+      const hw = s.kind === 'frame' ? F : B - (s.draw || 0), geo = this._extrude(s.kind === 'frame' ? s.points : cut(s.points), hw);
       if (!tube.has(s.kind)) body.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: lin(mats[s.kind] || pt.body || '#c06030'), flatShading: true })));
     }
     const cab = shape.shapes.find(s => s.kind === 'cab');
@@ -862,7 +879,7 @@ export class RendererGL {
     const fb = box.frame || { x0: -2, x1: 2, y0: -0.2, y1: 0.3 }, hb = box.hood || fb, cb = box.cab || fb;
     // lamps: emissive headlight blocks + red tail lights; one spot light (the headlight beam)
     const lampM = new THREE.MeshBasicMaterial({ color: lin('#fff2c4') }), tailM = new THREE.MeshBasicMaterial({ color: lin('#ff3020') });
-    const PR = this._rigParts(shape, { fb, hb, cb, bb: box.bed || null, B, F, r, pt, style: lk.style || 'truck', cab, bed: shape.shapes.find(s => s.kind === 'bed'), lampM, tailM }); for (const m of PR) body.add(m);
+    const PR = this._rigParts(shape, { fb, hb, cb, bb: box.bed || null, B, F, r, pt, style: lk.style || 'truck', cab, bed: shape.shapes.find(s => s.kind === 'bed'), lampM, tailM, arches, Rw, cut, zi: h - tw / 2 - 0.06 }); for (const m of PR) body.add(m);
     const front = Math.max(fb.x1, hb.x1), ly = clamp(hb.y0 + 0.12, fb.y0, hb.y1);
     const G = TUNING.render.gl, spot = new THREE.SpotLight(0xfff0d0, 0, G.lampDist, G.lampAngle, 0.55, 1.2);
     spot.position.set(front, ly, 0); spot.target.position.set(front + 10, ly - 1.6, 0); body.add(spot, spot.target);
@@ -919,7 +936,7 @@ export class RendererGL {
     this.scene.add(root);
     if (!this.truckBlob) { this.truckBlob = this._blob(12, 6, TUNING.render.gl.blobTruck, this.scene); }
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(6, 4, TUNING.render.gl.blobTyre, this.scene));
-    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front };
+    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
     RC.set(key, { truck: this.truck, mats: tyreMats });
   }
   /** Start screen: build every rig once (geometry, tyre lug sampling, materials + env map, GPU programs + texture uploads into a
@@ -981,7 +998,7 @@ export class RendererGL {
   /** Placeholder details on top of the physics outlines (the 3D models will replace the whole body group, swapBody): per style glass, flares,
    *  bumpers, lights, cage / rear end. Everything stays within a few cm of the physics boxes. One merged mesh per colour (few draw calls).
    *  Chassis frame: x forward, y up, z right; B = half body width (tyre outer face), r = tyre radius, wheels at x = +-wheelbase / 2. */
-  _rigParts(shape, { fb, hb, cb, bb, B, F, r, pt, style, cab, bed, lampM, tailM }) {
+  _rigParts(shape, { fb, hb, cb, bb, B, F, r, pt, style, cab, bed, lampM, tailM, arches, Rw, cut, zi }) {
     const L = new Map(), wb = (shape.wheelbase || 2.6) / 2, trim = pt.trim || '#2a2b2f', dark = '#17181b', glass = '#1b2730', steel = '#8d939b', body = pt.body || '#c06030';
     const put = (c, g) => { const a = g.index ? g.toNonIndexed() : g; (L.get(c) || L.set(c, []).get(c)).push(a.attributes.position.array, a.attributes.normal.array); };
     const box = (c, x0, x1, y0, y1, z0, z1, both = true) => { for (const s of both && z0 > -z1 + 1e-6 ? [1, -1] : [1]) put(c, new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, s * (z0 + z1) / 2)); };
@@ -994,12 +1011,18 @@ export class RendererGL {
     const pane = (c, p, q, a, b, hw) => { const dx = q[0] - p[0], dy = q[1] - p[1], n = Math.hypot(dx, dy), nx = dy / n * 0.012, ny = -dx / n * 0.012, at = u => [p[0] + dx * u, p[1] + dy * u], P = at(a), Q = at(b);
       prism(c, [[P[0] - nx, P[1] - ny], [Q[0] - nx, Q[1] - ny], [Q[0] + nx, Q[1] + ny], [P[0] + nx, P[1] + ny]], -hw, hw); };
     const noseY = hb.y1 - 0.02, hx = hb.x1, rx = bb ? bb.x0 : fb.x0, tailTop = bb ? bb.y1 : cb.y0;
-    // fender flares over the four tyres + a sill between them
-    const fl = style === 'wedge' ? body : trim, fy = fb.y1 - 0.02, fw = r * 1.08;
-    for (const sx of [1, -1]) if (!(style === 'buggy' || (style === 'truggy' && sx < 0))) {
-      const x = sx * wb, e = Math.min(x + fw, fb.x1 - 0.02), w = Math.max(x - fw, fb.x0 + 0.02);
-      prism(fl, [[w, fy], [e, fy], [e - 0.12, fy + 0.1], [w + 0.12, fy + 0.1]], B - 0.02, B + 0.045); prism(fl, [[w, fy], [e, fy], [e - 0.12, fy + 0.1], [w + 0.12, fy + 0.1]], -B - 0.045, -B + 0.02);
-    }
+    // wheel arches: dark inner well between the tyres, flare band round the opening on both sides
+    const fl = style === 'wedge' ? body : trim, fy = fb.y1, fw = r * 1.08;
+    const band = (c, a) => { const t0 = a.yc >= fy ? 0 : Math.asin(Math.min(0.95, (fy - a.yc) / Rw)), O = [], I = []; if (a.yc > fy) { O.push([a.x + Rw + 0.055, fy]); I.push([a.x + Rw, fy]); }
+      for (let i = 0; i <= 12; i++) { const t = t0 + (Math.PI - 2 * t0) * i / 12; O.push([a.x + (Rw + 0.055) * Math.cos(t), a.yc + (Rw + 0.055) * Math.sin(t)]); I.push([a.x + Rw * Math.cos(t), a.yc + Rw * Math.sin(t)]); }
+      if (a.yc > fy) { O.push([a.x - Rw - 0.055, fy]); I.push([a.x - Rw, fy]); }
+      for (const p of [...O, ...I]) p[0] = Math.max(fb.x0 + 0.01, Math.min(fb.x1 - 0.01, p[0]));
+      const P = [...O, ...I.reverse()]; prism(c, P, B - 0.02, B + 0.04); prism(c, P, -B - 0.04, -B + 0.02); };
+    for (const a of arches) { const front = a.x > 0; if (style === 'buggy' && !front) continue;
+      if (!(style === 'truggy' && !front)) { const R = Rw + 0.012, W = [[Math.max(a.x - R, fb.x0 + 0.06), fy - 0.03], [Math.min(a.x + R, fb.x1 - 0.1), fy - 0.03]];   // inner well: the arch, filled, between the tyres
+        for (let i = 0; i <= 10; i++) { const t = Math.PI * i / 10, y = a.yc + R * Math.sin(t); if (y > fy - 0.02) W.push([Math.max(fb.x0 + 0.06, Math.min(fb.x1 - 0.1, a.x + R * Math.cos(t))), y]); }
+        prism(dark, W, -zi, zi); }
+      if (style !== 'buggy') band(fl, a); }
     // front + rear bumper
     const by = fb.y0 + 0.08, bt = by + (style === 'bogger' ? 0.24 : 0.17);
     const bc = style === 'wedge' || style === 'truggy' ? dark : trim;
@@ -1014,24 +1037,23 @@ export class RendererGL {
     const lamp = (kind, x, y, z, a, b) => { for (const s of [-1, 1]) kind === 'round' ? (disc(dark, x - 0.02, y, s * z, a * 1.2, 0.06), disc('lamp', x + 0.012, y, s * z, a, 0.04)) : box('lamp', x - 0.03, x + 0.03, y - b, y + b, s * z - a, s * z + a, false); };
     const tail = (x, y, z, a, b) => { for (const s of [-1, 1]) box('tail', x - 0.02, x + 0.03, y - b, y + b, s * z - a, s * z + a, false); };
     if (style === 'jeep') {
-      box(dark, hx - 0.03, hx + 0.01, hb.y0 + 0.03, noseY - 0.03, -B * 0.42, B * 0.42, false); for (let i = -3; i <= 3; i++) box(body, hx - 0.02, hx + 0.02, hb.y0 + 0.03, noseY - 0.03, i * B * 0.12 - 0.02, i * B * 0.12 + 0.02, false);
+      box(dark, hx - 0.03, hx + 0.01, hb.y0 + 0.03, noseY - 0.03, -B * 0.42, B * 0.42, false); for (let i = -3; i <= 3; i++) box(body, hx - 0.02, hx + 0.02, hb.y0 + 0.025, noseY - 0.024, i * B * 0.12 - 0.02, i * B * 0.12 + 0.02, false);
       lamp('round', hx, hb.y0 + 0.17, B * 0.62, 0.09); tail(rx, tailTop - 0.12, B * 0.84, 0.06, 0.09);
       disc('#1a1a1c', rx - 0.06, hb.y0 + 0.28, 0, r * 0.72, 0.16); disc(steel, rx - 0.15, hb.y0 + 0.28, 0, r * 0.34, 0.03);           // spare on the tailgate
       const ry = cb.y1 + 0.09, a = cb.x0 + 0.1, b = cb.x1 - 0.45; for (const s of [-1, 1]) { tube(dark, [a, ry, s * B * 0.78], [b, ry, s * B * 0.78], 0.02); for (const x of [a, b]) tube(dark, [x, cb.y1, s * B * 0.78], [x, ry, s * B * 0.78], 0.016); }
       for (let i = 0; i <= 4; i++) { const x = lerp(a, b, i / 4); tube(dark, [x, ry, -B * 0.78], [x, ry, B * 0.78], 0.016); }                  // roof rack
-      for (const s of [-1, 1]) tube(dark, [-wb + fw + 0.05, fb.y0 + 0.02, s * B * 0.94], [wb - fw - 0.05, fb.y0 + 0.02, s * B * 0.94], 0.035);   // rock sliders
     } else if (style === 'bogger') {
-      box(dark, hx - 0.03, hx + 0.012, hb.y0 + 0.05, noseY - 0.04, -B * 0.5, B * 0.5, false); for (let i = 0; i < 3; i++) box(steel, hx - 0.02, hx + 0.02, hb.y0 + 0.09 + i * 0.1, hb.y0 + 0.12 + i * 0.1, -B * 0.5, B * 0.5, false);
+      box(dark, hx - 0.03, hx + 0.012, hb.y0 + 0.05, noseY - 0.04, -B * 0.5, B * 0.5, false); for (let i = 0; i < 3; i++) box(steel, hx - 0.02, hx + 0.02, hb.y0 + 0.09 + i * 0.1, hb.y0 + 0.12 + i * 0.1, -B * 0.485, B * 0.485, false);
       lamp('box', hx, hb.y0 + 0.2, B * 0.72, 0.11, 0.08); tail(rx, tailTop - 0.14, B * 0.86, 0.06, 0.11);
-      for (const s of [-1, 1]) { const x = cb.x0 - 0.09; tube(steel, [x, fb.y1, s * B * 0.5], [x, cb.y1 + 0.3, s * B * 0.5], 0.055); }                  // twin stacks behind the cab
+      for (const s of [-1, 1]) { const x = cb.x0 - 0.09; tube(steel, [x, fb.y1 + 0.03, s * B * 0.5], [x, cb.y1 + 0.3, s * B * 0.5], 0.055); }                  // twin stacks behind the cab
       box(dark, cb.x1 - 0.62, cb.x1 - 0.48, cb.y1, cb.y1 + 0.13, -B * 0.7, B * 0.7, false); for (let i = 0; i < 4; i++) disc('lamp', cb.x1 - 0.47, cb.y1 + 0.065, (i - 1.5) * B * 0.36, 0.05, 0.03);
       if (bb) { box(dark, bb.x0 + 0.08, bb.x1 - 0.2, bb.y1 - 0.02, bb.y1 + 0.006, -B * 0.86, B * 0.86, false); for (const s of [-1, 1]) { tube(trim, [bb.x0 + 0.06, bb.y1 + 0.1, s * B * 0.95], [bb.x1 - 0.2, bb.y1 + 0.1, s * B * 0.95], 0.03); for (const x of [bb.x0 + 0.1, (bb.x0 + bb.x1) / 2, bb.x1 - 0.24]) tube(trim, [x, bb.y1 - 0.02, s * B * 0.95], [x, bb.y1 + 0.1, s * B * 0.95], 0.022); } }   // open bed + rails
     } else if (style === 'buggy') {
-      const C = cab ? cab.points : [], cg = '#c9ced6', H = B * 0.74; if (C.length) cage(cg, C, H, 0.032);
+      const C = cab ? cab.points : [], cg = '#c9ced6', H = zi + 0.02; if (C.length) cage(cg, C, H, 0.032);
       const top = C.reduce((m, p) => (p[1] > m[1] + 1e-6 || (Math.abs(p[1] - m[1]) < 1e-6 && p[0] < m[0]) ? p : m), [0, -9]);
       for (const s of [-1, 1]) { tube(cg, [top[0], top[1], s * H], [fb.x0 + 0.08, fb.y1 + 0.12, s * H * 0.8], 0.032); tube(cg, [fb.x0 + 0.08, fb.y1 + 0.12, s * H * 0.8], [fb.x0 + 0.08, fb.y0 + 0.3, s * H * 0.8], 0.032); }   // rear stays
       tube(cg, [fb.x0 + 0.08, fb.y1 + 0.12, -H * 0.8], [fb.x0 + 0.08, fb.y1 + 0.12, H * 0.8], 0.032);
-      box(body, cb.x0 + 0.1, cb.x1, cb.y0, cb.y0 + 0.17, H - 0.03, H + 0.02);                                                   // door panels
+      box(body, cb.x0 + 0.1, cb.x1 - 0.02, cb.y0 + 0.01, cb.y0 + 0.19, H - 0.02, H + 0.045);                                                   // door panels
       for (const s of [-1, 1]) { box(dark, -0.62, -0.1, cb.y0, cb.y0 + 0.14, s * H * 0.45 - 0.2, s * H * 0.45 + 0.2, false); box(dark, -0.74, -0.6, cb.y0, cb.y0 + 0.62, s * H * 0.45 - 0.2, s * H * 0.45 + 0.2, false); }   // seats
       box('#4b5058', fb.x0 + 0.2, cb.x0 - 0.02, fb.y1, fb.y1 + 0.3, -B * 0.34, B * 0.34, false); box(steel, fb.x0 + 0.3, cb.x0 - 0.12, fb.y1 + 0.3, fb.y1 + 0.36, -B * 0.22, B * 0.22, false);   // rear engine
       for (const s of [-1, 1]) tube(cg, [fb.x1 - 0.15, fb.y0 + 0.1, s * B * 0.45], [fb.x1 + 0.03, fb.y0 + 0.36, s * B * 0.45], 0.03); tube(cg, [fb.x1 + 0.03, fb.y0 + 0.36, -B * 0.5], [fb.x1 + 0.03, fb.y0 + 0.36, B * 0.5], 0.03);
@@ -1042,19 +1064,20 @@ export class RendererGL {
       box(acc, hx - 0.02, hx + 0.014, hb.y0 + 0.02, hb.y0 + 0.13, -B * 0.5, B * 0.5, false); lamp('box', hx, hb.y0 + 0.17, B * 0.66, 0.16, 0.035);
       prism(acc, [[hb.x0 + 0.3, hb.y1 - 0.015], [hx - 0.42, hb.y1 - 0.055], [hx - 0.42, hb.y1 - 0.03], [hb.x0 + 0.3, hb.y1 + 0.05]], -B * 0.3, B * 0.3);   // hood scoop
       if (bb && bed) {                                                            // rear end: floor, half sides, tailgate, cage, spare, fuel cell
-        box(dark, bb.x0 + 0.03, bb.x1, bb.y0, bb.y0 + 0.05, -B * 0.95, B * 0.95, false); box(pt.bed || body, bb.x0, bb.x1, bb.y0, bb.y0 + 0.24, B - 0.05, B); box(pt.bed || body, bb.x0, bb.x0 + 0.05, bb.y0, bb.y0 + 0.3, -B, B, false);
-        for (const s of [-1, 1]) prism(trim, [[-wb - fw * 0.55, bb.y0 - 0.02], [-wb + fw, bb.y0 - 0.02], [-wb + fw - 0.12, bb.y0 + 0.08], [-wb - fw * 0.55 + 0.02, bb.y0 + 0.08]], s * B - (s < 0 ? 0.045 : 0.02), s * B + (s < 0 ? 0.02 : 0.045));
-        cage(cg, bed.points, H, 0.034); for (const s of [-1, 1]) tube(cg, [bb.x0, bb.y0 + 0.05, s * H], [bb.x1, bb.y1 - 0.02, s * H], 0.026);
+        box(dark, bb.x0 + 0.06, bb.x1 - 0.01, bb.y0 + 0.01, bb.y0 + 0.06, -zi, zi, false); const side = cut([[bb.x0, bb.y0], [bb.x1, bb.y0], [bb.x1, bb.y0 + 0.36], [bb.x0, bb.y0 + 0.36]]); prism(pt.bed || body, side, B - 0.05, B); prism(pt.bed || body, side, -B, -B + 0.05); box(pt.bed || body, bb.x0, bb.x0 + 0.05, bb.y0 + 0.004, bb.y0 + 0.33, -B + 0.05, B - 0.05, false);
+        const ch = B - 0.07, T = bed.points.filter(p => p[1] > bb.y0 + 0.2).sort((p, q) => p[0] - q[0]), e0 = [T[0][0] + 0.04, T[0][1]], e1 = [T[T.length - 1][0] - 0.04, T[T.length - 1][1]], lo = bb.y0 + 0.34;   // cage stands on the bed sides, clear of the tyres
+        for (const s of [-1, 1]) { tube(cg, [...e0, s * ch], [...e1, s * ch], 0.034); tube(cg, [e0[0], lo, s * ch], [...e0, s * ch], 0.034); tube(cg, [e1[0], lo, s * ch], [...e1, s * ch], 0.034); tube(cg, [e0[0], lo, s * ch], [...e1, s * ch], 0.026); }
+        for (const e of [e0, e1]) tube(cg, [...e, -ch], [...e, ch], 0.034);
         put('#1a1a1c', new THREE.CylinderGeometry(r * 0.74, r * 0.74, 0.22, 16, 1).rotateZ(0.5).translate(lerp(bb.x0, bb.x1, 0.42), bb.y0 + 0.42, 0)); put(steel, new THREE.CylinderGeometry(r * 0.34, r * 0.34, 0.25, 12, 1).rotateZ(0.5).translate(lerp(bb.x0, bb.x1, 0.42), bb.y0 + 0.42, 0));
         box(steel, bb.x1 - 0.3, bb.x1 - 0.06, bb.y0 + 0.05, bb.y0 + 0.32, -B * 0.4, B * 0.4, false);
       }
       box(dark, cb.x1 - 0.62, cb.x1 - 0.52, cb.y1, cb.y1 + 0.08, -B * 0.62, B * 0.62, false); box('lamp', cb.x1 - 0.53, cb.x1 - 0.505, cb.y1 + 0.015, cb.y1 + 0.068, -B * 0.58, B * 0.58, false);
-      tail(rx - 0.005, fb.y1 + 0.2, B * 0.8, 0.1, 0.05);
+      tail(rx - 0.005, fb.y1 + 0.22, B * 0.8, 0.1, 0.05);
     } else if (style === 'wedge') {
       const acc = pt.accent || '#e6e6ec', sy = cb.y1 - 0.06, tx = fb.x0;
       lamp('box', hx - 0.02, hb.y0 + 0.05, B * 0.64, 0.22, 0.026); box('tail', tx - 0.02, tx + 0.03, (bb ? bb.y0 : fb.y1) + 0.06, (bb ? bb.y0 : fb.y1) + 0.11, -B * 0.84, B * 0.84, false);
       box(dark, fb.x1 - 0.2, fb.x1 + 0.05, fb.y0, fb.y0 + 0.035, -B * 0.96, B * 0.96, false);                                                      // splitter
-      for (const s of [-1, 1]) { box(body, tx + 0.16, tx + 0.36, (bb ? bb.y1 : fb.y1) - 0.1, sy, s * B * 0.74 - 0.02, s * B * 0.74 + 0.02, false); box(dark, -wb + fw, wb - fw, fb.y0 + 0.02, fb.y0 + 0.11, s * B - 0.03, s * B + 0.02, false); box(dark, cb.x0 + 0.06, cb.x0 + 0.5, cb.y0 + 0.1, cb.y0 + 0.24, s * (B + 0.004) - 0.006, s * (B + 0.004) + 0.006, false); }   // wing posts, sills, side intakes
+      for (const s of [-1, 1]) { box(body, tx + 0.16, tx + 0.36, (bb ? bb.y1 : fb.y1) - 0.1, sy, s * B * 0.74 - 0.02, s * B * 0.74 + 0.02, false); box(dark, -0.78, -0.36, cb.y0 + 0.02, cb.y0 + 0.11, s * B - 0.01, s * B + 0.016, false); }   // wing posts, side intakes
       prism(body, [[tx + 0.04, sy], [tx + 0.44, sy - 0.05], [tx + 0.44, sy - 0.015], [tx + 0.04, sy + 0.035]], -B * 0.96, B * 0.96);                // rear wing
       if (bb) for (let i = 0; i < 4; i++) { const x = bb.x1 - 0.12 - i * 0.15, y = bb.y1 - 0.004 - i * 0.012; box(dark, x - 0.1, x, y, y + 0.02, -B * 0.5, B * 0.5, false); }   // engine louvres
       prism(acc, [[cb.x1 + 0.1, hb.y1 - 0.02], [hx - 0.1, hb.y0 + 0.125], [hx - 0.1, hb.y0 + 0.137], [cb.x1 + 0.1, hb.y1 - 0.008]], -0.1, 0.1);     // nose stripe
@@ -1090,6 +1113,11 @@ export class RendererGL {
     root.updateMatrixWorld(true);
     const inv = this._inv || (this._inv = new THREE.Matrix4()), H = this._H || (this._H = new THREE.Vector3());
     inv.copy(root.matrixWorld).invert();
+    if (v.roll || v.rollDy) {                                        // tipping / falling over the edge: the state's hubs + mounts are planar (they know no
+      // edge roll), so they are taken in the frame BEFORE the roll and then roll with the truck (else the body rolled into its own wheels, 40 cm at 45°)
+      const U = this._unroll || (this._unroll = new THREE.Object3D()); U.position.set(v.x, v.y, v.z || 0); U.rotation.set(0, -(v.yaw || 0), 0, 'YXZ'); U.quaternion.multiply(q.setFromRotationMatrix(M)); U.updateMatrixWorld(true);
+      inv.copy(U.matrixWorld).invert();
+    }
     const hl = this._hl || (this._hl = [0, 0]), ml = this._ml || (this._ml = [0, 0]);
     for (let i = 0; i < K.wheels.length && i < v.wheels.length; i++) {
       const o = v.wheels[i], w = K.wheels[i];
@@ -1102,9 +1130,13 @@ export class RendererGL {
       H.set(o.mountX, o.mountY, o.z).applyMatrix4(inv); ml[0] = H.x; ml[1] = H.y;   // damper mount in the chassis frame
       const inb = -Math.sign(o.lz || 1), kz = inb * (K.tw / 2 + 0.06);
       w.userData.kn.position.set(0, 0, kz);
-      const s = K.shocks[i], dx = hl[0] - ml[0], dy = hl[1] - ml[1], L = Math.hypot(dx, dy) || 1e-3, lz = o.lz * 0.78;
-      s.position.set((hl[0] + ml[0]) / 2, (hl[1] + ml[1]) / 2, lz); s.scale.set(0.028, L, 0.028); s.rotation.set(0, 0, Math.atan2(-dx, dy));
-      K.coils[i].position.set((hl[0] * 0.7 + ml[0] * 1.3) / 2, (hl[1] * 0.7 + ml[1] * 1.3) / 2, lz); K.coils[i].scale.set(1, L * 0.62, 1); K.coils[i].rotation.copy(s.rotation);
+      // spring + damper: the upper mount belongs to the sprung BODY (it leans, dips and twists with it) and sits >= 13 cm under the panel above;
+      // left in the chassis frame the body leaned down past it and the spring stood out of the hood
+      const s = K.shocks[i], lz = o.lz * 0.78, top = K.skin(ml[0]), M3 = this._m3 || (this._m3 = new THREE.Vector3()), D3 = this._d3v || (this._d3v = new THREE.Vector3()), Q3 = this._q3 || (this._q3 = new THREE.Quaternion());
+      M3.set(ml[0], top > -1e3 ? Math.min(ml[1], top - 0.13) : ml[1], lz).applyEuler(K.body.rotation);
+      D3.set(M3.x - hl[0], M3.y - hl[1], M3.z - lz); const L = Math.max(0.05, D3.length()); D3.divideScalar(L); Q3.setFromUnitVectors(UP3, D3);
+      s.position.set((hl[0] + M3.x) / 2, (hl[1] + M3.y) / 2, (lz + M3.z) / 2); s.scale.set(0.028, L, 0.028); s.quaternion.copy(Q3);
+      K.coils[i].position.set(hl[0] * 0.35 + M3.x * 0.65, hl[1] * 0.35 + M3.y * 0.65, lz * 0.35 + M3.z * 0.65); K.coils[i].scale.set(1, L * 0.62, 1); K.coils[i].quaternion.copy(Q3);
       // link: frame pivot (world -> chassis frame) to the axle just inboard of the hub
       H.set(o.linkX ?? o.mountX, o.linkY ?? o.mountY, o.z).applyMatrix4(inv);
       this._seg(K.links[i], H.x, H.y, o.lz * 0.7, w.position.x, w.position.y, w.position.z + kz, 0.035);

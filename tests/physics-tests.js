@@ -3121,6 +3121,18 @@ test('gl lint: dust wake (dustWake) -- a moving truck carries, squeezes out and 
   check('reversing: mirrored', W(2.2, 0.3, 0, { ...w, vx: -8 }, 0.5, o) && o[0] < 0);
   check('crawl, above, beside, far behind: untouched', !W(0, 0.3, 0, { ...w, vx: 0.9 }, 0.5, o) && !W(0, 2, 0, w, 0.5, o) && !W(0, 0.3, 2, w, 0.5, o) && !W(-5, 0.3, 0, w, 0.5, o));
 });
+test('webgl rig (headless): tipping / falling over the edge the wheels and springs roll WITH the body (never through it); spring tops stay under the panels while the body leans', ['render', 'smoke'], check => {
+  const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop }, bad = [];
+  for (const [id, cfg] of Object.entries(VEHICLES)) {
+    const phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, lv.spawn), G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
+    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look }); run(phys, 1);
+    const v0 = car.getState(), K = G.truck, V = G.camera.position.clone(); G._poseTruck(v0); const y0 = K.wheels.map(w => w.position.y);
+    G._poseTruck({ ...v0, roll: 0.8, rollDy: -0.2, falling: true }); const d = Math.max(...K.wheels.map((w, i) => Math.abs(w.position.y - y0[i]))); if (d > 0.01) bad.push(`${id}: hub moves ${n2(d)} m against the rolled body`);
+    for (const r of [-0.2, 0, 0.2]) { G._poseTruck({ ...v0, bodyRoll: r }); K.body.updateMatrixWorld(true); const inv = K.body.matrixWorld.clone().invert(); let w = -9;
+      for (const c of K.coils) { const p = c.geometry.attributes.position; for (let i = 0; i < p.count; i += 7) { V.fromBufferAttribute(p, i).applyMatrix4(c.matrixWorld).applyMatrix4(inv); const t = K.skin(V.x); if (t > -1e3) w = Math.max(w, V.y - t); } } if (w > -0.02) bad.push(`${id}: spring ${n2(w)} m from the panel top at body roll ${r}`); }
+  }
+  check('every rig', !bad.length, bad.join('; '));
+});
 test('webgl particles (headless): sizes are metres (point size = m x px per m, not raw px), a backfire spits flame + smoke behind the body, ticks only smoke', ['render', 'smoke'], check => {
   const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {

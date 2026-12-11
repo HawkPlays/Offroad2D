@@ -1902,6 +1902,7 @@ export class Vehicle {
       shapes: c.chassis.shapes.map(s => ({ kind: s.kind, points: s.points })),
       wheelRadius: c.wheels.radius,
       halfTrack: this.halfTrack, tyreWidth: this.tyreWidth, wheelbase: this.wheelbase,
+      axles: c.axles.map((a, i) => ({ x: a.mount[0], y0: a.mount[1], y1: a.mount[1] + this.axleInfo[i].travel })),   // hub height at full droop / full bump (drawn wheel arches)
       winchMount: c.winch.mount,
       redlineRpm: c.engine.redlineRpm,
     };
