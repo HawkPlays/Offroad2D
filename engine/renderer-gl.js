@@ -183,6 +183,20 @@ class Pool {
     }
     return n;
   }
+  /** Smoke blown at the ground (nose-up truck, the pipe points down): the puff stops on it (centre `lift` x its size above), what it had
+   *  into the ground turns into a spread along it (`spread`, every way, per-puff random), the rest keeps `keep`; it swells by
+   *  the hit and lies there until its buoyancy lifts it. No extra puffs: same pool, same life. Past the trail rim there is no ground. */
+  _pool(i, o, gy, floor, K) {
+    const P = this.p, V = this.v, pen = gy + K.lift * this.s[i] - P[o + 1];
+    if (pen <= 0 || Math.abs(P[o + 2]) > (this.rim ?? 2.85)) return;
+    const m = (floor(P[o] + 0.15) - floor(P[o] - 0.15)) / 0.3, ny = 1 / Math.sqrt(1 + m * m), nx = -m * ny;   // ground normal (steep: pushed out sideways, never popped up a cliff)
+    P[o] += nx * pen * ny; P[o + 1] += ny * pen * ny;
+    const vn = V[o] * nx + V[o + 1] * ny; if (vn >= 0) return;
+    const hit = -vn, R = this.q[2 * i], a = 6.2832 * ((R * 7.31) % 1), s = hit > 0.3 ? K.spread * hit * (0.4 + 0.8 * ((R * 13.7) % 1)) : 0;
+    const vt = (V[o] * ny - V[o + 1] * nx) * (s ? K.keep : 1) + s * Math.cos(a);
+    V[o] = vt * ny; V[o + 1] = -vt * nx; V[o + 2] = V[o + 2] * (s ? K.keep : 1) + s * Math.sin(a);
+    if (s) this.gr[i] += Math.min(K.growMax, K.grow * hit);
+  }
   _step(dt, floor) {
     const P = this.p, V = this.v, k = Math.exp(-this.drag * dt), W = this.wisp, kg = W ? Math.exp(-W.calm * dt) : 1, kc = Math.exp(-0.35 * dt), T0 = (this.clock += dt);
     for (let i = 0; i < this.n;) {
@@ -200,7 +214,8 @@ class Pool {
       this.q[2 * i + 1] = age / this.T[i];
       P[o] += V[o] * dt; P[o + 1] += V[o + 1] * dt; P[o + 2] += V[o + 2] * dt;
       const gy = floor(P[o]);
-      if (P[o + 1] < gy) { P[o + 1] = gy; V[o + 1] = 0; V[o] *= 0.5; V[o + 2] *= 0.5; }
+      if (W && W.pool) this._pool(i, o, gy, floor, W.pool);
+      else if (P[o + 1] < gy) { P[o + 1] = gy; V[o + 1] = 0; V[o] *= 0.5; V[o + 2] *= 0.5; }
       const u = this.life[i] / this.T[i]; this.s[i] += this.gr[i] * dt;
       this.c[4 * i + 3] = this.a0[i] * Math.min(1, u * (W && !solid ? 1.6 : 2.5)) * (W && !solid ? Math.min(1, age / W.fade) : 1);
       i++;
@@ -413,7 +428,7 @@ export class RendererGL {
     this.tex = noiseTex(); this.soft = softTex();
     const G = TUNING.render.gl;
     this.dust = new Pool(G.fx, G.dust, wispTex(), -9.8, 1.5, 0.05, false, { ramp: 1, turb: 0.35, calm: 0.8, fade: 0.3, near: 0.9 });   // haze + grit / mud clumps (ballistic)
-    this.smoke = new Pool(Math.round(G.fx / 2), G.smoke, wispTex(), 0, 2.2, 1.15, false, { ramp: 0.9, turb: 1.5, calm: 0.9, fade: 0.03 });
+    this.smoke = new Pool(Math.round(G.fx / 2), G.smoke, wispTex(), 0, 2.2, 1.15, false, { ramp: 0.9, turb: 1.5, calm: 0.9, fade: 0.03, near: 0.5, pool: { lift: 0.3, spread: 0.7, keep: 0.8, grow: 0.22, growMax: 0.8 } });
     this.flame = new Pool(80, 0.2, this.soft, 0, 5, 0, true);            // backfire flames + their glow (additive)
     this.world = new THREE.Group(); this.scene.add(this.world);
     this.scene.add(this.dust.obj, this.smoke.obj, this.flame.obj);
@@ -935,7 +950,7 @@ export class RendererGL {
       root.add(l, s, c); links.push(l); shocks.push(s); coils.push(c);
     }
     // exhaust outlet (chassis frame): behind the cab above the roof, or a tail pipe just BEHIND the body (inside it the body hides the smoke)
-    let stack = { x: cb.x0 - 0.09, y: cb.y1 + 0.3, z: B * 0.5 };   // = the Bogger's drawn stacks
+    let stack = { x: cb.x0 - 0.09, y: cb.y1 + 0.3, z: B * 0.5, twin: true };   // = the Bogger's drawn stacks, one each side (z and -z): both smoke
     if (lk.style && lk.style !== 'truck' && lk.style !== 'bogger') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
     const hood = { x: lerp(hb.x0, hb.x1, 0.6), y: hb.y1 + 0.05, z: 0 };     // overheat steam
     root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
@@ -1258,7 +1273,7 @@ export class RendererGL {
         const w = this._wake || (this._wake = {}), r = this.truck.r || 0.5; w.x = v.x; w.y = Infinity; for (const o of v.wheels) w.y = Math.min(w.y, o.y - r); w.z = v.z || 0; w.vx = v.vx || 0; w.vz = v.vz || 0; w.L = 1.9; w.B = this.truck.B + 0.3; w.H = 1.6;
         this._stirred = this.dust.stir(dt, w);
       }
-      this.dust.step(dt, floor); this.smoke.step(dt, () => -1e9); this.flame.step(dt, () => -1e9);
+      this.dust.step(dt, floor); this.smoke.rim = this.terrain.trail.rim; this.smoke.step(dt, x => this.terrain.gy(x)); this.flame.step(dt, () => -1e9);
     }
     // sun (directional: only its direction matters) follows the truck
     // sun: direction per atmosphere, shadow box centred on the view (half span ≥ half the view width), rim light from behind
@@ -1752,17 +1767,17 @@ export class RendererGL {
       B.rails.count = r; B.rails.instanceMatrix.needsUpdate = true;
     }
   }
-  /** Exhaust outlet in the world: [point, unit direction it blows (backwards)]. */
-  _pipe() {
+  /** Exhaust outlet in the world: [point, unit direction it blows (backwards)]. Twin stacks: side 1 = right, -1 = left. */
+  _pipe(side = 1) {
     const K = this.truck, m = K.root.matrixWorld, e = m.elements;
-    return [new THREE.Vector3(K.stack.x, K.stack.y, K.stack.z).applyMatrix4(m), new THREE.Vector3(-e[0], -e[1], -e[2]).normalize()];
+    return [new THREE.Vector3(K.stack.x, K.stack.y, K.stack.twin ? side * K.stack.z : K.stack.z).applyMatrix4(m), new THREE.Vector3(-e[0], -e[1], -e[2]).normalize()];
   }
   /** Backfire (glue: audio.onPop), k 0..1: drawn with the next frame. */
   pop(k) { (this._pops || (this._pops = [])).push(k); }
   /** A spit of flame out of the pipe (blue root, white-yellow core, orange tongues) + its glow on the dark (stronger at night) + a wisp of
    *  smoke; light ticks (k < 0.3) only smoke. */
   _popFx(k, v, c) {
-    const [p, d] = this._pipe(), F = this.flame, vx = v.vx || 0, vy = v.vy || 0, night = this.atmo ? this.atmo.night || 0 : 0;
+    const [p, d] = this._pipe(this._popSide = -(this._popSide || -1)), F = this.flame, vx = v.vx || 0, vy = v.vy || 0, night = this.atmo ? this.atmo.night || 0 : 0;
     if (k >= 0.3) {
       F.spawn(p.x, p.y, p.z, vx, vy, 0, c.set('#ff9a3c'), (0.12 + 0.4 * night) * k, 0.12, 1.2 + 1.6 * k);
       F.spawn(p.x, p.y, p.z, vx + d.x, vy + d.y, d.z, c.set('#5f7cff'), 0.45, 0.06, 0.16);
@@ -1809,8 +1824,8 @@ export class RendererGL {
       }
     }
     if (this._catchPuff > 0 && this.truck) {                          // engine just caught: one thick puff out of the pipe
-      const [p, d] = this._pipe();
-      for (let i = 0; i < this._catchPuff; i++) { const s = 0.8 + rnd() * rnd() * 6.5, u = rnd() * 0.08;
+      const L = [this._pipe(1), this._pipe(-1)];
+      for (let i = 0; i < this._catchPuff; i++) { const [p, d] = L[i & 1], s = 0.8 + rnd() * rnd() * 6.5, u = rnd() * 0.08;
         this.smoke.spawn(p.x + d.x * u * s, p.y, p.z, (v.vx || 0) * 0.3 + d.x * s, d.y * s + (rnd() - 0.45) * 0.5, d.z * s + (rnd() - 0.4) * 0.6, c.copy(SMOKEC).lerp(GREYC, 0.45 + 0.35 * rnd()), 0.34, 1.1 + rnd() * 1.4, 0.24 + rnd() * 0.22, 1.1); }
     }
     this._catchPuff = 0;
@@ -1823,12 +1838,12 @@ export class RendererGL {
     if (v.engineOn && this.truck) {
       const red = (this.shape && this.shape.redlineRpm) || 3000, k = clamp((v.rpm || 0) / red, 0, 1);
       const so = this._soot = (this._soot || 0) + (sootOf(v, red) - (this._soot || 0)) * Math.min(1, dt / 0.3);   // black only when floored + bogged (fx.js sootOf)
-      acc[4] += dt * (5 + 30 * k * k + 22 * so);
+      acc[4] += dt * (5 + 30 * k * k + 22 * so) * (this.truck.stack.twin ? 1.4 : 1);   // twin stacks share the puffs (x 1.4, not 2: each a bit thinner)
       if (acc[4] >= 1) {
-        const [p, d] = this._pipe();
+        const L = [this._pipe(1), this._pipe(-1)];
         c.copy(SMOKEC).lerp(GREYC, 0.5).lerp(SOOTC, so);                // thin grey haze, a little denser with the revs; soot black when bogged
         if (this.stutter) this.stutter.first('fx', 'smoke');
-        while (acc[4] >= 1) { acc[4] -= 1; const s = (0.9 + 3.4 * k) * (0.7 + 0.6 * rnd()), u = rnd() * 0.06 * Math.abs(v.vx || 0); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, (v.vx || 0) * 0.5 + d.x * s, (v.vy || 0) * 0.5 + d.y * s + (rnd() - 0.5) * 0.15, d.z * s + (rnd() - 0.5) * 0.2, c, 0.14 + 0.1 * k + 0.3 * so, 1 + 0.8 * rnd() + 0.5 * so, 0.13 + 0.08 * rnd() + 0.015 * Math.abs(v.vx || 0) + 0.06 * so, 0.65 + 0.35 * so); }
+        while (acc[4] >= 1) { acc[4] -= 1; const [p, d] = L[this._side = 1 - (this._side || 0)], s = (0.9 + 3.4 * k) * (0.7 + 0.6 * rnd()), u = rnd() * 0.06 * Math.abs(v.vx || 0); this.smoke.spawn(p.x + d.x * u, p.y, p.z + d.z * u, (v.vx || 0) * 0.5 + d.x * s, (v.vy || 0) * 0.5 + d.y * s + (rnd() - 0.5) * 0.15, d.z * s + (rnd() - 0.5) * 0.2, c, 0.14 + 0.1 * k + 0.3 * so, 1 + 0.8 * rnd() + 0.5 * so, 0.13 + 0.08 * rnd() + 0.015 * Math.abs(v.vx || 0) + 0.06 * so, 0.65 + 0.35 * so); }
       }
     }
   }

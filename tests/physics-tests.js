@@ -3179,6 +3179,29 @@ test('webgl rig (headless): tipping / falling over the edge the wheels and sprin
   }
   check('every rig', !bad.length, bad.join('; '));
 });
+test('webgl smoke pool (headless): nose up 35 deg on the flat the exhaust never goes into the ground -- it spreads both ways along it, then rises; no more puffs than level (the Bogger\'s tall stacks stay clear)', ['render', 'smoke'], check => {
+  const lv = flat('rock'), cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
+  for (const id of Object.keys(VEHICLES)) {
+    const cfg = VEHICLES[id], phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, { x: 0, y: 0 }), N = {};
+    car.startEngine(); run(phys, 0.5);
+    for (const deg of [0, 35]) {
+      const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }); G.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+      const s = { ...car.getState(), angle: deg * Math.PI / 180, rpm: 0.8 * cfg.engine.redlineRpm, throttle: 0.8 }; s.y += 0.5 * Math.sin(s.angle) * 2; let low = 9, n = 0, zr = 0, up = 0, back = 0, fwd = 0;
+      for (let k = 0; k < 240; k++) { G.draw({ vehicle: s, dyn: phys.getDynamic(), dt: 1 / 60, cam: '2.5D' }); const S = G.smoke; n = Math.max(n, S.n); const px = G._pipe()[0].x;
+        for (let i = 0; i < S.n; i++) { low = Math.min(low, S.p[3 * i + 1] - G.terrain.gy(S.p[3 * i])); zr = Math.max(zr, Math.abs(S.p[3 * i + 2] - G._pipe()[0].z)); up = Math.max(up, S.p[3 * i + 1]); if (S.p[3 * i + 1] < 0.3) { back = Math.min(back, S.v[3 * i]); fwd = Math.max(fwd, S.v[3 * i]); } } }
+      N[deg] = n; check(`${id} ${deg} deg: no puff under the ground`, n > 5 && low > 0, `lowest ${n3(low)} m, ${n} puffs, side spread ${n2(zr)} m, top ${n2(up)} m, along ${n2(back)}..${n2(fwd)} m/s`);
+      if (deg && id !== 'crawler02') check(`${id}: spreads sideways (> 0.3 m) and lifts off again`, zr > 0.3 && up > 0.5, `${n2(zr)} ${n2(up)}`);
+    }
+    if (id === 'crawler02') {                                          // twin stacks: left and right both smoke, pop and puff
+      const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }); G.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+      const s = { ...car.getState(), rpm: 0.8 * cfg.engine.redlineRpm, throttle: 0.8 }, zc = s.z || 0, sides = P => [1, -1].map(q => { let n = 0; for (let i = 0; i < P.n; i++) if ((P.p[3 * i + 2] - zc) * q > 0.3) n++; return n; }), dr = () => G.draw({ vehicle: s, dyn: phys.getDynamic(), dt: 1 / 60, cam: '2.5D' });
+      for (let k = 0; k < 60; k++) dr(); const a = sides(G.smoke); G.pop(0.9); G.pop(0.9); dr(); const b = sides(G.flame);
+      check(`${id}: both stacks smoke evenly and backfire`, a[0] > 5 && Math.abs(a[0] - a[1]) <= 3 && b[0] >= 5 && b[1] >= 5, `smoke ${a} flame ${b}`);
+    }
+    check(`${id}: pooling adds no puffs (cap kept)`, N[35] <= N[0] * 1.15 + 2, `${N[0]} -> ${N[35]}`);
+  }
+});
+
 test('webgl particles (headless): sizes are metres (point size = m x px per m, not raw px), a backfire spits flame + smoke behind the body, ticks only smoke', ['render', 'smoke'], check => {
   const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {
