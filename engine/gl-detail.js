@@ -209,66 +209,36 @@ export function lumpStone(key, r, cz, rz, o = {}) {
 }
 
 // -- bridge parts -------------------------------------------------------------------------------------------------------------
-/** Bridge deck segment = one physics plank (local: x half hw along the deck, y half hh, z half W across the trail) drawn as
- *  real boards: nb boards across the trail (o.board ≈ 0.22 m wide along x, o.gap open seams), each a chamfered box (bevelled
- *  top edges catch the light: no 'flat paper'), slightly sunk / rocked / bowed per board (down only: the deck top never rises
- *  above the physics plank top hh), ragged ends (inward only), on two stringers under the seams (no sky through the gaps).
- *  Texture: each board takes ONE art board (o.seams = {off, n}: art board k spans off + k / n .. off + (k + 1) / n across the
- *  boards in texture units, o.tile m per texture), picked by seed, grain along z (o.vert: the art's boards run along v).
- *  Non-indexed, flat face normals. Variant `seed` = a different board pick / jitter (the bridge cycles a few variants). */
-export function boardsGeometry(hw, hh, W, o = {}) {
-  const S = (o.seed ?? 0) * 17 + 3, tile = o.tile || 2, SM = o.seams || { off: 0, n: 10 }, V = !!o.vert, gap = o.gap ?? 0.014, c = o.chamfer ?? 0.011;
-  const nb = Math.max(2, Math.round(2 * hw / (o.board || 0.22))), bw = 2 * hw / nb, bt = o.bt ?? Math.min(0.06, hh * 1.2);   // board thickness
-  const pos = [], guv = [], sh = [];
-  const tri = (a, b, d, ua, ub, ud, s) => { pos.push(...a, ...b, ...d); guv.push(...ua, ...ub, ...ud); sh.push(s, s, s); };
-  const quad = (a, b, d, e, ua, ub, ud, ue, s) => { tri(a, b, d, ua, ub, ud, s); tri(a, d, e, ua, ud, ue, s); };
-  for (let k = 0; k < nb; k++) {
-    const r = i => hash(S + k * 13.7, i), x0 = -hw + k * bw + gap / 2, x1 = -hw + (k + 1) * bw - gap / 2, xm = (x0 + x1) / 2, hb = (x1 - x0) / 2;
-    const sink = 0.001 + 0.004 * r(1), rock = (r(2) - 0.5) * 0.045, bow = 0.003 * r(3), za = -W + 0.04 * r(4), zb = W - 0.04 * r(5);
-    const shade = 0.82 + 0.22 * r(6), strip = Math.floor(r(7) * SM.n), u0 = r(8) * 7;
-    const ta = (SM.off + (strip + 0.14) / SM.n) * tile, tb = (SM.off + (strip + 0.86) / SM.n) * tile;   // across-board texture span (guv m), inside one art board
-    // board top at local (s across −hb..hb, z): rocked about its long axis + bowed (ends up = centre down), all below hh
-    const NZ = Math.max(4, Math.round((zb - za) / 0.35));
-    const topY = (sx, z) => { const t = (z - za) / (zb - za) * 2 - 1; return hh - sink - Math.abs(rock) * hb + rock * sx - bow * (1 - t * t); };
-    const uvT = (sx, z) => { const a = ta + (tb - ta) * (sx + hb) / (2 * hb), u = z + u0; return V ? [a, u] : [u, a]; };
-    const prof = [[-hb, null], [-hb + c, 0], [hb - c, 0], [hb, null]];  // top profile: chamfer, flat, chamfer (null = edge, c lower)
-    const yAt = (sx, z, edge) => topY(sx, z) - (edge ? c : 0);
-    const yb = hh - bt;
-    for (let j = 0; j < NZ; j++) {
-      const z0 = za + (zb - za) * j / NZ, z1 = za + (zb - za) * (j + 1) / NZ;
-      for (let q = 0; q < 3; q++) {
-        const [sa, ea] = prof[q], [sb, eb] = prof[q + 1], A = [xm + sa, yAt(sa, z0, ea === null), z0], B = [xm + sb, yAt(sb, z0, eb === null), z0], C = [xm + sb, yAt(sb, z1, eb === null), z1], D = [xm + sa, yAt(sa, z1, ea === null), z1];
-        quad(A, D, C, B, uvT(sa, z0), uvT(sa, z1), uvT(sb, z1), uvT(sb, z0), q === 1 ? shade : shade * 0.9);
-      }
-      // sides (x faces), from the chamfer edge down to the board bottom
-      for (const sd of [-1, 1]) {
-        const sx = sd * hb, A = [xm + sx, yAt(sx, z0, true), z0], B = [xm + sx, yb, z0], C = [xm + sx, yb, z1], D = [xm + sx, yAt(sx, z1, true), z1];
-        const ua = [z0 + u0, A[1]], ub = [z0 + u0, yb], uc = [z1 + u0, yb], ud = [z1 + u0, D[1]];
-        if (sd < 0) quad(A, B, C, D, ua, ub, uc, ud, shade * 0.55); else quad(A, D, C, B, ua, ud, uc, ub, shade * 0.55);
-      }
-      quad([x0, yb, z0], [x1, yb, z0], [x1, yb, z1], [x0, yb, z1], [x0, z0], [x1, z0], [x1, z1], [x0, z1], 0.35);   // underside
-    }
-    // end grain caps (z faces): the board's cross-section outline
-    for (const [z, sd] of [[za, -1], [zb, 1]]) {
-      const P = [[xm - hb, yb], [xm + hb, yb], [xm + hb, yAt(hb, z, true)], [xm + hb - c, yAt(hb - c, z, false)], [xm - hb + c, yAt(-hb + c, z, false)], [xm - hb, yAt(-hb, z, true)]];
-      for (let i = 1; i + 1 < P.length; i++) { const a = [P[0][0], P[0][1], z], b = [P[i][0], P[i][1], z], d = [P[i + 1][0], P[i + 1][1], z], ua = [P[0][0] + 3, P[0][1]], ub = [P[i][0] + 3, P[i][1]], ud = [P[i + 1][0] + 3, P[i + 1][1]];
-        if (sd > 0) tri(a, b, d, ua, ub, ud, shade * 0.5); else tri(a, d, b, ua, ud, ub, shade * 0.5); }
-    }
+/** Bridge deck plank slab (local: x along the plank, y up, z across; physics box half len hw x half thickness hh, deck half width W).
+ *  Top = boards laid across the trail (plank_h art: boards run along u -> u = z): the plank displacement only cuts board gaps
+ *  DOWN (≤ grooveM), never above the physics top (tyres drive on it). Sides / bottom: rougher. Subdivided for the grooves. */
+export function plankGeometry(hw, hh, W, o = {}) {
+  const D = o.disp, tile = o.tile || 2, groove = o.groove ?? 0.012, nx = Math.max(4, Math.round(hw * 2 / 0.05)), nz = Math.max(8, Math.round(W * 2 / 0.12));
+  const pos = [], guv = [], gw = [], sh = [], idx = [];
+  const lod = D ? D.lodFor(0.05, tile) : 0;
+  // top grid (x, z); boards across the trail: u = z (board length), v = x (boards side by side along the deck); o.vert = a pack
+  // whose boards run along v in the art (grey planks): u = x, v = z
+  const V = !!o.vert, at = (x, z) => (V ? D.at((x + 50) / tile, z / tile, lod) : D.at(z / tile, (x + 50) / tile, lod));
+  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+    const x = -hw + 2 * hw * i / nx, z = -W + 2 * W * j / nz;
+    let y = hh;
+    if (D) y -= groove * clamp(0.5 - at(x, z) * 2.2, 0, 1);   // light = board top, dark = gap (down only)
+    pos.push(x, y, z); if (V) guv.push(x, z); else guv.push(z, x); gw.push(0, 1); sh.push(1);
   }
-  // two stringers (along x) under the boards, inside the deck: the seams show timber, not the gorge
-  const yb = hh - bt, sy0 = -hh, sw = 0.06;
-  for (const zc of [-W * 0.62, W * 0.62]) {
-    const za = zc - sw, zb = zc + sw, X0 = -hw, X1 = hw;
-    quad([X0, yb, zb], [X0, sy0, zb], [X1, sy0, zb], [X1, yb, zb], [X0, yb], [X0, sy0], [X1, sy0], [X1, yb], 0.42);
-    quad([X1, yb, za], [X1, sy0, za], [X0, sy0, za], [X0, yb, za], [X1, yb], [X1, sy0], [X0, sy0], [X0, yb], 0.42);
-    quad([X0, yb, za], [X0, yb, zb], [X1, yb, zb], [X1, yb, za], [X0, za], [X0, zb], [X1, zb], [X1, za], 0.3);
-  }
-  const g = new THREE.BufferGeometry(), n = pos.length / 3;
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); groundAttrs(g, n);
-  g.attributes.guv.array.set(guv);
-  for (let k = 0; k < n; k++) { g.attributes.gcA.setXYZ(k, sh[k], sh[k], sh[k]); g.attributes.gcB.setXYZ(k, sh[k], sh[k], sh[k]); g.attributes.gw.setXY(k, 0, 1); }
-  g.computeVertexNormals(); g.computeBoundingSphere();
-  g.userData = { nb, bw, hh };
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
+  // sides + bottom: a plain box shell (shade darker), uv planar (z, y) / (x, y)
+  const box = (corners, uvf, s) => { const b = pos.length / 3; for (const c of corners) { pos.push(...c); guv.push(...uvf(c)); gw.push(0, 1); sh.push(s); } idx.push(b, b + 1, b + 2, b, b + 2, b + 3); };
+  const y0 = -hh, y1 = hh * (1 - 0.02);
+  box([[hw, y0, -W], [hw, y0, W], [hw, y1, W], [hw, y1, -W]], c => [c[2], c[1]], 0.62);
+  box([[-hw, y0, W], [-hw, y0, -W], [-hw, y1, -W], [-hw, y1, W]], c => [c[2], c[1]], 0.62);
+  box([[-hw, y0, W], [hw, y0, W], [hw, y1, W], [-hw, y1, W]], c => [c[0] + 3, c[1]], 0.5);    // near end grain
+  box([[hw, y0, -W], [-hw, y0, -W], [-hw, y1, -W], [hw, y1, -W]], c => [c[0], c[1]], 0.5);
+  box([[-hw, y0, -W], [hw, y0, -W], [hw, y0, W], [-hw, y0, W]], c => [c[2], c[0]], 0.45);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); groundAttrs(g, pos.length / 3);
+  g.attributes.guv.array.set(guv); g.attributes.gw.array.set(gw);
+  for (let k = 0; k < sh.length; k++) { g.attributes.gcA.setXYZ(k, sh[k], sh[k], sh[k]); g.attributes.gcB.setXYZ(k, sh[k], sh[k], sh[k]); }
+  g.setIndex(idx); g.computeVertexNormals(); g.computeBoundingSphere();
   return g;
 }
 /** Square timber post (local: centred, x half w, y half h, z half d): plank_v art, grain along the post (v = y). */

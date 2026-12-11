@@ -28,47 +28,18 @@ float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 *
 mat3 gTBN(vec3 p, vec3 N, vec2 uv) {                       // three's getTangentFrame (derivative TBN, no tangent attribute)
   vec3 q0 = dFdx(p), q1 = dFdy(p); vec2 st0 = dFdx(uv), st1 = dFdy(uv); N = normalize(N);
   vec3 q1p = cross(q1, N), q0p = cross(N, q0), T = q1p * st0.x + q0p * st1.x, B = q1p * st0.y + q0p * st1.y;
-  float det = max(dot(T, T), dot(B, B)); float s = det == 0.0 ? 0.0 : inversesqrt(det); return mat3(T * s, B * s, N); }
-// stochastic hex tiling (gStoch 1; Mikkelsen 2022): world uv on a triangle grid (cells ≈ 0.64 texture tile), each grid vertex
-// a random rotation + offset; a pixel blends its 3 vertices' samples (barycentric^5, luminance-weighted: the seams follow the
-// texture's own detail, no contrast loss). Gradients from the unrotated uv (no mip seams). Normal xy rotated back to uv space.
-uniform float gStoch;
-vec3 gHw; mat2 gHr[3]; vec2 gHo[3];
-vec2 gH2(vec2 p) { return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
-void gHexInit(vec2 p) {
-  vec2 sk = vec2(p.x - 0.57735027 * p.y, 1.15470054 * p.y) * 3.4641016;
-  vec2 id = floor(sk); vec3 t = vec3(fract(sk), 0.0); t.z = 1.0 - t.x - t.y;
-  float s = step(0.0, -t.z), s2 = 2.0 * s - 1.0;
-  gHw = vec3(-t.z * s2, s - t.y * s2, s - t.x * s2);
-  vec2 v0 = id + vec2(s), v1 = id + vec2(s, 1.0 - s), v2 = id + vec2(1.0 - s, s);
-  for (int i = 0; i < 3; i++) { vec2 v = i == 0 ? v0 : i == 1 ? v1 : v2, h = gH2(v); float a = h.x * 6.2831853, c = cos(a), sn = sin(a); gHr[i] = mat2(c, sn, -sn, c); gHo[i] = gH2(v + 17.31); }
-}
-vec4 gColH(sampler2D t, vec2 u) {                            // first (colour A) lookup: also fixes the final weights gHw
-  vec2 dx = dFdx(u), dy = dFdy(u); vec4 c0 = textureGrad(t, gHr[0] * u + gHo[0], gHr[0] * dx, gHr[0] * dy), c1 = textureGrad(t, gHr[1] * u + gHo[1], gHr[1] * dx, gHr[1] * dy), c2 = textureGrad(t, gHr[2] * u + gHo[2], gHr[2] * dx, gHr[2] * dy);
-  vec3 L = vec3(dot(c0.rgb, vec3(0.3, 0.6, 0.1)), dot(c1.rgb, vec3(0.3, 0.6, 0.1)), dot(c2.rgb, vec3(0.3, 0.6, 0.1)));
-  vec3 W = gHw * gHw; W = W * W * gHw * (0.35 + 1.3 * L); gHw = W / max(1e-5, W.x + W.y + W.z);
-  return c0 * gHw.x + c1 * gHw.y + c2 * gHw.z;
-}
-vec4 gTexH(sampler2D t, vec2 u) {                            // later colour lookups (class B): the weights of gColH
-  vec2 dx = dFdx(u), dy = dFdy(u);
-  return textureGrad(t, gHr[0] * u + gHo[0], gHr[0] * dx, gHr[0] * dy) * gHw.x + textureGrad(t, gHr[1] * u + gHo[1], gHr[1] * dx, gHr[1] * dy) * gHw.y + textureGrad(t, gHr[2] * u + gHo[2], gHr[2] * dx, gHr[2] * dy) * gHw.z;
-}
-vec4 gNrmH(sampler2D t, vec2 u) {                            // normal map (xy rotated back into the uv frame) + roughness (b)
-  vec2 dx = dFdx(u), dy = dFdy(u), xy = vec2(0.0); float b = 0.0;
-  for (int i = 0; i < 3; i++) { vec4 n = textureGrad(t, gHr[i] * u + gHo[i], gHr[i] * dx, gHr[i] * dy); float w = i == 0 ? gHw.x : i == 1 ? gHw.y : gHw.z; xy += w * (transpose(gHr[i]) * (n.xy * 2.0 - 1.0)); b += w * n.b; }
-  return vec4(xy * 0.5 + 0.5, b, 1.0);
-}`;
+  float det = max(dot(T, T), dot(B, B)); float s = det == 0.0 ? 0.0 : inversesqrt(det); return mat3(T * s, B * s, N); }`;
 // colour: class A / B texture x its tint (vertex), blended by the height-aware weight gB (vGw.x: 0 = A, 1 = B; the transition
 // edge follows the texture's light / dark detail + world noise, so a class change never reads as a straight line); macro =
 // low-frequency world noise (breaks the tile repeat); roughness = map x vGw.y (wet surfaces < 1); normal = blended map.
-const FRAG_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
-  if (gStoch > 0.5) { gHexInit(uA * 0.45); cA = gColH(gMapA, uA).rgb; cB = gTexH(gMapB, uB).rgb; } else { cA = texture2D(gMapA, uA).rgb; cB = texture2D(gMapB, uB).rgb; }
+const FRAG_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB;
+  vec3 cA = texture2D(gMapA, uA).rgb, cB = texture2D(gMapB, uB).rgb;
   float gB = vGw.x;
   if (gB > 0.001 && gB < 0.999) gB = clamp((gB - 0.5) * 1.3 + 0.5 + (dot(cB, vec3(0.3, 0.6, 0.1)) - dot(cA, vec3(0.3, 0.6, 0.1))) * 1.2
     + (gNoise(vGuv * 1.3) - 0.5) * 0.5 + (gNoise(vGuv * 4.1) - 0.5) * 0.2, 0.0, 1.0);
-  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gStoch * 1.1;
+  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro;
   diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
-const FRAG_ROUGH = `vec4 nA, nB; if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
+const FRAG_ROUGH = `vec4 nA = texture2D(gNrmA, uA), nB = texture2D(gNrmB, uB);
   float roughnessFactor = clamp(roughness * mix(nA.b, nB.b, gB) * vGw.y, 0.05, 1.0);`;
 const FRAG_NORMAL = `{ vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
   normal = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy))))); }`;
@@ -77,8 +48,8 @@ const FRAG_NORMAL = `{ vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
 // steps / blocks (a side zone's walls face z, and its x-facing ends rise inside one arc step). Where the mesh normal is steep
 // (|n.y| < 0.8 -> fully at < 0.5) colour, roughness and normal come from world projections instead: x-facing (z, y), z-facing
 // (x, y), blended by |n|^4; the trail top itself (flat / sloped) keeps the top uv (no extra texture reads there: branch).
-const STEEP_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
-  if (gStoch > 0.5) { gHexInit(uA * 0.45); cA = gColH(gMapA, uA).rgb; cB = gTexH(gMapB, uB).rgb; } else { cA = texture2D(gMapA, uA).rgb; cB = texture2D(gMapB, uB).rgb; }
+const STEEP_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB;
+  vec3 cA = texture2D(gMapA, uA).rgb, cB = texture2D(gMapB, uB).rgb;
   vec3 gN = normalize(vON); float gSt = 1.0 - smoothstep(0.5, 0.8, abs(gN.y));
   vec2 wbw = pow(abs(gN.xz) + 1e-3, vec2(4.0)); wbw /= wbw.x + wbw.y;
   vec2 uWX = vOP.zy, uWZ = vOP.xy;
@@ -89,10 +60,9 @@ const STEEP_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
   float gB = vGw.x;
   if (gB > 0.001 && gB < 0.999) gB = clamp((gB - 0.5) * 1.3 + 0.5 + (dot(cB, vec3(0.3, 0.6, 0.1)) - dot(cA, vec3(0.3, 0.6, 0.1))) * 1.2
     + (gNoise(vGuv * 1.3) - 0.5) * 0.5 + (gNoise(vGuv * 4.1) - 0.5) * 0.2, 0.0, 1.0);
-  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gStoch * 1.1;
+  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro;
   diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
-const STEEP_ROUGH = `vec4 nA, nB, nWX = vec4(0.5, 0.5, 1.0, 1.0), nWZ = nWX;
-  if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
+const STEEP_ROUGH = `vec4 nA = texture2D(gNrmA, uA), nB = texture2D(gNrmB, uB), nWX = vec4(0.5, 0.5, 1.0, 1.0), nWZ = nWX;
   if (gSt > 0.001) {
     nWX = mix(texture2D(gNrmA, uWX * gScA), texture2D(gNrmB, uWX * gScB), gB);
     nWZ = mix(texture2D(gNrmA, uWZ * gScA), texture2D(gNrmB, uWZ * gScB), gB);
@@ -138,8 +108,8 @@ const SUN_SHADOW = THREE.ShaderChunk.lights_fragment_begin.replace('directionalL
 export function groundMaterial(T, a, b, sa, sb, o = {}) {
   const m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, flatShading: !!o.flat });
   const U = { gMapA: { value: T[a].c }, gNrmA: { value: T[a].n }, gMapB: { value: T[b].c }, gNrmB: { value: T[b].n },
-    gScA: { value: 1 / sa }, gScB: { value: 1 / sb }, gNrmS: { value: o.normal ?? 1 }, gMacro: { value: o.macro ?? 0.22 }, gStoch: { value: 0 } };
-  m.userData.ground = U; m.userData.stochOK = !!o.stoch && !o.tri;   // stochastic tiling allowed (ground classes; never planks / bark: their grain has a direction)
+    gScA: { value: 1 / sa }, gScB: { value: 1 / sb }, gNrmS: { value: o.normal ?? 1 }, gMacro: { value: o.macro ?? 0.22 } };
+  m.userData.ground = U;
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
     const T3 = !!o.tri, ST = !T3 && !!o.steep, OP = T3 || ST;          // OP: object-space position / normal varyings

@@ -22,9 +22,6 @@ export const TRAIL = { half: 1.15, soft: 1.0, edge: 1.9, bermW: 0.6, bermH: 0.22
  *  up and launch; a bare vertical face stopped it dead and grip let the tyre crawl straight up it (r7/r8 'jolts'). */
 /** Winch rope anchor row z (the drawn anchors sit just inside the far trail edge; the rope's straight plan-view line runs there). */
 export const ropeRowZ = T => -((T.rim ?? T.edge + T.bermW + 0.4) + 0.05) + TUNING.rope.rowIn;
-/** The rope's anchor END z: the anchor's ring (post eye bolt / tree-strap shackle), TUNING.rope.ring in front of the row
- *  toward the trail. The physics rope path, the winch angle cost and the drawn rope all end here. */
-export const ropeEndZ = T => ropeRowZ(T) + TUNING.rope.ring;
 
 /** Winch rope taut path, shared by the physics pull (physics Winch) and the drawn rope (GL ropePath): N + 1 samples on the
  *  straight mount -> anchor line (u = 0..1); the upper convex hull of the end heights (my, ay) + the tops under the line
