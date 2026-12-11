@@ -38,11 +38,13 @@ export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
   return { top, face, wet };
 }
 
-const WATER_PARS = `uniform float uT; uniform sampler2D uNrm; uniform float uHasN; uniform vec4 uRip[4]; uniform vec3 uShal; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uFace;
+const waterPars = () => `uniform float uT; uniform sampler2D uNrm; uniform float uHasN; uniform vec4 uRip[4]; uniform vec3 uShal; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uFace;
 varying float vWd; varying vec3 vWp;
 float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float wNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), f.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + 1.0), f.x), f.y); }`;
+  return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), f.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + 1.0), f.x), f.y); }
+// big slow swell: two drifting octaves of smooth noise (metres), its gradient = the large ripple normal
+float wSwell(vec2 p) { return wNoise(p * ${(1 / TUNING.render.gl.water.swellL).toFixed(4)} + vec2(uT * 0.05, uT * 0.03)) + 0.5 * wNoise(p * ${(2.1 / TUNING.render.gl.water.swellL).toFixed(4)} - vec2(uT * 0.04, -uT * 0.06)); }`;
 
 /** Muddy level water (MeshStandard: sun / lamp light, env reflections, shadows received). Colour from the depth (shallow ochre-
  *  brown silt -> dark brown), nearly opaque past ~0.4 m (no blue: trail water is mud), soft shore (alpha 0 at the waterline) with
@@ -58,24 +60,24 @@ export function waterMaterial(nrm, face = false) {
     Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float wd; varying float vWd; varying vec3 vWp;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvWd = wd; vWp = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + WATER_PARS)
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + waterPars())
       .replace('#include <color_fragment>', `#include <color_fragment>
-  float dk = smoothstep(0.0, ${W.deepD.toFixed(3)}, vWd);
-  vec3 wc = mix(uShal, uDeep, dk) * (0.92 + 0.16 * wNoise(vWp.xz * 0.35 + uT * 0.02));
+  float dk = smoothstep(0.0, ${W.deepD.toFixed(3)}, vWd), dk2 = sqrt(dk);
+  vec3 wc = mix(uShal, uDeep, dk2) * (0.94 + 0.12 * wNoise(vWp.xz * 0.3 + uT * 0.02));   // murky: darker with depth
   float shore = smoothstep(-0.005, 0.05, vWd);
   float foam = uFace > 0.5 ? 0.0 : (1.0 - smoothstep(0.0, ${W.foamD.toFixed(3)}, vWd)) * smoothstep(0.35, 0.75, wNoise(vWp.xz * 7.0 + vec2(uT * 0.25, -uT * 0.18)) * 0.7 + wNoise(vWp.xz * 2.1 - uT * 0.05) * 0.5);
   float rip = 0.0;
-  for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = length(d); rip += uRip[i].z * sin(r * 13.0 - uT * 8.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)); }
+  for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = length(d); rip += uRip[i].z * sin(r * 9.0 - uT * 5.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)); }
   foam = max(foam, clamp(abs(rip) * 0.55 - 0.12, 0.0, 0.5));
   diffuseColor.rgb = mix(wc, uFoam, foam * 0.7);
   diffuseColor.a = uFace > 0.5 ? ${W.faceA.toFixed(3)} * smoothstep(0.0, 0.08, vWd) : mix(${W.shallowA.toFixed(3)}, ${W.deepA.toFixed(3)}, dk) * shore;`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   if (uFace < 0.5) {
-    vec2 n1 = uHasN > 0.5 ? texture2D(uNrm, vWp.xz * ${(1 / W.nTile).toFixed(4)} + vec2(uT * 0.031, uT * 0.017)).xy * 2.0 - 1.0 : vec2(0.0);
-    vec2 n2 = uHasN > 0.5 ? texture2D(uNrm, vWp.zx * ${(1 / (W.nTile * 0.43)).toFixed(4)} - vec2(uT * 0.023, -uT * 0.029)).xy * 2.0 - 1.0 : vec2(0.0);
-    vec2 sw = vec2(sin(vWp.x * 1.3 + uT * 0.9), cos(vWp.z * 1.7 - uT * 0.7)) * 0.04;
-    vec2 g = (n1 + n2 * 0.6) * ${W.nStr.toFixed(3)} + sw;
-    for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = max(1e-3, length(d)); g += d / r * uRip[i].z * cos(r * 13.0 - uT * 8.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)) * 0.35; }
+    // two scales: a big slow swell (noise gradient, swellL m, swellA) + faint fine ripples (the normal map, nTile m, nStr), slow drift
+    float e = 0.08; vec2 sw = vec2(wSwell(vWp.xz + vec2(e, 0.0)) - wSwell(vWp.xz - vec2(e, 0.0)), wSwell(vWp.xz + vec2(0.0, e)) - wSwell(vWp.xz - vec2(0.0, e))) / (2.0 * e) * ${W.swellA.toFixed(4)};
+    vec2 n1 = uHasN > 0.5 ? texture2D(uNrm, vWp.xz * ${(1 / W.nTile).toFixed(4)} + vec2(uT * 0.012, uT * 0.007)).xy * 2.0 - 1.0 : vec2(0.0);
+    vec2 g = sw + n1 * ${W.nStr.toFixed(3)};
+    for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = max(1e-3, length(d)); g += d / r * uRip[i].z * cos(r * 9.0 - uT * 5.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)) * 0.25; }
     normal = normalize((viewMatrix * vec4(normalize(vec3(-g.x, 1.0, -g.y)), 0.0)).xyz);
   }`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.6, foam);');

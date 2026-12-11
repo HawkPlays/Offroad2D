@@ -3229,7 +3229,7 @@ test('webgl fall (headless): driving off either edge, every rig tips over the li
     check(`${id} ${sd > 0 ? 'near' : 'far'} side: falls ${sd > 0 ? 'toward' : 'away from'} the camera, never inside the trail`, frames > 5 && fell && side === sd && worst <= 0.03 && !back, `${frames} frames, deepest ${n3(worst)} m inside, shift ${n2(prev)} m, ${back} steps back`);
   }
 });
-test('webgl scene parity (headless): dev_prep water (muddy surface + near face, never blue), ford sheets, signs, finish flags, checkpoint flags (pass = green), wading wets the rig (dries after), entry splash drops, impact + lock kick shake the camera', ['render', 'smoke'], check => {
+test('webgl scene parity (headless): dev_prep water (murky surface + near face, never blue), ford sheets, signs, finish flags, checkpoint flags (pass = green), wading wets the rig (dries after), entry splash drops, impact + lock kick shake the camera', ['render', 'smoke'], check => {
   const lv = DEV_DET, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   const phys = new PhysicsWorld(lv), cfg = VEHICLES.crawler03, x0 = 49, car = new Vehicle(phys, cfg, { x: x0, y: phys.groundAt(x0) });
   const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
@@ -3237,8 +3237,8 @@ test('webgl scene parity (headless): dev_prep water (muddy surface + near face, 
   G.setCheckpoints([{ x: 40 }, { x: 80 }]);
   const W = G.waterObjs || [], top = W.find(o => !o.material.userData.water.uFace.value);
   const col = TUNING.render.gl.water, hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
-  const brown = ['shallow', 'deep'].every(k => { const [r, g, b] = hex(col[k]); return r >= g && g >= b; }) && (() => { const [r, g, b] = hex(col.fordCol); return r >= g && g >= b; })();
-  check('water band + near face + ford sheets built, muddy brown (r >= g >= b), never blue', W.length >= 2 + (lv.ground.filter(g => /ford|water|river/.test(g.surface)).length) && !!top && brown, `${W.length} water meshes`);
+  const brown = ['shallow', 'deep', 'fordCol'].every(k => { const [r, g, b] = hex(col[k]); return b < 0.8 * Math.min(r, g); });   // murky brown-green: blue well under red + green
+  check('water band + near face + ford sheets built, murky brown-green (b < 0.8 min(r, g)), never blue', W.length >= 2 + (lv.ground.filter(g => /ford|water|river/.test(g.surface)).length) && !!top && brown, `${W.length} water meshes`);
   const signs = (lv.signs || []).length; let boards = 0; G.world.traverse(o => { if (o.isMesh && o.geometry.type === 'BoxGeometry' && Array.isArray(o.material)) boards++; });
   check('a board per sign (+ stage posts)', boards >= signs && signs > 0, `${boards} boards, ${signs} signs`);
   check('finish gate: 2 flags; checkpoints: 2 flag posts', (G.flags || []).length === (lv.finish ? 2 : 0) && G._cpObjs.length === 2);

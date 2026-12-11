@@ -5,7 +5,7 @@
 // planck x-y plane. Wheels sit at their rotated (x, z): the WheelJoint anchors slide along chassis x by
 // lx(cos yaw - 1) - lz sin yaw (left side leads when turning right), and each wheel's lane follows its own z.
 import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
-import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope, ropeRowZ } from './trail.js';
+import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope, ropeEndZ } from './trail.js';
 import { TUNING, kmh, hardGround } from './tuning.js';
 
 const Vec2 = planck.Vec2;
@@ -966,6 +966,7 @@ export class Vehicle {
     this.chassis.setLinearVelocity(Vec2(0, 0));
     this.chassis.setAngularVelocity(0);
     this.yaw = 0; this.steerAngle = 0; this.vz = 0; this.yawRate = 0; this._diveV = null; this._diveA = 0; this._diveT = 0; this._gearT = 0; this._ebT = 0;
+    this.sRoll = 0; this.sRollV = 0;                                  // body roll damper would kick the respawned truck
     this._placeWheels();
     this.winch.detach();
     this.winch.broken = false;
@@ -1454,13 +1455,13 @@ export class Vehicle {
   }
 
   /** Winch pull efficiency (TUNING winch note): the motor pulls x cos(rope angle off the heading) in plan view (anchor at
-   *  ropeRowZ, the far-edge row the drawn and the physics rope run to, vs the bumper's z): a bad angle is slow (stalls at a lower tension), never a snap (only shock loading snaps the rope). */
+   *  ropeEndZ, the anchor ring the drawn and the physics rope run to, vs the bumper's z): a bad angle is slow (stalls at a lower tension), never a snap (only shock loading snaps the rope). */
   _winchAngle() {
     const wn = this.winch;
     wn.mz = this.z;                                                   // rope path (physics Winch.path): runs from the truck's trail z like the drawn rope
     if (!wn.attached) { wn.pullK = 1; return; }
     const m = wn.mountWorld(), a = wn.anchorWorld(), arm = this.cfg.winch.mount[0] - this._rearLx;
-    const mz = this.z + Math.sin(this.yaw) * arm, dz = ropeRowZ(TRAIL) - mz;
+    const mz = this.z + Math.sin(this.yaw) * arm, dz = ropeEndZ(TRAIL) - mz;
     // near the anchor the plan angle of the far-edge offset is capped at 25° (WINCH_SIDE, within ~5.5 m): the x-y rope can't pull sideways, so a
     // pull fading to 0 there would leave the taut rope pinning a truck that has already arrived
     const d = Math.atan2(dz, Math.max(Math.abs(dz) / WINCH_SIDE, Math.abs(a.x - m.x))) - this.yaw;

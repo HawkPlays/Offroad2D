@@ -19,7 +19,7 @@ const SHOWROOM = { name: 'showroom', bottom: -20, spawn: { x: 0, y: 0 }, surface
 let S = null;
 async function build() {
   const sr = get('sr', '0') === '1', atmo = get('atmo', 'day'), T = +get('t', 6);
-  const level = sr ? SHOWROOM : await (await fetch('../' + ent(FALLBACK_MANIFEST.levels, get('level', 'level02')).file)).json();
+  const level = sr ? SHOWROOM : await (await fetch('../' + ((ent(FALLBACK_MANIFEST.levels, get('level', 'level02')) || {}).file || 'levels/' + get('level') + '.json'))).json();   // dev levels: by file
   const cfg = await (await fetch('../' + ent(FALLBACK_MANIFEST.vehicles, get('vehicle', 'crawler01')).file)).json();
   const R = [new Renderer(document.getElementById('a'), { shake: 0 }), new RendererGL(document.getElementById('b'))];
   const phys = new PhysicsWorld(level), car = new Vehicle(phys, cfg, sr ? { x: 0, y: 0.5 } : level.spawn);
