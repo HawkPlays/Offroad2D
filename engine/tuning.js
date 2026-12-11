@@ -67,7 +67,7 @@ export const TUNING = {
       barkMix: 0.75,
       logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)
       wet: { slick: 0.42, ford: 0.5, mud: 0.78 }, berm: 0.86,
-      faceK: 0.64, lipK: 0.4, lipH: 0.07, faceFade: 4.5, faceDark: 0.3, boulderJit: 0.035, seatIn: 0.02, blobRock: 0.55, blobTruck: 0.62,
+      faceK: 0.64, lipK: 0.4, lipH: 0.07, faceFade: 4.5, faceDark: 0.3, faceSun: 0.8, boulderJit: 0.035, seatIn: 0.02, blobRock: 0.55, blobTruck: 0.62,
       shadow: { map: 1024, span: 9, bias: -0.0004, normalBias: 0.025 },
       // parallax layers far -> near: [parallax, top, height (fractions of the view height), haze at the top, haze at the foot,
       // foot darkening]; near bushes: small for their depth (a ~1.5 m bush 40+ m back), foot sinks into shade
@@ -152,7 +152,8 @@ export const TUNING = {
   //   floor: respawn / tow 'drivable floor': body + shocks capped at `damage`, shafts / heat / dry cleared; fuel >= distance to the next
   //          refuel zone or finish x burn100 (design burn, tank fraction per 100 m of a stock tank = level-lint fuel.plan 9 %) / rig tank + reserve
   //   tow: fee = min(cap, perM x distance); currency comes later, 0 for now. holdMs = HUD hold time
-  run: { kitMax: 2, heal: 0.6, fuelTargetK: 0.3,
+  //   wreck: body damage from which RESET tap gives no help; failView: s of falling shown before LEVEL FAILED
+  run: { kitMax: 2, heal: 0.6, wreck: 0.95, failView: 0.8, fuelTargetK: 0.3,
     floor: { damage: 0.3, burn100: 0.09, reserve: 0.1 },
     tow: { perM: 0, cap: 0, holdMs: 1200 } },
   fourWD: { maxKmh: 72, airSpin: 6, drag: 0.05, fuel: 1.12, rack: 0.85, steerLoad: 0.2 },

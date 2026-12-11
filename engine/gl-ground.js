@@ -18,10 +18,10 @@ export const surfClass = n => SURF_TEX.find(c => c[1].test(n || 'dirt'));
 export const faceClass = n => (/scree/.test(n || '') ? 'rock' : (c => (c === 'rock' || c === 'gravel' ? c : 'dirt'))(surfClass(n)[0]));
 export const TEX_CLASSES = ['dirt', 'mud', 'rock', 'gravel', 'clay', 'grassdirt', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v'];
 
-const VERT_PARS = `attribute vec2 guv; attribute vec3 gcA; attribute vec3 gcB; attribute vec2 gw;
-varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw;`;
+const VERT_PARS = `attribute vec2 guv; attribute vec3 gcA; attribute vec3 gcB; attribute vec2 gw; attribute float gsh;
+varying float vGsh; varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw;`;
 const FRAG_PARS = `uniform sampler2D gMapA, gNrmA, gMapB, gNrmB; uniform float gScA, gScB, gNrmS, gMacro;
-varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw;
+varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw; varying float vGsh;
 float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(gHash(i), gHash(i + vec2(1.0, 0.0)), f.x), mix(gHash(i + vec2(0.0, 1.0)), gHash(i + 1.0), f.x), f.y); }
@@ -100,9 +100,11 @@ const TRI_NORMAL = `{ vec2 tx = (nX.xy * 2.0 - 1.0) * gNrmS, ty = (nY.xy * 2.0 -
   vec3 on = normalize(wx * bw.x + wy * bw.y + wz * bw.z);
   normal = normalize(mat3(vTX, vTY, vTZ) * on); }`;
 
+// sun shadow term x (1 - gsh)
+const SUN_SHADOW = THREE.ShaderChunk.lights_fragment_begin.replace('directionalLightShadow.shadowIntensity', 'directionalLightShadow.shadowIntensity * (1.0 - vGsh)');
 /** Ground material (MeshStandard, metalness 0): textures of class a + class b (T[c] = {c: colour, n: normal xy + roughness}),
  *  uv in world metres (attribute guv) x 1 / tile metres (sa, sb). Vertex attributes: gcA / gcB = tint x shade per class, gw =
- *  (B weight, roughness scale). One shader program for every ground material. */
+ *  (B weight, roughness scale), gsh (front faces only, unset = 0) = how far the sun shadow is faded out. One shader program for every ground material. */
 export function groundMaterial(T, a, b, sa, sb, o = {}) {
   const m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, flatShading: !!o.flat });
   const U = { gMapA: { value: T[a].c }, gNrmA: { value: T[a].n }, gMapB: { value: T[b].c }, gNrmB: { value: T[b].n },
@@ -112,10 +114,10 @@ export function groundMaterial(T, a, b, sa, sb, o = {}) {
     Object.assign(sh.uniforms, U);
     const T3 = !!o.tri, ST = !T3 && !!o.steep, OP = T3 || ST;          // OP: object-space position / normal varyings
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + VERT_PARS + (OP ? TRI_VERT : ''))
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGuv = guv; vGcA = gcA; vGcB = gcB; vGw = gw;' + (OP ? TRI_VERT_MAIN : ''));
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGuv = guv; vGcA = gcA; vGcB = gcB; vGw = gw; vGsh = gsh;' + (OP ? TRI_VERT_MAIN : ''));
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + FRAG_PARS + (OP ? TRI_FRAG : ''))
       .replace('#include <map_fragment>', T3 ? TRI_MAP : ST ? STEEP_MAP : FRAG_MAP).replace('#include <roughnessmap_fragment>', T3 ? TRI_ROUGH : ST ? STEEP_ROUGH : FRAG_ROUGH)
-      .replace('#include <normal_fragment_maps>', T3 ? TRI_NORMAL : ST ? STEEP_NORMAL : FRAG_NORMAL);
+      .replace('#include <lights_fragment_begin>', SUN_SHADOW).replace('#include <normal_fragment_maps>', T3 ? TRI_NORMAL : ST ? STEEP_NORMAL : FRAG_NORMAL);
   };
   m.customProgramCacheKey = () => 'o2d-ground' + (o.flat ? '-flat' : '') + (o.tri ? '-tri' : o.steep ? '-steep' : '');
   return m;

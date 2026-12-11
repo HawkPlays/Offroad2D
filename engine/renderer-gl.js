@@ -669,6 +669,7 @@ export class RendererGL {
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(nc * nz * 3), 3).setUsage(THREE.DynamicDrawUsage));
       geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(nc * nz * 3), 3)); geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(nc * nz * 2), 2));
       if (this.art) groundAttrs(geo, nc * nz);
+      if (this.art && nz === this.zf.length) geo.setAttribute('gsh', new THREE.BufferAttribute(new Float32Array(nc * nz), 1));
       geo.setIndex(idx);
       return geo;
     };
@@ -713,6 +714,7 @@ export class RendererGL {
     const zOf = d => { let lo = 0, hi = 1; for (let k = 0; k < 22; k++) { const t = (lo + hi) / 2; if (edgeDrop(T, rim + t * dW) < d) lo = t; else hi = t; } return rim + (lo + hi) / 2 * dW; };
     const Zd = dep.map(zOf), nx = X.length, nr = dep.length + 1, pos = new Float32Array(3 * nx * nr), idx = [], lod = D.lodFor(0.14, tile);
     const geo = new THREE.BufferGeometry(); groundAttrs(geo, nx * nr);
+    geo.setAttribute('gsh', new THREE.BufferAttribute(new Float32Array(nx * nr), 1));
     const A = geo.attributes, t = c.fTint[0];
     for (let i = 0; i < nx; i++) for (let j = 0; j < nr; j++) {
       const floor = j === nr - 1, d = floor ? dH : dep[j], k = i * nr + j;
@@ -722,7 +724,7 @@ export class RendererGL {
       const f = floor ? 0 : clamp((d - GD.faceTop) / (GD.faceFull - GD.faceTop), 0, 1) * fe * fe * (3 - 2 * fe);
       if (f > 0) { const q = triDisp(D, x, y, z, 0, 0, 1, tile, lod); z += q * GD.face * 2 * f; x += triDisp(D, z, y, x, 1, 0, 0, tile * 0.7, lod) * GD.face * 0.5 * f; }
       pos[3 * k] = x; pos[3 * k + 1] = y; pos[3 * k + 2] = z;
-      const sh = this._faceShade(d); A.gcA.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); A.gcB.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); A.gw.setXY(k, 0, 1);
+      const sh = this._faceShade(d); A.gcA.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); A.gcB.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); A.gw.setXY(k, 0, 1); A.gsh.setX(k, this._faceSun(d));
       if (i < nx - 1 && j < nr - 1) { const a = k, b = k + nr; idx.push(a, a + 1, b, b, a + 1, b + 1); }
     }
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
@@ -771,6 +773,9 @@ export class RendererGL {
     if (d < G.lipH * 3) return lerp(G.lipK, G.faceK, (d - G.lipH) / (G.lipH * 2));
     return lerp(G.faceK, G.faceDark, clamp((d - G.lipH * 3) / G.faceFade, 0, 1));
   }
+  /** Share of the sun shadow faded out at depth d (m) down the front face: the low sun grazes it, so a truck over the edge smeared
+   *  its shadow into long sharp triangles there. Full shadow at the lip, none from faceSun m down. */
+  _faceSun(d) { const t = clamp(d / TUNING.render.gl.faceSun, 0, 1); return t * t * (3 - 2 * t); }
   _chunkY(c) {
     const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, zs = this.zs, zf = this.zf, nz = c.nz, nf = c.nf;
     // a dense rock-wall face (_rockFace: built once, ground attributes only, no uv / colour) is skipped below: never read it here
@@ -797,7 +802,7 @@ export class RendererGL {
         FU[2 * k] = x * 0.45; FU[2 * k + 1] = y * 0.45; FC[3 * k] = c.wall.r; FC[3 * k + 1] = c.wall.g; FC[3 * k + 2] = c.wall.b;
         if (art) {
           FG[2 * k] = x; FG[2 * k + 1] = y;
-          const sh = this._faceShade(d), [a, b] = c.fTint;
+          const sh = this._faceShade(d), [a, b] = c.fTint; FA.gsh.array[k] = this._faceSun(d);
           fA[3 * k] = a.r * sh; fA[3 * k + 1] = a.g * sh; fA[3 * k + 2] = a.b * sh; fB[3 * k] = b.r * sh; fB[3 * k + 1] = b.g * sh; fB[3 * k + 2] = b.b * sh;
         }
       }
@@ -805,6 +810,7 @@ export class RendererGL {
     for (const g of c.dense ? [c.geo] : [c.geo, c.fgeo]) {
       for (const n of ['position', 'uv', 'color', 'guv', 'gcA']) if (g.attributes[n]) g.attributes[n].needsUpdate = true;
       if (g.attributes.gcB) { g.attributes.gcB.needsUpdate = true; g.attributes.gw.needsUpdate = true; }
+      if (g.attributes.gsh) g.attributes.gsh.needsUpdate = true;
       g.computeVertexNormals(); g.computeBoundingSphere();
     }
   }
@@ -1452,14 +1458,16 @@ export class RendererGL {
     m.frustumCulled = false; m.renderOrder = 1; m.userData = { nx, nz, x: Infinity, y: Infinity, a: Infinity }; parent.add(m);
     return m;
   }
-  /** Lay blob b on the drawn ground: centre (x, z), half sizes hx (along x) / hz (z), yaw (rad), opacity. */
+  /** Lay blob b on the drawn ground: centre (x, z), half sizes hx (along x) / hz (z), yaw (rad), opacity. It ends at the trail rim:
+   *  past it the grid would hang down the front face as thin dark triangles (its rows are coarser than the drop). */
   _blobPlace(b, x, z, hx, hz, yaw, op) {
-    const P = b.geometry.attributes.position, { nx, nz } = b.userData, c = Math.cos(yaw), s = Math.sin(yaw);
+    const P = b.geometry.attributes.position, T = b.geometry.attributes.uv, { nx, nz } = b.userData, c = Math.cos(yaw), s = Math.sin(yaw), rim = this.terrain.trail.rim ?? 2.85;
     for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
-      const u = (i / nx * 2 - 1) * hx, w = (j / nz * 2 - 1) * hz, X = x + u * c - w * s, Z = z + u * s + w * c, k = j * (nx + 1) + i;
+      const u = (i / nx * 2 - 1) * hx, w = (j / nz * 2 - 1) * hz, X = x + u * c - w * s, Z0 = z + u * s + w * c, Z = clamp(Z0, -rim, rim), k = j * (nx + 1) + i;
+      const d = Z - Z0; T.setXY(k, 0.5 + (u + d * s) / (2 * hx), 0.5 - (w + d * c) / (2 * hz));   // the texture stays put when a vertex stops at the rim
       P.setXYZ(k, X, this._groundAt(X, Z) + 0.015, Z);
     }
-    P.needsUpdate = true; b.material.opacity = op; b.visible = op > 0.01;
+    P.needsUpdate = T.needsUpdate = true; b.material.opacity = op; b.visible = op > 0.01;
   }
   _lumpGeo(geo, ms, surface) {
     const nv = ms.reduce((a, m) => a + (m.NR + 1) * m.NL, 0), pos = new Float32Array(nv * 3), col = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = [];

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#101216">
+  <link rel="icon" href="data:,">
   <link rel="manifest" href="manifest.webmanifest">
   <!-- the game is already dark: browser "dark sites" modes (Samsung Internet, Brave / Chrome auto-dark) must not recolour it -->
   <meta name="color-scheme" content="dark">
@@ -86,12 +87,12 @@
       catch (e) { console.warn('[gl] WebGL renderer failed, 2D fallback', e); const c = $('game'), n = c.cloneNode(false); c.replaceWith(n); }   // a half-made GL context blocks 2D
     }
     if (!renderer) renderer = new Renderer($('game'));
-    // FPS overlay (debug setting: pause-panel DEBUG tile / G, or ?fps=1 forces it): fps, frame ms (avg / worst), renderer, GL draw
-    // calls + triangles; a row BELOW the top-centre run info (level · stage · truck) so it never covers it
+    // FPS overlay (debug setting: pause-panel DEBUG tile / G, or ?fps=1 forces it): only the fps number + a small copy-log icon, on the
+    // same line as the top-centre run info, left of it. Frame ms, renderer, draw calls, triangles go to the stutter log (perf samples)
     const fpsBar = Object.assign(document.body.appendChild(document.createElement('div')), { id: 'fpsBar' });
-    fpsBar.style.cssText = 'position:fixed;left:50%;top:calc(max(6px, env(safe-area-inset-top)) + 18px);transform:translateX(-50%);z-index:99;display:none;gap:6px;align-items:center;pointer-events:none';
+    fpsBar.style.cssText = 'position:fixed;left:50%;top:calc(max(6px, env(safe-area-inset-top)) - 5px);transform:translateX(-100%);z-index:99;display:none;gap:2px;align-items:center;pointer-events:none';
     const fpsBox = Object.assign(fpsBar.appendChild(document.createElement('div')), { id: 'fpsBox' });
-    fpsBox.style.cssText = 'font:600 12px monospace;color:#fff;background:rgba(0,0,0,0.55);padding:2px 6px;border-radius:4px;white-space:pre';
+    fpsBox.style.cssText = 'font:600 11px monospace;color:#fff;opacity:0.75;text-shadow:0 1px 2px #000;white-space:pre';
     const fpsForced = q.get('fps') === '1';
     let fpsOn = false;
     const fpsWanted = () => { try { return fpsForced || !!hud.state.debug; } catch (_) { return fpsForced; } };   // hud is created below (TDZ until then)
@@ -100,10 +101,10 @@
     {
       renderer.stutter = stut;
       const d0 = renderer.draw.bind(renderer); renderer.draw = f => { const t = performance.now(); d0(f); FS.drawMs += performance.now() - t; };
-      const b = Object.assign(fpsBar.appendChild(document.createElement('button')), { id: 'fpsCopy', textContent: '⧉ LOG' });
-      b.style.cssText = 'pointer-events:auto;font:600 12px monospace;color:#fff;background:rgba(0,0,0,0.65);border:1px solid #fff6;border-radius:4px;padding:2px 8px';
+      const b = Object.assign(fpsBar.appendChild(document.createElement('button')), { id: 'fpsCopy', textContent: '⧉', title: 'copy log' });
+      b.style.cssText = 'pointer-events:auto;font:600 13px monospace;line-height:1;color:#fff;opacity:0.75;text-shadow:0 1px 2px #000;background:none;border:0;padding:2px 8px 6px';
       b.addEventListener('pointerup', e => {
-        e.stopPropagation(); const txt = stut.text(), ok = () => { b.textContent = '✓ COPIED ' + stut.rows.length; setTimeout(() => { b.textContent = '⧉ LOG'; }, 1500); };
+        e.stopPropagation(); const txt = stut.text(), ok = () => { b.textContent = '✓'; setTimeout(() => { b.textContent = '⧉'; }, 1500); };
         const fall = () => { const t = Object.assign(document.body.appendChild(document.createElement('textarea')), { value: txt }); t.select(); try { document.execCommand('copy'); ok(); } catch (_) {} t.remove(); };
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(ok, fall); else fall();
       });
@@ -118,7 +119,10 @@
       if (!fpsM.t0) fpsM.t0 = now;
       if (now - fpsM.t0 < 500) return;
       const ms = (now - fpsM.t0) / fpsM.n, g = renderer.stats ? renderer.stats() : null;
-      fpsBox.textContent = `${Math.round(1000 / ms)} fps  ${ms.toFixed(1)} / ${fpsM.worst.toFixed(0)} ms  ${renderer.kind || '2d'} x${renderer.dpr.toFixed(2)}${g ? `  ${g.calls} dc ${Math.round(g.tris / 1000)}k tri` : ''}  slow ${stut.n}`;
+      fpsBox.textContent = String(Math.round(1000 / ms));
+      stut.perf({ t: now, ms, worst: fpsM.worst, dpr: renderer.dpr, calls: g ? g.calls : 0, tris: g ? g.tris : 0 });
+      const ri = document.querySelector('.runinfo'), r = ri && ri.getBoundingClientRect();   // 2x / s: beside the run info text (none = centre)
+      fpsBar.style.left = r && r.width ? `${Math.round(r.left - 4)}px` : '50%';
       fpsM.t0 = now; fpsM.n = 0; fpsM.worst = 0;
     };
     // AUTO graphics result per device (resolution step + ceiling, lite scenery, 30 fps cap): next launch starts there
@@ -127,6 +131,7 @@
     const audio = createAudio();
     let bridgeTip = false, tipped = new Set(), stageIdx = -1, prog = -1e9, stuckT = 0, phys = null, car = null, level = null, cfg = null, dyn, finished, throttle = 0, running = false, paused = false, cur = {};
     let failed = null;                                              // fell off the edge: { at (phys s), x, side, shown } -> LEVEL FAILED panel
+    let runAtmo = null;                                             // time of day of this playthrough (null = roll a new one)
     let broke = null;                                               // a bridge collapsed this run {x, y (deck)}
     // per-level records + stars: save.js (best time, lowest fuel burned, lowest damage, 3 star goals per truck)
     const STUCK_S = 40;                                             // default seconds of TRYING (gas, engine on) without progress before a stage's stuck tip
@@ -138,8 +143,8 @@
     let rules = null;
     const hud = createHud($('hud'), {
       onRecover: () => { if (!car || !rules) return; if (car.falling && !failed) return;   // committed fall: RESET tap does nothing (no mid-air rescue)
-        if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed) { failed = null; hud.hideFinish(); if (!rules.kitLeft) { respawnCheckpoint(); return; } } recoverRun(); },
-      onFailReset: () => { if (!car || !rules) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } failed = null; if (!rules.kitLeft) { respawnCheckpoint(); return; } recoverRun(); },
+        if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (failed && !rules.kitLeft) { respawnCheckpoint(); return; } recoverRun(); },
+      onFailReset: () => { if (!car || !rules) return; if (broke) { start(); hud.toast(T.bridgeRestart); return; } if (!rules.kitLeft) { respawnCheckpoint(); return; } recoverRun(); },
       onTow: () => { if (!car || !rules || !rules.canTow() || finished || broke) return; if (failed) { failed = null; hud.hideFinish(); } towRun(); },
       onRestart: () => { if (!car || !rules) return; if (rules.cps.length && !broke && !finished) { respawnCheckpoint(); return; } start(); hud.toast(T.restart); },
       onPlayAgain: () => start(),
@@ -167,7 +172,7 @@
       impactFx.reset();
       car = new Vehicle(phys, cfg, level.spawn);
       dyn = phys.getDynamic();
-      renderer.setAtmosphere(q.get('atmo'));                         // day / dusk / overcast / night: random each playthrough (?atmo= pins)
+      runAtmo = renderer.setAtmosphere(q.get('atmo') || runAtmo);    // day / dusk / overcast / night: random each playthrough (?atmo= pins), kept by a restart
       renderer.setLevel({ ...phys.getStatic(), logDefs: level.logs || [], bridges: level.bridges || [] });   // logDefs: boulder vs log; bridges: posts, ropes, rivers
       audio.setAmbient(level, renderer.atmoName);                    // wind bed + birds by biome (scenery.pal), no birds at night
       hud.setRig(cfg);                                              // per-rig steering wheel art (look.style) + badge tint
@@ -178,8 +183,13 @@
     }
     // RESET tap = FIELD REPAIR kit: recover (flipped / stuck / off the edge) + heal TUNING.run.heal of body / shock / axle-stress damage
     // (a snapped shaft stays: respawn mends it). TUNING.run.kitMax (2) uses per run, kept across respawns; at 0 the tap does nothing.
+    // Afterwards the truck is parked: N, engine off, held until the first gear (shifter locked by the level: H, held until the gas).
+    // A wrecked truck (body damage >= TUNING.run.wreck) gets no help: only a restart does
     function recoverRun() {
-      if (!rules.useKit()) return;
+      if (rules.wrecked()) { hud.toast(T.wrecked); return; }
+      if (!rules.canKit()) return;
+      if (failed) { failed = null; hud.hideFinish(); }
+      rules.useKit(hud.startGate() === 'N');
       save.addKitUse(cur.level);
       stuckT = 0; audio.reset();
       hud.setKits(rules.kitLeft, rules.kitMax);
@@ -204,6 +214,7 @@
       hud.toast({ icon: 'tow', badge: 'flag', label: 'towed to checkpoint' });
     }
     function start() {
+      if (finished) runAtmo = null;                                 // a finished run played again rolls a new time of day; a retry keeps it
       hud.resetControls();                                          // every run / truck change starts 2WD · H · lockers open (before the first tick syncs controls)
       locks = new ControlLocks(level.controls, save.unlocked(cur.level));
       hud.setLocked(locks.snapshot());                              // dims locked controls; forces any engaged one off (safety)
@@ -219,7 +230,7 @@
       hud.hint('');
       hud.hideFinish();
       if (level.glow) hud.glow(g0 === 'N' ? [...level.glow, 'shifter'] : level.glow);                         // tutorial: the KEY glows at spawn (engine is off)
-      audio.setVehicle(cur.vehicle, cfg);                           // per-truck engine voice (+ optional sfx/engine/<id>/ overrides)
+      audio.setVehicle(cur.vehicle, cfg);                           // per-truck engine voice (+ optional sound.files overrides)
       audio.reset();
     }
     // start screen = showroom: the selected truck parked on a glass platform in its own flat world (engine off, no input).
@@ -287,6 +298,7 @@
     // those toast nothing or only a pictogram of the cause
     const T = {
       recover: { icon: 'recover', label: 'recovered' }, restart: { icon: 'reset', badge: 'wrench', tone: 'good', label: 'restart · repaired' },
+      wrecked: { icon: 'wrench', badge: 'reset', tone: 'bad', label: 'too damaged · restart the level' },
       bridgeRestart: { icon: 'bridge', badge: 'reset', tone: 'bad', label: 'bridge collapsed · level restarted' },
       bounds: { icon: 'reset', badge: 'cliff', tone: 'warn', label: 'out of bounds · respawned' },
     };
@@ -358,7 +370,7 @@
         const rig = pickRig(lv, sel.vehicle, vIds);                 // level rigs (NEXT / ?vehicle= can ask for a disallowed one)
         if (rig !== sel.vehicle) { sel = { ...sel, vehicle: rig }; c = await loadEntry(manifest.vehicles, rig, 'vehicles'); }
       } catch (e) { menu.setStatus('Load failed: ' + e.message); if (!running) return; hud.toast('Load failed: ' + e.message); return; }
-      level = lv; cfg = c; parade = null; audio.stageFade(1, 0.01);   // a run never inherits a parade distance fade
+      runAtmo = null; level = lv; cfg = c; parade = null; audio.stageFade(1, 0.01);   // a run never inherits a parade distance fade
       store.set('o2d.level', sel.level); store.set('o2d.vehicle', sel.vehicle);
       menu.select?.('level', sel.level); menu.select?.('vehicle', sel.vehicle); applyRigs(sel.level);
       cur = { level: sel.level, vehicle: sel.vehicle, vehicleName: (manifest.vehicles.find(x => x.id === sel.vehicle) || {}).name || cfg.name || sel.vehicle,
@@ -508,7 +520,7 @@
       popFx(dt);
       if (broke && !failed && !finished && v.y < broke.y - 2.2)        // went down with a collapsed bridge
         failed = { at: phys.time, x: v.x, cause: 'THE BRIDGE COLLAPSED', shown: false };
-      if (failed && !failed.shown && phys.time - failed.at > 1.6) {   // let the fall play out (camera follows it down), then LEVEL FAILED
+      if (failed && !failed.shown && phys.time - failed.at > TUNING.run.failView) {   // let the fall play out (camera follows it down), then LEVEL FAILED
         failed.shown = true;
         hud.hint('');
         audio.jingle?.('fail', s.mute);

@@ -93,6 +93,8 @@ export const DEFAULT_HARDCORE = {
   misfireFrom: 0.45, misfireMax: 0.35, misfireCut: 0.7, misfireHot: 0.5, misfireTau: 0.15, limpTau: 1.2,
   lockerFastSpeed: 6.94, lockerFastGrip: 0.8, lockerFastGain: 1.4,
 };
+// Engine wind-down off the gas, defaults (truck JSON engine.windDown { friction rpm/s, compression 1/s }); gearK / gasK: x when in gear / per unit of gas
+const WIND_DOWN = { friction: 1200, compression: 0.6, gearK: 2, gasK: 10 };
 /** Deterministic hash noise in [-1, 1] (replaces Math.random so replays stay bit-identical). */
 const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
 // Gears (TUNING.gears): wheel torque x (L+ 1.8, L 3, L- 5, R 3) of the truck's own H wheel torque, surface-speed cap vCap
@@ -997,6 +999,16 @@ export class Vehicle {
     this._grace = RECOVER.grace;                                     // the drop back onto the trail never damages / stalls
   }
 
+  /** Parked after a field repair: engine off (a key turn starts it), no gas, brakes holding as at the spawn: in N until the first
+   *  gear, or (neutral false: shifter locked) in the current gear until the first gas. */
+  park(neutral = true) {
+    const hc = this.hc, c = this.controls;
+    hc.off = true; hc.stalled = false; hc.crank = 0; hc.lug = 0; this.rpm = 0;
+    c.throttle = 0; c.winch = 0; this._thr = 0; this.pendingRange = null;
+    if (neutral) { c.gate = this._gate = 'N'; this._gRev = this.reverse = false; this.neutral = true; this._spawnHold = 1; }
+    else this._startHold = true;
+  }
+
   /** Highest solid surface at (x, trail z) for a recover: ground + zone step (laneOffset), rock polygons, logs / boulders whose
    *  z span covers z, and an intact bridge deck. */
   _topAt(x, z) {
@@ -1727,7 +1739,11 @@ export class Vehicle {
     const rpmShaft = this._capShaft() * G * 30 / Math.PI;
     const on = this.engineRunning();
     const tgt = on ? clamp(Math.max(this._rpmTarget || e.idleRpm, rpmShaft), e.idleRpm, e.redlineRpm * 1.05) : this._rpmTarget;
-    this.rpm += (tgt - this.rpm) * Math.min(1, dt * (on ? 14 : 6));
+    let dr = (tgt - this.rpm) * Math.min(1, dt * (on ? 14 : 6));
+    // off the gas a running engine winds down at its own pace: friction (rpm / s) + compression (1 / s, x rpm) from the rig's
+    // engine.windDown; a driven gearbox (gearK) and any gas left (gasK) pull it down faster
+    if (on && dr < 0) { const W = e.windDown || WIND_DOWN; dr = Math.max(dr, -(W.friction + W.compression * this.rpm) * ((this.neutral ? 1 : WIND_DOWN.gearK) + WIND_DOWN.gasK * this._thr) * dt); }
+    this.rpm += dr;
     this._hardcore(dt, on);
     this._fuel(dt, on);
     this._refuel(dt, on);

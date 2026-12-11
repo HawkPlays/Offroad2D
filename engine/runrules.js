@@ -44,11 +44,16 @@ export class RunRules {
     while (this.cpIdx + 1 < this.cps.length && x >= this.cps[this.cpIdx + 1].x) { this.cpIdx++; this.snap = { car: this.car.checkpointState(), extra: this.getExtra(), cp: this.cpIdx }; passed.push(this.cpIdx); }
     return passed;
   }
-  /** RESET tap: recover + field repair (heals TUNING.run.heal of body / shock / axle stress; a snapped shaft stays). 0 left = nothing happens. */
-  useKit() {
-    if (this.kitLeft <= 0) return false;
+  /** Too damaged to be put back on the road: no field repair, only a restart / respawn. */
+  wrecked() { return this.car.hc.body >= this.T.wreck; }
+  canKit() { return this.kitLeft > 0 && !this.wrecked(); }
+  /** RESET tap: recover + field repair (heals TUNING.run.heal of body / shock / axle stress; a snapped shaft stays), then parked: engine off,
+   *  held, in N (`neutral` false = the level locks the shifter: stays in gear). 0 left or wrecked = nothing happens. */
+  useKit(neutral = true) {
+    if (!this.canKit()) return false;
     this.kitLeft--; this.kitUsed++;
     this.car.recover(0.9, this.T.heal);
+    this.car.park(neutral);
     return true;
   }
   /** Hold RESET: back to the last checkpoint (or the spawn) with its snapshot + the drivable floor. Kits and the timer are NOT restored. Returns the snapshot. */

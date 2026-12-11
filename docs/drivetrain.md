@@ -11,6 +11,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - rpm mapping (`_ratio`): Low gears/R redline AT the cap (stock L+ 15, L 10, L- 6.2 km/h × the rig's `ranges.speed`; R = L's): full gas on the flat reaches the rev limiter at the range's top speed (test 'drivetrain defaults'). H = max(highRatio, redline at 55 km/h). C01/Bogger top out at 43/40 km/h in H.
 - Per-truck `drivetrain.ranges {L+|L|L-: {speed, torque, brake}}` = MULTIPLIERS on the stock gear entry (`speed` scales the cap `vCapKmh` and so the rpm map: Jeep L- ~4.7, Charger L- ~9.4 km/h) (`gearsFor()` → `vehicle.gears`; missing key = stock; H/R/N unchanged; R keeps L's ratio; stacks with `torqueScale`).
 - Old per-truck `lowMult/lowSpeed/lowBrake/engineBrake` + `RANGE_CFG` are no longer used.
+- Gas off: the engine rpm winds down at the rig's own pace, `engine.windDown {friction rpm/s, compression 1/s}`: −(friction + compression·rpm), ×2 in gear, faster with gas left. Top → idle in N: Fango 0.7 s, Buggy 0.9, Truggy 1.1, Jeep 1.4, Bogger 1.6 (test 'engine wind-down'). Rises stay quick.
 - Low pedal = rpm request: ceiling = idle + (redline − idle)·gas^`LOW_PEDAL` 0.6 (full pedal = redline = the cap). R the same at 10 km/h.
 - H lug (`TUNING.lug`): < 15 km/h torque ×0.4 (back to 1 by 17), + sputter slots on climbs > 15° (`sputter` state → misfire sound/pops).
 

@@ -90,7 +90,7 @@ const SUSP_GROANS = [['suspG1', 0.64, 1.95], ['suspG2', 0.8, 2.4], ['suspG3', 0.
 const SUSP_CLINKS = [['suspC1', 1.7505, 0.26], ['suspC2', 0.3565, 0.24], ['suspC3', 0.5695, 0.24], ['suspC3', 1.108, 0.25], ['suspC4', 0.5, 0.22]];   // starts 1-3 ms before each hit (cuts 13-122 ms early opened on creak noise = a dull clink)
 // levels: groan / clink x AMB_REF = rms at the mixer (full groan ~ -20 dBFS, clinks -24 .. -17: over a crawling engine's ~ -28); measured crawls
 // peak at ~4 travel/s, 99.9 % < 2.5, so clinkRate 2.2 = only the hard hits
-export const SUSP = { twist0: 0.12, twist1: 0.55, rate1: 0.5, groan: 1.9, groanExp: 0.55, groanLp: 4500, clinkRate: 2.2, clinkSpan: 4, bottom: 0.95, clink: 2.0, clinkGain: [0.45, 1.1], clinkLp: 7500,
+export const SUSP = { twist0: 0.12, twist1: 0.55, rate1: 0.5, groan: 1.5, groanExp: 0.55, groanLp: 4500, clinkRate: 2.2, clinkSpan: 4, bottom: 0.95, clink: 1.55, clinkGain: [0.45, 1.1], clinkLp: 7500,
   cool: [0.5, 0.9], groanCool: [0.8, 1.8], pitch: 0.15, massRef: 1400, massExp: 0.35 };
 /** Pitch factor by truck mass (heavier = deeper), 0.8 .. 1.12. */
 export const suspPitch = (mass, S = SUSP) => Math.max(0.8, Math.min(1.12, Math.pow(S.massRef / (mass || S.massRef), S.massExp)));
@@ -257,8 +257,8 @@ const expLerp = (f0, f1, k) => f0 * Math.pow(f1 / f0, k < 0 ? 0 : k > 1 ? 1 : k)
 // Per-truck engine voicing over the SHARED engine_* samples (+ synth). rate = idle playbackRate, rpmExp / maxRate = pitch
 // rise to redline, lp = idle-loop cutoff x, q, gain = sample level x, synth = synth level x under the sample, order =
 // synth firing order (Hz = rpm/60 x order), synthLp / sub = synth lowpass x / sub-octave level, crank / misfire = rates.
-// A vehicle JSON may add `sound {}` with any of these (+ `files {idle, crank, misfire}` relative to sfx/); otherwise
-// sfx/engine/<vehicleId>/engine_idle.mp3 etc. are used when present (then rate 1: that truck's own recording).
+// A vehicle JSON may add `sound {}` with any of these + `files {idle, crank, misfire}` (paths relative to sfx/):
+// that truck's own recordings (rate 1). Only listed files are fetched, nothing is probed.
 const ENGINE_SFX = ['idle', 'crank', 'misfire'];
 const VOICE_DEFAULT = { rate: 1, rpmExp: 0.55, maxRate: 2.8, lp: 1, q: 0.7, gain: 1, synth: 1, order: 3, synthLp: 1, sub: 1, crank: 1, misfire: 1 };
 export const VOICES = {
@@ -589,7 +589,7 @@ export function hornGraph(ac, H, dest, d = 1) {
  * @param opts { volume = 0.8, muted = false, context?, sfxBase?, samples = true }   context = inject an (Offline)
  *   AudioContext for tests; sfxBase = URL of the sample folder (default ../sfx/ next to engine/); samples false = synth only
  * @returns { unlock(), update(vehicleState, dt, engineCfg), shift(kind, info?), reset(), setMuted(bool), muted, ctx, samples, destroy() }
- *   setVehicle(id, vehicleCfg)  per-truck engine voice (VOICES preset / auto / cfg.sound {}) + sfx/engine/<id>/ overrides
+ *   setVehicle(id, vehicleCfg)  per-truck engine voice (VOICES preset / auto / cfg.sound {}), cfg.sound.files = own recordings
  *   samples   { loaded: [names], failed: [names], total }  (loading starts on the first unlock()); voices = debug gains
  *   unlock()  call from a user gesture (tap / key): creates + resumes the AudioContext. Safe to call repeatedly.
  *   update()  once per rendered frame with Vehicle.getState(); engineCfg = { idleRpm, redlineRpm }.
@@ -727,13 +727,13 @@ export function createAudio(opts = {}) {
         .catch(() => { smp.failed.push(name); });
     }
   }
-  /** Per-truck engine sample overrides: sound.files {name: file} or sfx/engine/<id>/engine_*.mp3 (missing = shared sample). */
+  /** Per-truck engine sample overrides listed in the vehicle JSON: sound.files {name: file} (not listed = shared sample). */
   function loadOverrides(id) {
     if (!id || ov[id] || opts.samples === false || typeof fetch !== 'function') return;
     const o = ov[id] = {}, files = voice.files || {};
     for (const name of ENGINE_SFX) {
-      const url = sfxBase + (files[name] || SFX[name].replace('engine/', `engine/${id}/`));
-      fetch(url).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status)))).then(decode)
+      if (!files[name]) continue;
+      fetch(sfxBase + files[name]).then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.status)))).then(decode)
         .then(b => { if (g) o[name] = name === 'idle' ? seamlessLoop(ctx, b) : b; })
         .catch(() => {});
     }

@@ -1124,6 +1124,8 @@ test('lint: every sfx file named in engine/audio.js exists (sfx/<category>/...)'
   const refs = [...new Set([...src.matchAll(/'([a-z]+\/[\w.-]+\.(?:mp3|ogg))'/g)].map(m => m[1]))];
   check('audio.js names >= 30 sample paths', refs.length >= 30, refs.length);
   for (const f of refs) check(`sfx/${f}`, FS_.existsSync(new URL('../sfx/' + f, import.meta.url)));
+  for (const f of FS_.readdirSync(new URL('../vehicles/', import.meta.url)).filter(f => f.endsWith('.json')))   // per-truck recordings are listed, never probed
+    for (const p of Object.values((JSON.parse(FS_.readFileSync(new URL('../vehicles/' + f, import.meta.url), 'utf8')).sound || {}).files || {})) check(`${f}: sfx/${p}`, FS_.existsSync(new URL('../sfx/' + p, import.meta.url)));
   const loose = FS_.readdirSync(new URL('../sfx/', import.meta.url)).filter(f => /\.(mp3|ogg|wav)$/.test(f));
   check('no loose samples in sfx/ root', loose.length === 0, loose.join(','));
 });
@@ -1486,6 +1488,34 @@ test('kit: RESET tap = 2 uses per run (heals 60 %, snapped shaft stays), 0 left 
   check('use 3: nothing happens (no heal, no move, count stays 0)', !R.useKit() && JSON.stringify([car.hc.body, car.hc.shock, car.chassis.getPosition().x]) === before && R.kitLeft === 0 && R.kitUsed === 2);
   R.respawn(); R.respawn();
   check('respawns do not restore kit uses (snapshot-safe)', R.kitLeft === 0 && R.respawns === 2);
+});
+
+test('kit: after a RESET tap the truck is parked (N, engine off, held on a slope) and the key starts it; a wrecked one gets no help', ['kit', 'smoke'], check => {
+  const deg = 10, sl = Math.tan(deg * Math.PI / 180), lv = { ...flat('rock'), ground: [{ surface: 'rock', points: [[-40, -40 * sl], [80, 80 * sl]] }], finish: { x: 70 } };
+  for (const neutral of [true, false]) {
+    const phys = new PhysicsWorld(lv), car = new Vehicle(phys, CFG, { x: 0, y: 0 }), R = new RR.RunRules(lv, car), c = car.controls, lab = neutral ? 'N' : 'shifter locked in H';
+    car.startEngine(); c.gate = neutral ? 'L' : 'H'; run(phys, 1); c.throttle = 1; run(phys, 1.5);      // stuck with the foot down
+    R.useKit(neutral); const x0 = car.getState().x; run(phys, 3);
+    const s = car.getState();
+    check(`${lab}: engine off, not stalled, stays put 3 s on ${deg}° (<= 0.15 m)`, !s.engineOn && !s.stalled && c.gate === (neutral ? 'N' : 'H') && c.throttle === 0 && Math.abs(s.x - x0) < 0.15, `dx ${n3(s.x - x0)} on ${s.engineOn} gate ${c.gate}`);
+    c.ignition++; run(phys, 3); check(`${lab}: one key turn starts it, still held`, car.engineRunning() && Math.abs(car.getState().x - x0) < 0.2, `dx ${n3(car.getState().x - x0)}`);
+    if (neutral) c.gate = 'L'; run(phys, 0.5); c.throttle = 0.8; run(phys, 3);
+    check(`${lab}: drives off on the gas`, car.getState().x > x0 + 0.5, `dx ${n2(car.getState().x - x0)}`);
+  }
+  const { phys, car } = make(lv, { x: 0, y: 0 }, CFG), R = new RR.RunRules(lv, car); run(phys, 0.5); car.hc.body = TUNING.run.wreck;
+  const x = car.chassis.getPosition().x;
+  check('body damage at TUNING.run.wreck: no repair, no move, no use spent', R.wrecked() && !R.canKit() && !R.useKit() && R.kitLeft === R.kitMax && car.hc.body === TUNING.run.wreck && car.chassis.getPosition().x === x);
+});
+
+test('engine wind-down: gas off in N, every rig falls from the top to near idle at its own pace (0.5-2.5 s), heavy Hippo slowest, V10 quickest', ['drivetrain', 'smoke'], check => {
+  const T = {};
+  for (const id of ['crawler01', 'crawler02', 'crawler03', 'crawler04', 'crawler05']) {
+    const cfg = VEHICLES[id], e = cfg.engine, phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 }), c = car.controls;
+    c.gate = 'N'; run(phys, 0.3); car.startEngine(); c.throttle = 1; run(phys, 2); const r0 = car.rpm; c.throttle = 0; let t = 0;
+    while (car.rpm > e.idleRpm * 1.1 && t < 6) { run(phys, FIXED_DT); t += FIXED_DT; }
+    T[id] = t; check(`${id}: revs up, then winds down in 0.5-2.5 s`, r0 > 0.85 * e.redlineRpm && t > 0.5 && t < 2.5, `${r0.toFixed(0)} rpm, ${n2(t)} s`);
+  }
+  const v = Object.values(T); check('slowest = crawler02, quickest = crawler05, spread > 1.5x', T.crawler02 === Math.max(...v) && T.crawler05 === Math.min(...v) && T.crawler02 > 1.5 * T.crawler05, JSON.stringify(T));
 });
 
 test('drivable floor: respawn / tow clear shafts + heat, cap damage, raise fuel to the next refuel / finish; the engine starts and the truck drives', ['kit', 'smoke'], check => {
