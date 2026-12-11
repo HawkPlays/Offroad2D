@@ -181,7 +181,7 @@
   "launchRpm": 2200,
   "redlineRpm": 6800,
   "inertia": 0.22,
-  "engineBrake": 35, "windDown": { "friction": 2600, "compression": 1.1 },
+  "engineBrake": 35, "friction": 36, "compression": 96,
   "torqueCurve": [
    [
     700,

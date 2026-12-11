@@ -32,7 +32,7 @@
     }
   ],
   "engine": {
-    "idleRpm": 700, "launchRpm": 1700, "redlineRpm": 4200, "inertia": 0.5, "engineBrake": 70, "windDown": { "friction": 700, "compression": 0.6 },
+    "idleRpm": 700, "launchRpm": 1700, "redlineRpm": 4200, "inertia": 0.5, "engineBrake": 70, "friction": 43, "compression": 103,
     "torqueCurve": [[500, 260], [900, 380], [1400, 480], [1800, 520], [2400, 505], [3000, 460], [3600, 400], [4200, 330]]
   },
   "drivetrain": { "lowRatio": 70, "highRatio": 24.5, "highTorque": 0.952, "lowMult": 3.0, "torqueScale": 1.26, "lowSpeed": 0.35, "lowBrake": 1.5, "efficiency": 0.88, "ranges": { "L+": { "speed": 1.10, "torque": 1.00 }, "L": { "speed": 1.21, "torque": 0.96 }, "L-": { "speed": 1.52, "torque": 0.91 } } },

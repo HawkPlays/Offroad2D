@@ -93,8 +93,15 @@ export const DEFAULT_HARDCORE = {
   misfireFrom: 0.45, misfireMax: 0.35, misfireCut: 0.7, misfireHot: 0.5, misfireTau: 0.15, limpTau: 1.2,
   lockerFastSpeed: 6.94, lockerFastGrip: 0.8, lockerFastGain: 1.4,
 };
-// Engine wind-down off the gas, defaults (truck JSON engine.windDown { friction rpm/s, compression 1/s }); gearK / gasK: x when in gear / per unit of gas
-const WIND_DOWN = { friction: 1200, compression: 0.6, gearK: 2, gasK: 10 };
+/** Crank drag torque (N·m) at rpm, gas a: engine.friction (rubbing, constant) + engine.compression (N·m at redline with the throttle shut,
+ *  x rpm share: pumping, gone with the throttle open). */
+export const crankDrag = (e, rpm, a = 0) => (e.friction ?? 25) + (e.compression ?? 50) * (1 - a) * rpm / e.redlineRpm;
+/** Free-revving crank (N, or nothing driven): d rpm / dt = net torque / engine.inertia. Toward `tgt` (the revs the pedal asks for) the gas
+ *  gives its share `a` of what the torque curve leaves over the drag; above it (and gas off) only the drag slows the flywheel. */
+export function freeRev(e, rpm, tgt, a, power, dt) {
+  const k = 30 / Math.PI / e.inertia * dt;
+  return rpm < tgt ? Math.min(tgt, rpm + k * Math.max(0, a * (power * torqueAt(e.torqueCurve, rpm) - crankDrag(e, rpm, 1)))) : Math.max(tgt, rpm - k * crankDrag(e, rpm, a));
+}
 /** Deterministic hash noise in [-1, 1] (replaces Math.random so replays stay bit-identical). */
 const noise = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return 2 * (v - Math.floor(v)) - 1; };
 // Gears (TUNING.gears): wheel torque x (L+ 1.8, L 3, L- 5, R 3) of the truck's own H wheel torque, surface-speed cap vCap
@@ -1223,8 +1230,11 @@ export class Vehicle {
     this.neutral = c.gate != null && this._gate === 'N';
     this.reverse = c.gate != null ? this._gRev : !!c.reverse;
     const key = this.gearKey(), gear = this.gears[key] || this.gears.H;
-    // throttle ramp per gear (L- 0.6 s ... H 0.12 s for 0 -> 1); lifting off is instant
-    this._thr = pedal > this._thr ? Math.min(pedal, this._thr + dt / Math.max(1e-3, gear.ramp)) : pedal;
+    // throttle ramp per gear (L- 0.6 s ... H 0.12 s for 0 -> 1); lifting off is instant. engine.tipIn (s): the engine answers a tip-in
+    // that much later (first-order lag behind the ramp: an old carburettor)
+    const tip = cfg.engine.tipIn || 0, r0 = this._thr > 0 ? (tip ? Math.max(this._thr, this._ramp || 0) : this._thr) : 0;
+    const rp = this._ramp = pedal > r0 ? Math.min(pedal, r0 + dt / Math.max(1e-3, gear.ramp)) : pedal;
+    this._thr = tip && rp > this._thr ? this._thr + (rp - this._thr) * (1 - Math.exp(-dt / tip)) : rp;
     const thr = this._thr;
     this._lateral(dt);
     // gas-off brake hold (TUNING.hold; every gear but N; the winch changes nothing): after a key start until the first gas, on a flat
@@ -1251,6 +1261,7 @@ export class Vehicle {
     this._lockGate(vAbs);
     dl.broken[0] = hc.axleBroken[0]; dl.broken[1] = hc.axleBroken[1];
     const connected = dl.driven().length > 0 && !this.neutral;   // N: no drive, no engine braking, free revs
+    this._free = !connected;
 
     // engine + gearbox: gear torque multiplier, per-wheel surface-speed cap vCap, H lug penalty, H torque converter
     const rng = this.range(), hiGear = key === 'H', low = !hiGear, G = this._ratio(key);
@@ -1739,11 +1750,10 @@ export class Vehicle {
     const rpmShaft = this._capShaft() * G * 30 / Math.PI;
     const on = this.engineRunning();
     const tgt = on ? clamp(Math.max(this._rpmTarget || e.idleRpm, rpmShaft), e.idleRpm, e.redlineRpm * 1.05) : this._rpmTarget;
-    let dr = (tgt - this.rpm) * Math.min(1, dt * (on ? 14 : 6));
-    // off the gas a running engine winds down at its own pace: friction (rpm / s) + compression (1 / s, x rpm) from the rig's
-    // engine.windDown; a driven gearbox (gearK) and any gas left (gasK) pull it down faster
-    if (on && dr < 0) { const W = e.windDown || WIND_DOWN; dr = Math.max(dr, -(W.friction + W.compression * this.rpm) * ((this.neutral ? 1 : WIND_DOWN.gearK) + WIND_DOWN.gasK * this._thr) * dt); }
-    this.rpm += dr;
+    // in gear the crank is geared to the wheels: the rpm follows the shaft (tgt) at once, slowing only with the truck, or as fast as spinning
+    // tyres regain grip. Free (N / snapped shafts): its own flywheel, friction and compression (freeRev)
+    if (on && this._free && this.rpm >= e.idleRpm * 0.98) this.rpm = freeRev(e, this.rpm, Math.max(tgt, e.idleRpm), this._thr, this.power ?? 1, dt);
+    else this.rpm += (tgt - this.rpm) * Math.min(1, dt * (on ? 14 : 6));
     this._hardcore(dt, on);
     this._fuel(dt, on);
     this._refuel(dt, on);

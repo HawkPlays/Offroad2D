@@ -13,7 +13,7 @@
     {"name": "front", "mount": [1.38, -0.52], "axis": [0, 1], "brakeBias": 1.0, "shockTop": [1.0, 0.45], "linkPivot": [0.35, -0.05], "suspension": {"stiffness": 16000, "damping": 1800, "reboundDamping": 2500, "travel": 0.45, "preload": 0.02, "bumpStopStiffness": 160000, "bumpStopLength": 0.08}},
     {"name": "rear", "mount": [-1.38, -0.52], "axis": [0, 1], "brakeBias": 0.8, "shockTop": [-1.0, 0.45], "linkPivot": [-0.35, -0.05], "suspension": {"stiffness": 17000, "damping": 1850, "reboundDamping": 2600, "travel": 0.45, "preload": 0.02, "bumpStopStiffness": 160000, "bumpStopLength": 0.08}}
   ],
-  "engine": {"idleRpm": 900, "launchRpm": 2600, "redlineRpm": 8000, "inertia": 0.2, "engineBrake": 38, "windDown": { "friction": 3600, "compression": 1.6 }, "torqueCurve": [[700, 200], [1500, 270], [2500, 340], [3500, 400], [4500, 450], [5500, 470], [6500, 455], [7300, 420], [8000, 360]]},
+  "engine": {"idleRpm": 900, "launchRpm": 2600, "redlineRpm": 8000, "inertia": 0.2, "engineBrake": 38, "friction": 45, "compression": 131, "torqueCurve": [[700, 200], [1500, 270], [2500, 340], [3500, 400], [4500, 450], [5500, 470], [6500, 455], [7300, 420], [8000, 360]]},
   "drivetrain": {"lowRatio": 50, "highRatio": 17, "highTorque": 0.75, "lowMult": 1.9, "torqueScale": 1.1, "lowSpeed": 0.35, "lowBrake": 0.9, "efficiency": 0.9, "ranges": { "L+": { "speed": 1.05, "torque": 1.00 }, "L-": { "speed": 0.91, "torque": 1.06 } }},
   "brakes": {"torque": 2600},
   "winch": {"mount": [2.3, 0.12], "maxLength": 18, "minLength": 0.8, "reelSpeed": 0.8, "maxPull": 33750, "breakTension": 40000, "stiffness": 200000, "damping": 12000},

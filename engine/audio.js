@@ -198,22 +198,29 @@ const RPM_TAU = 0.08, THR_UP = 0.05, THR_DN = 0.12, LOAD_UP = 0.07, LOAD_DN = 0.
 // over HELD_DN, the peak decays over HELD_PK_TAU and weighs HELD_PK -- only moving the pedal (or lifting) revs it quickly.
 const RPM_FALL_GAS = 0.55, PEAK_TAU = 1.4, PEAK_HOLD = 0.7;
 // pedal intent (sound only): physics rpm is tied to wheel speed once rolling, so the pedal barely moved the pitch (only the
-// filter opened). Audible rpm keeps INTENT_LIFT of the above-idle rpm off gas and adds up to INTENT_PUSH x (redline - idle)
+// filter opened). Audible rpm = the sim rpm (its fall off the gas is the engine's own inertia, never shaped here) + up to INTENT_PUSH x (redline - idle)
 // x gas of headroom (converter slip under load): sliding the pedal sweeps the note up / down like a real engine.
 // (the push is small: full gas at low rpm, e.g. L- crawling up a rock, stays a low note -- the roar needs rpm AND gas, roarK)
-const INTENT_LIFT = 0.6, INTENT_PUSH = 0.12;
-// Rev limiter (sound only): rpm at the redline under gas for LIMIT.on s -> a fast rpm bounce, hz per second (+-jit): the pitch sags by
-// `cents` over `len` s (glide taus dn / up s) and recovers, with only a small smooth level dip to `cut` -- never a hard gate. N tops out at 92 % of the band (free rev): nGas / nRn open it there.
-export const LIMIT = { rn: 0.985, off: 0.965, gas: 0.6, nGas: 0.95, nRn: 0.9, on: 0.1, hz: 13, jit: 0.12, cut: 0.8, len: 0.03, dn: 0.012, up: 0.02, cents: -120 };
+const INTENT_PUSH = 0.12;
+// Rev limiter (sound only): rpm at the redline under gas for LIMIT.on s -> an rpm bounce at the rig's own rate (limiterPeriod, +-jit): the pitch sags by
+// `cents` over `len` of a period (glide taus dn / up, also shares of it, >= `min` s) and recovers, with only a small smooth level dip to `cut` -- never a hard gate. N tops out at 92 % of the band (free rev): nGas / nRn open it there.
+export const LIMIT = { rn: 0.985, off: 0.965, gas: 0.6, nGas: 0.95, nRn: 0.9, on: 0.1, band: 110, lag: 0.028, jit: 0.12, cut: 0.8, len: 0.39, dn: 0.16, up: 0.26, min: 0.01, cents: -120 };
+/** Limiter bounce period (s) of an engine: the cut lets the revs fall `band` rpm on friction + compression, the spark returns and torque lifts
+ *  them back, both / the crank inertia (truck JSON engine.inertia / friction / compression), + `lag` s of switching. Heavy flywheel = slow bounce. */
+export function limiterPeriod(e = {}, L = LIMIT) {
+  const J = (e.inertia ?? 0.3) * Math.PI / 30, drag = (e.friction ?? 25) + (e.compression ?? 50), c = e.torqueCurve, top = c && c.length ? c[c.length - 1][1] : 250;
+  return L.band * J / drag + L.band * J / Math.max(20, top - drag) + L.lag;
+}
 /** At the limiter? (pure) was = last answer (hysteresis). */
 export const atLimiter = (rn, thr, neutral, was = false, L = LIMIT) => (thr > L.gas && rn >= (was ? L.off : L.rn)) || (!!neutral && thr > L.nGas && rn >= L.nRn);
 // Backfire (profile.pops; createPopper). Modelled on a real take (sfx/engine/new_rev_bf.mp3) and on what causes it: unburnt fuel lighting in the
-// hot pipe. Overrun (lift-off): `E` = fuel + heat in the exhaust, charged in `charge` s by gas > `gas` above `rn` of the band, spent with `tau`
-// once the gas is < `lift`; the pops come as a light tick + a bang 80-180 ms later (`pair` = how often) with irregular gaps that widen as E runs
+// hot pipe. Overrun (lift-off): `E` = fuel + heat in the exhaust, charged in `charge` s by gas > `gas` above `rn` of the band, spent slowly (`tau`)
+// once the gas is < `lift`. It lights only while the shut engine still pumps at revs: pops thin out and weaken with the SIM rpm (full from `rnFull`) and
+// stop at `rnEnd`, so they span the rig's own wind-down (a heavy crank pops longer; in gear: as long as the truck keeps the revs up). They come as a light tick + a bang 80-180 ms later (`pair` = how often) with irregular gaps that widen as E runs
 // out, now and then a long one. Floored on the limiter (spark cut: each cut can light off): one per limiter bounce with probability limOn after
 // a pop / limOff after a silent one, so they come in ragged bursts; `accent` of them are full bangs.
-export const POP = { gas: 0.6, lift: 0.2, rn: 0.75, charge: 0.8, from: 0.25, tau: 1.5, end: 0.12, first: [0.08, 0.3], pair: 0.6, pairGap: [0.08, 0.18],
-  gap: [0.22, 0.46], long: 0.16, longGap: [0.6, 1.1], tick: [0.2, 0.5], bang: [0.55, 1], limOn: 0.82, limOff: 0.5, limLvl: [0.35, 0.8], accent: 0.25, gain: 2.2, limGain: 1.9 };
+export const POP = { gas: 0.6, lift: 0.2, rn: 0.75, charge: 0.8, from: 0.25, tau: 3, end: 0.12, rnEnd: 0.1, rnFull: 0.7, first: [0.08, 0.3], pair: 0.6, pairGap: [0.08, 0.18],
+  gap: [0.17, 0.36], long: 0.14, longGap: [0.45, 0.8], tick: [0.2, 0.5], bang: [0.55, 1], limOn: 0.82, limOff: 0.5, limLvl: [0.35, 0.8], accent: 0.25, gain: 2.2, limGain: 1.9 };
 /** Backfire timing (no audio): over(gas, rpm share, dt, running) once a frame -> null | { k 0..1, bang }; lim() once per limiter cut -> the same. */
 export function createPopper(rnd = Math.random, P = POP) {
   const bt = r => r[0] + (r[1] - r[0]) * rnd();
@@ -230,11 +237,12 @@ export function createPopper(rnd = Math.random, P = POP) {
       }
       if (!run) { if (E < P.from) { E = 0; return null; } run = true; pair = false; next = bt(P.first); }
       E *= Math.exp(-dt / P.tau);
-      if (E < P.end) { E = 0; return null; }
+      if (E < P.end || rn < P.rnEnd) { E = 0; run = false; return null; }
+      const x = E * Math.min(1, rn / P.rnFull);
       if ((next -= dt) > 0) return null;
-      const bang = pair || rnd() > 0.5 + 0.3 * (1 - E), tick1 = !pair && rnd() < P.pair, f = 0.45 + 0.55 * E;
+      const bang = pair || rnd() > 0.5 + 0.3 * (1 - x), tick1 = !pair && rnd() < P.pair, f = 0.45 + 0.55 * x;
       pair = tick1;
-      next = tick1 ? bt(P.pairGap) : bt(rnd() < P.long ? P.longGap : P.gap) / (0.5 + 0.5 * E);
+      next = tick1 ? bt(P.pairGap) : bt(rnd() < P.long ? P.longGap : P.gap) / (0.5 + 0.5 * x);
       return tick1 ? { k: bt(P.tick) * f, bang: false } : { k: bt(bang ? P.bang : P.tick) * f, bang };
     },
     lim() {
@@ -1243,38 +1251,38 @@ export function createAudio(opts = {}) {
     if (M.gain > 0) { g.whineOsc.frequency.setTargetAtTime(M.f, t, 0.05); g.whineBP.frequency.setTargetAtTime(M.f, t, 0.05); }
     g.whineGain.gain.setTargetAtTime(muted ? 0 : M.gain, t, 0.08);
   }
-  /** Rev limiter bounce (LIMIT): while the sim rpm sits at the redline under gas, the engine note (loops + synth) dips and recovers ~13 x a
-   *  second with a small smooth level dip, scheduled a little ahead on the audio clock (steady at any fps); lifting off cancels it at once. */
-  function limiter(v, t, idle, red) {
-    const L = LIMIT, p = g.engLim.gain, rn = ((v.rpm || 0) - idle) / (red - idle);
+  /** Rev limiter bounce (LIMIT): while the sim rpm sits at the redline under gas, the engine note (loops + synth) dips and recovers at the
+   *  rig's inertia rate (limiterPeriod) with a small smooth level dip, scheduled a little ahead on the audio clock (steady at any fps); lifting off cancels it at once. */
+  function limiter(v, t, idle, red, eng) {
+    const L = LIMIT, T = limiterPeriod(eng), up = Math.max(L.min, L.up * T), dn = Math.max(L.min, L.dn * T), p = g.engLim.gain, rn = ((v.rpm || 0) - idle) / (red - idle);
     const bend = fn => { for (const n of ENG_LOOPS) if (vox[n] && vox[n].src.detune) fn(vox[n].src.detune, 0); fn(g.oscA.detune, -14); fn(g.oscB.detune, 17); fn(g.sub.detune, 0); };
     const on = v.engineOn !== false && atLimiter(rn, clamp01(v.throttle || 0), (v.gearKey || v.gear) === 'N', sx.lim);
     if (on && !sx.lim) sx.limT = sx.limT0 = t + L.on;
-    if (!on && sx.lim) { p.cancelScheduledValues(t); p.setTargetAtTime(1, t, L.up); bend((d, c0) => { d.cancelScheduledValues(t); d.setTargetAtTime(c0, t, L.up); }); }
+    if (!on && sx.lim) { p.cancelScheduledValues(t); p.setTargetAtTime(1, t, up); bend((d, c0) => { d.cancelScheduledValues(t); d.setTargetAtTime(c0, t, up); }); }
     if (on && !sx.lim) trig.limiter++;
     sx.lim = on;
     if (!on) return;
     if (sx.limT < t) sx.limT = t;
     while (sx.limT < t + 0.12) {
-      const a = sx.limT, len = L.len * jitter(L.jit);
-      p.setTargetAtTime(L.cut, a, L.dn); p.setTargetAtTime(1, a + len, L.up);
+      const a = sx.limT, len = L.len * T * jitter(L.jit);
+      p.setTargetAtTime(L.cut, a, dn); p.setTargetAtTime(1, a + len, up);
       const c = L.cents * jitter(0.25);
-      bend((d, c0) => { d.setTargetAtTime(c0 + c, a, L.dn); d.setTargetAtTime(c0, a + len, L.up); });
+      bend((d, c0) => { d.setTargetAtTime(c0 + c, a, dn); d.setTargetAtTime(c0, a + len, up); });
       if (prof && prof.pops && sx.limT > sx.limT0 + 0.1) { const e = popper.lim(); if (e) backfire(e, Math.max(0, a + len - t), 'limPop'); }   // spark back on: the cut charge lights in the pipe
-      sx.limT += jitter(L.jit) / L.hz;
+      sx.limT += jitter(L.jit) * T;
     }
   }
   function engine(v, eng, t) {
     const idle = eng.idleRpm ?? 800, red = eng.redlineRpm ?? 5000;
-    limiter(v, t, idle, red);
+    limiter(v, t, idle, red, eng);
     v = dieView(v, t, idle);
     const dtE = Math.min(0.1, Math.max(0, t - (sx.tLast ?? t)));
     sx.tLast = t;
     // JS-side smoothing: wheel-hop rpm jitter / finger noise is filtered BEFORE it reaches playbackRate, filter and blend,
     // so loops glide instead of warbling; engine catch glides 0.6 x idle -> idle (no pitch jump)
-    const fl = sx.die ? 0.25 : 0.6, thrRaw = clamp01(v.throttle || 0), rpmPhys = Math.max(fl * idle, v.rpm || fl * idle);   // run-down sags below the usual floor
+    const fl = sx.die ? 0.25 : 0.6, thrRaw = clamp01(v.throttle || 0), rpmPhys = Math.max(fl * idle, v.rpm || fl * idle), rnSim = clamp01((rpmPhys - idle) / (red - idle));   // run-down sags below the usual floor
     const rpmInt = v.engineOn === false || rpmPhys <= idle ? rpmPhys
-      : Math.min(red, idle + (rpmPhys - idle) * lerp(INTENT_LIFT, 1, thrRaw) + INTENT_PUSH * thrRaw * (red - idle) * (1 - clamp01((rpmPhys - idle) / (red - idle))));
+      : Math.min(red, rpmPhys + INTENT_PUSH * thrRaw * (red - idle) * (1 - clamp01((rpmPhys - idle) / (red - idle))));
     const rpmRaw = rpmInt;
     const ease = (s, x, up, dn) => (s == null ? x : s + (x - s) * (1 - Math.exp(-dtE / (x > s ? up : dn))));
     const rr = sx.rrS = ease(sx.rrS, rpmPhys / red, ZONE_TAU, ZONE_TAU);   // physical rpm / redline (the roar must not follow the shaped rpm)
@@ -1294,8 +1302,8 @@ export function createAudio(opts = {}) {
     g.engLP.frequency.setTargetAtTime(V.synthLp * lerp(LP_MIN, LP_MAX, clamp01(0.75 * rn + 0.25 * thr)), t, 0.05);
     // recording: truck override > profile idle / rev slices (in place, loopStart / loopEnd) > shared engine_idle
     const over = vid && ov[vid] && ov[vid].idle, bank = !over && prof && prof.bank ? bankSlices() : null;
-    if (prof && prof.bank && !over) { bankEngine(v, eng, t, bank, rpm, thr, rn, idle); popCheck(thrRaw, rn, t, dtE); return; }
-    if (prof && prof.zones && !over) { zoneEngine(v, t, rpmPhys, thr, idle, red, dtE); popCheck(thrRaw, sx.rn, t, dtE); return; }
+    if (prof && prof.bank && !over) { bankEngine(v, eng, t, bank, rpm, thr, rn, idle); popCheck(thrRaw, rnSim, t, dtE); return; }
+    if (prof && prof.zones && !over) { zoneEngine(v, t, rpmPhys, thr, idle, red, dtE); popCheck(thrRaw, rnSim, t, dtE); return; }
     for (let i = 0; i < BANK_MAX; i++) if (vox['eb' + i]) stopLoop('eb' + i);   // truck change away from a bank profile
     const pIdle = !over && prof ? slice(prof.idle) : null;
     const pRev = pIdle && prof.rev && eo.rev ? slice(prof.rev) : null;
@@ -1357,7 +1365,7 @@ export function createAudio(opts = {}) {
       if (src) { cool.rev = BLIP_COOL * jitter(0.2); sx.flareSrc = src; sx.flareT = t; sx.flareLen = (r[2] - r[1]) / rate; src.addEventListener('ended', () => { if (sx.flareSrc === src) sx.flareSrc = null; }); }
       sx.thrLow = 0;
     }
-    if (running) popCheck(thrRaw, rn, t, dtE);
+    if (running) popCheck(thrRaw, rnSim, t, dtE);
   }
 
   /** Loop-bank engine (profile.bank): the note F = f_idle (rpm / idle)^pitchExp picks the two bank entries around it,
