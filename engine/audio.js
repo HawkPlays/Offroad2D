@@ -299,7 +299,7 @@ export const CRANKS = {
   'engine/loops/fango_crank.ogg': { start: 0.02, loop: [0.169, 0.678], catch: [0.78, 1.8], release: 0.4 },
 };
 // Backfire takes (tools/sfx-loops.mjs POPS: all from one recording): bangs + light ticks, never the same twice in a row. Per rig: rate = pipe
-// size (lower = deeper), gain. The Buggy, the open-header V8 Truggy and the Fango (performance engines); not the mild Jeep or the low-revving Bogger
+// size (lower = deeper), gain. The Bogger (big V8: deepest), the open-header V8 Truggy and the Fango; not the mild Jeep or the Buggy
 const BF_POPS = (rate, gain = 1) => ({ bang: ['engine/new_rev_backfire.ogg', ...[1, 2, 3, 4, 5].map(i => `engine/pops/bang_${i}.ogg`)], tick: [1, 2, 3, 4].map(i => `engine/pops/tick_${i}.ogg`), rate, gain });
 const popFiles = p => (p ? [...p.bang, ...p.tick] : []);
 export const ENGINE_PROFILES = {
@@ -307,7 +307,7 @@ export const ENGINE_PROFILES = {
   // Entry [file, f0 Hz, zone centre (rpm share 0 idle .. 1 redline), gain]; zoneRoar = [file, f0, gain] layered by roarK.
   // rally = the Rock Buggy: new_idle2 + new_rev with two mid notes of the same engine (new_rev.mp3), each near rate 1 at its centre
   rally:     { zones: [['engine/loops/buggy_idle.ogg', 60.2, 0, 1], ['engine/loops/buggy_mid1.ogg', 90.5, 0.15, 0.95], ['engine/loops/buggy_mid2.ogg', 141.8, 0.485, 0.95], ['engine/loops/buggy_rev.ogg', 193.4, 0.95, 1]],
-               zoneRoar: ['engine/loops/buggy_roar.ogg', 193.4, 0.95], pitchExp: 0.6, pops: BF_POPS(1), crank: 'engine/engine_crank.mp3', crankRate: 1.2,
+               zoneRoar: ['engine/loops/buggy_roar.ogg', 193.4, 0.95], pitchExp: 0.6, crank: 'engine/engine_crank.mp3', crankRate: 1.2,
                voice: { rate: 1, rpmExp: 0.6, maxRate: 2, lp: 1.2, q: 0.8, gain: 1.25, synth: 0.45, sub: 1.2, floor: 0.75, lpIdle: 0.4 } },   // sport 4-cyl buggy
   // Fango GT: one engine only (fango_*_new takes). rate 0.854 = the idle take (a fast 1700 rpm idle) brought down to a 900 rpm idle, ~99 Hz.
   // Level: the takes are bass-heavy (5-8 dB quieter than the Truggy above 450 Hz = on a phone speaker), so gain + rev + roar sit higher than the other rigs'
@@ -318,7 +318,7 @@ export const ENGINE_PROFILES = {
                crank: 'engine/engine_crank.mp3', voice: { rate: 1, rpmExp: 0.5, maxRate: 2.2, lp: 1.1, q: 0.8, gain: 1.15, synth: 0.6 } },  // utility jeep
   // heavy V8 bogger: the Dodge Charger set (idle2 = a cam lope, rev; both ~rate 1 at their end of the 700-4200 rpm band)
   charger:   { zones: [['engine/loops/bogger_idle.ogg', 48, 0, 1], ['engine/loops/bogger_rev.ogg', 148, 0.6, 0.95]],
-               zoneRoar: ['engine/loops/bogger_roar.ogg', 148, 1], pitchExp: 0.63, crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3',
+               zoneRoar: ['engine/loops/bogger_roar.ogg', 148, 1], pitchExp: 0.63, crank: 'engine/v8_plymouth_barcuda_crank_v2.mp3', pops: BF_POPS(0.76, 0.78),
                voice: { rate: 1, rpmExp: 0.6, maxRate: 2.6, lp: 0.9, q: 1.0, gain: 1.35, synth: 0.9, sub: 1.6, floor: 0.7, lpIdle: 0.35 } },
   // V8 Truggy: the takes only hold two notes (idle ~77 Hz, top ~130 Hz) -- rev and rev2 are the same note, two timbres
   barracuda: { zones: [['engine/loops/brcuda_idle.ogg', 77.2, 0, 1], ['engine/loops/brcuda_rev.ogg', 130.3, 0.4, 0.72], ['engine/loops/brcuda_rev2.ogg', 128.8, 0.85, 1.0]],
