@@ -3237,8 +3237,8 @@ test('webgl scene parity (headless): dev_prep water (murky surface + near face, 
   G.setCheckpoints([{ x: 40 }, { x: 80 }]);
   const W = G.waterObjs || [], top = W.find(o => !o.material.userData.water.uFace.value);
   const col = TUNING.render.gl.water, hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
-  const brown = ['shallow', 'deep', 'fordCol'].every(k => { const [r, g, b] = hex(col[k]); return b < 0.8 * Math.min(r, g); });   // murky brown-green: blue well under red + green
-  check('water band + near face + ford sheets built, murky brown-green (b < 0.8 min(r, g)), never blue', W.length >= 2 + (lv.ground.filter(g => /ford|water|river/.test(g.surface)).length) && !!top && brown, `${W.length} water meshes`);
+  const brown = ['shallow', 'deep', 'fordCol'].every(k => { const [r, g, b] = hex(col[k]); return b < 0.8 * Math.min(r, g); });   // muddy brown: blue well under red + green
+  check('water band + near face + ford sheets built, muddy brown (b < 0.8 min(r, g)), never blue', W.length >= 2 + (lv.ground.filter(g => /ford|water|river/.test(g.surface)).length) && !!top && brown, `${W.length} water meshes`);
   const signs = (lv.signs || []).length; let boards = 0; G.world.traverse(o => { if (o.isMesh && o.geometry.type === 'BoxGeometry' && Array.isArray(o.material)) boards++; });
   check('a board per sign (+ stage posts)', boards >= signs && signs > 0, `${boards} boards, ${signs} signs`);
   check('finish gate: 2 flags; checkpoints: 2 flag posts', (G.flags || []).length === (lv.finish ? 2 : 0) && G._cpObjs.length === 2);
