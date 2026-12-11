@@ -52,7 +52,7 @@ export function wetBandGeometry(q, groundAt, rim, h = 0.12, a = 0.38, step = 0.1
   g.setIndex(idx); g.computeBoundingSphere(); return g;
 }
 
-/** Earth banks holding a water band at both trail edges (a real pool, not a sheet standing over the rim): per side a berm just
+/** Earth banks holding a water band at the far trail edge (a real pool, not a sheet standing over the rim; near side = the front face): a berm just
  *  OUTSIDE the rim (rim − 2 cm .. rim + 0.6 m: never where a tyre on the trail rides), its crest W.bank m above the water where
  *  the water stands above the rim top, flush with the rim top elsewhere (tapers out where the pool gets shallow), outer slope down
  *  onto the drawn edge drop. Ground attributes for a triplanar ground material (gcA / gcB shade: wet + dark under the crest). */
