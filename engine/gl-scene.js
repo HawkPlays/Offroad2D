@@ -27,7 +27,7 @@ export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
   const fp = [], fd = [], fi = [];
   for (let i = 0; i <= nx; i++) {
     const x = q.x0 + (q.x1 - q.x0) * i / nx, y = yAt ? yAt(x, rim) : q.y, g = Math.min(y, groundAt(x, rim));
-    fp.push(x, y, rim, x, g, rim); fd.push(y - g, 0);
+    fp.push(x, y, rim, x, g, rim); fd.push(0, y - g);                // face: wd = depth BELOW the surface (0 at the top)
   }
   for (let i = 0; i < nx; i++) { const a = 2 * i; fi.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
   const face = new THREE.BufferGeometry();
@@ -38,6 +38,20 @@ export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
   return { top, face, wet };
 }
 
+/** Wet band on the drawn ground just above a water band's waterline (darker, damp earth), a vertex-alpha overlay 8 mm over the
+ *  ground: alpha `a` at the waterline fading to 0 by `h` m above it (and quickly below it, under the water). Cells only near the shore. */
+export function wetBandGeometry(q, groundAt, rim, h = 0.12, a = 0.38, step = 0.15) {
+  const x0 = q.x0 - 1.5, x1 = q.x1 + 1.5, nx = Math.ceil((x1 - x0) / step), nz = Math.ceil(2 * rim / step), pos = [], col = [], idx = [], H = [];
+  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+    const x = x0 + (x1 - x0) * i / nx, z = -rim + 2 * rim * j / nz, g = groundAt(x, z), e = g - q.y;
+    const al = e >= 0 ? a * Math.max(0, 1 - e / h) ** 1.5 : a * Math.max(0, 1 + e / 0.03);
+    pos.push(x, g + 0.008, z); col.push(0.09, 0.07, 0.045, al); H.push(al);
+  }
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const p = j * (nx + 1) + i, b = p + 1, c = p + nx + 1, d = c + 1; if (H[p] + H[b] + H[c] + H[d] > 0.004) idx.push(p, c, b, b, c, d); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+  g.setIndex(idx); g.computeBoundingSphere(); return g;
+}
+
 /** Earth banks holding a water band at both trail edges (a real pool, not a sheet standing over the rim): per side a berm just
  *  OUTSIDE the rim (rim − 2 cm .. rim + 0.6 m: never where a tyre on the trail rides), its crest W.bank m above the water where
  *  the water stands above the rim top, flush with the rim top elsewhere (tapers out where the pool gets shallow), outer slope down
@@ -45,7 +59,7 @@ export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
 export function bankGeometry(q, groundAt, rim, crest = 0.05, step = 0.2) {
   const x0 = q.x0 - 0.6, x1 = q.x1 + 0.6, nx = Math.max(2, Math.ceil((x1 - x0) / step)), PZ = [-0.02, 0.06, 0.22, 0.4, 0.6];
   const pos = [], sh = [], idx = [];
-  for (const sd of [-1, 1]) {
+  for (const sd of [-1]) {                                          // far side only: the near side is the 2.5D cutaway (murky front face)
     const b = pos.length / 3;
     for (let i = 0; i <= nx; i++) {
       const x = x0 + (x1 - x0) * i / nx, gr = groundAt(x, sd * rim), inB = x >= q.x0 && x <= q.x1 ? 1 : Math.max(0, 1 - Math.min(Math.abs(x - q.x0), Math.abs(x - q.x1)) / 0.6);
@@ -97,14 +111,20 @@ export function waterMaterial(nrm, face = false) {
       .replace('#include <color_fragment>', `#include <color_fragment>
   float dk = smoothstep(0.0, ${W.deepD.toFixed(3)}, vWd), dk2 = sqrt(dk);
   vec3 wc = mix(uShal, uDeep, dk2) * (0.94 + 0.12 * wNoise(vWp.xz * 0.3 + uT * 0.02));   // murky: darker with depth
-  float shore = smoothstep(-0.004, 0.006, vWd);                    // crisp waterline (a real edge, not a fade to clear)
-  float foam = uFace > 0.5 ? 0.0 : (1.0 - smoothstep(0.0, ${W.foamD.toFixed(3)}, vWd)) * smoothstep(0.35, 0.75, wNoise(vWp.xz * 7.0 + vec2(uT * 0.25, -uT * 0.18)) * 0.7 + wNoise(vWp.xz * 2.1 - uT * 0.05) * 0.5);
+  float shore = smoothstep(0.0, ${W.fadeD.toFixed(3)}, vWd);       // shallows fade to clear by depth: no hard line where it meets the ground
+  float cl = (smoothstep(0.0, 0.012, vWd) - smoothstep(0.02, 0.07, vWd)) * (0.45 + 0.55 * wNoise(vWp.xz * 9.0 + vec2(uT * 0.3, -uT * 0.2)));   // faint ripple / foam contact line
+  float foam = uFace > 0.5 ? 0.0 : max(cl * 0.6, (1.0 - smoothstep(0.0, ${W.foamD.toFixed(3)}, vWd)) * 0.5 * smoothstep(0.45, 0.8, wNoise(vWp.xz * 7.0 + vec2(uT * 0.25, -uT * 0.18)) * 0.7 + wNoise(vWp.xz * 2.1 - uT * 0.05) * 0.5));
   float rip = 0.0;
   for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = length(d); rip += uRip[i].z * sin(r * 9.0 - uT * 5.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)); }
   foam = max(foam, clamp(abs(rip) * 0.55 - 0.12, 0.0, 0.5));
-  diffuseColor.rgb = mix(wc, uFoam, foam * 0.7);
-  diffuseColor.a = uFace > 0.5 ? ${W.faceA.toFixed(3)} : mix(${W.shallowA.toFixed(3)}, ${W.deepA.toFixed(3)}, dk) * shore;
-  float wl = 1.0 - smoothstep(0.0, 0.025, vWd); diffuseColor.rgb = mix(diffuseColor.rgb, uFoam * 0.8, wl * 0.5); diffuseColor.a = max(diffuseColor.a, wl * shore * 0.85);   // meniscus line`)
+  if (uFace > 0.5) {                                                // near face = a murky cross-section: see-through at the top (the trail bed
+    float fd = smoothstep(0.0, ${W.faceD.toFixed(3)}, vWd);         // shows faintly), darker + opaque with depth, a lighter surface line
+    diffuseColor.rgb = mix(uShal * 1.05, uDeep * 0.75, fd) + uFoam * 0.35 * (1.0 - smoothstep(0.0, 0.025, vWd));
+    diffuseColor.a = mix(${W.faceTopA.toFixed(3)}, ${W.faceA.toFixed(3)}, fd);
+  } else {
+    diffuseColor.rgb = mix(wc, uFoam, foam * 0.7);
+    diffuseColor.a = max(mix(${W.shallowA.toFixed(3)}, ${W.deepA.toFixed(3)}, dk) * shore, foam * 0.35 * step(0.0, vWd));
+  }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   if (uFace < 0.5) {
     // two scales: a big slow swell (noise gradient, swellL m, swellA) + faint fine ripples (the normal map, nTile m, nStr), slow drift

@@ -15,7 +15,7 @@ import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigi
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
-import { waterGeometry, bankGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
+import { waterGeometry, bankGeometry, wetBandGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
 import { Spotter } from './spotter.js';
 import { paintIcon } from './icons.js';
 import { str } from './strings.js';
@@ -525,7 +525,9 @@ export class RendererGL {
     this.resize();
   }
   /** Stochastic (hex) ground tiling on every ground material that allows it, except on LOW quality (plain tiling: cheaper). */
-  _stochAll() { const on = this.q.mode !== 'low' ? 1 : 0; if (this._gmats) for (const m of this._gmats.values()) if (m.userData.stochOK) m.userData.ground.gStoch.value = on; }
+  _stochAll() { if (this._gmats) for (const m of this._gmats.values()) this._stochSet(m); }
+  /** Ground material quality knobs: stochastic tiling (gStoch) + the ~22 m macro term (gMacroL, 1.1 x gMacro), off on LOW. */
+  _stochSet(m) { if (!m.userData.stochOK) return; const on = this.q && this.q.mode === 'low' ? 0 : 1; m.userData.ground.gStoch.value = on; m.userData.ground.gMacroL.value = 1.1 * on; }
   resize() {
     const c = this.canvas, dpr = Math.max(0.5, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, this.q.dpr));
     const w = Math.max(1, Math.round((c.clientWidth || 800) * dpr)), h = Math.max(1, Math.round((c.clientHeight || 450) * dpr));
@@ -670,7 +672,9 @@ export class RendererGL {
     const gA = (x, z) => this._groundAt(x, z);
     for (const q of level.water || []) {
       const G = waterGeometry(q, gA, rim); add(G.top, top); add(G.face, face);
-      if (this.art) { const b = new THREE.Mesh(bankGeometry(q, gA, rim, W.bank), this._gmat('dirt', 'mud')); b.castShadow = b.receiveShadow = true; b.userData.kind = 'bank'; this.world.add(b); }   // earth banks hold it
+      if (this.art) { const b = new THREE.Mesh(bankGeometry(q, gA, rim, W.bank), this._gmat('dirt', 'mud')); b.castShadow = b.receiveShadow = true; b.userData.kind = 'bank'; this.world.add(b); }   // far earth bank holds it
+      const wb = new THREE.Mesh(wetBandGeometry(q, gA, rim, W.wetH, W.wetA), this._wetBandM || (this._wetBandM = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })));
+      wb.renderOrder = 1; wb.userData.kind = 'wetband'; this.world.add(wb);   // damp earth above the waterline
     }
     // fords (ground runs on a water surface): a thin sheet W.ford over the drawn ground, its depth breathing a little (ripples / sheen)
     for (const g of this.terrain.ground) if (isWater(g.surface) && g.base.length >= 2) {
@@ -794,7 +798,7 @@ export class RendererGL {
       const G = TUNING.render.gl, M = G.texM, K = G.nrmK, nk = ((K[a] ?? 1) + (K[b] ?? 1)) / 2, T3 = tri === true;   // per-class strength (weak maps lifted)
       const ground = c => !/^(log|plank|boulder)/.test(c);           // directional grain (bark, boards) keeps plain tiling
       m = groundMaterial(this.art.ground, a, b, M[a], M[b], { normal: G.nrm * nk * (T3 ? 1.2 : 1), tri: T3, steep: tri === 'steep', stoch: ground(a) && ground(b) }); this._gmats.set(key, m);
-      if (m.userData.stochOK) m.userData.ground.gStoch.value = this.q && this.q.mode === 'low' ? 0 : 1;
+      this._stochSet(m);
       if (this.stutter) this.stutter.note('mat ' + key);
     }
     return m;

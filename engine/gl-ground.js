@@ -32,7 +32,7 @@ mat3 gTBN(vec3 p, vec3 N, vec2 uv) {                       // three's getTangent
 // stochastic hex tiling (gStoch 1; Mikkelsen 2022): world uv on a triangle grid (cells ≈ 0.64 texture tile), each grid vertex
 // a random rotation + offset; a pixel blends its 3 vertices' samples (barycentric^5, luminance-weighted: the seams follow the
 // texture's own detail, no contrast loss). Gradients from the unrotated uv (no mip seams). Normal xy rotated back to uv space.
-uniform float gStoch;
+uniform float gStoch, gMacroL;
 vec3 gHw; mat2 gHr[3]; vec2 gHo[3];
 vec2 gH2(vec2 p) { return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
 void gHexInit(vec2 p) {
@@ -66,7 +66,7 @@ const FRAG_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
   float gB = vGw.x;
   if (gB > 0.001 && gB < 0.999) gB = clamp((gB - 0.5) * 1.3 + 0.5 + (dot(cB, vec3(0.3, 0.6, 0.1)) - dot(cA, vec3(0.3, 0.6, 0.1))) * 1.2
     + (gNoise(vGuv * 1.3) - 0.5) * 0.5 + (gNoise(vGuv * 4.1) - 0.5) * 0.2, 0.0, 1.0);
-  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gStoch * 1.1;
+  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gMacroL;
   diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
 const FRAG_ROUGH = `vec4 nA, nB; if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
   float roughnessFactor = clamp(roughness * mix(nA.b, nB.b, gB) * vGw.y, 0.05, 1.0);`;
@@ -89,7 +89,7 @@ const STEEP_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
   float gB = vGw.x;
   if (gB > 0.001 && gB < 0.999) gB = clamp((gB - 0.5) * 1.3 + 0.5 + (dot(cB, vec3(0.3, 0.6, 0.1)) - dot(cA, vec3(0.3, 0.6, 0.1))) * 1.2
     + (gNoise(vGuv * 1.3) - 0.5) * 0.5 + (gNoise(vGuv * 4.1) - 0.5) * 0.2, 0.0, 1.0);
-  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gStoch * 1.1;
+  float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gMacroL;
   diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
 const STEEP_ROUGH = `vec4 nA, nB, nWX = vec4(0.5, 0.5, 1.0, 1.0), nWZ = nWX;
   if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
@@ -138,7 +138,7 @@ const SUN_SHADOW = THREE.ShaderChunk.lights_fragment_begin.replace('directionalL
 export function groundMaterial(T, a, b, sa, sb, o = {}) {
   const m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, flatShading: !!o.flat });
   const U = { gMapA: { value: T[a].c }, gNrmA: { value: T[a].n }, gMapB: { value: T[b].c }, gNrmB: { value: T[b].n },
-    gScA: { value: 1 / sa }, gScB: { value: 1 / sb }, gNrmS: { value: o.normal ?? 1 }, gMacro: { value: o.macro ?? 0.22 }, gStoch: { value: 0 } };
+    gScA: { value: 1 / sa }, gScB: { value: 1 / sb }, gNrmS: { value: o.normal ?? 1 }, gMacro: { value: o.macro ?? 0.22 }, gStoch: { value: 0 }, gMacroL: { value: 0 } };
   m.userData.ground = U; m.userData.stochOK = !!o.stoch && !o.tri;   // stochastic tiling allowed (ground classes; never planks / bark: their grain has a direction)
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
