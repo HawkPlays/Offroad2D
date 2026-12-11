@@ -1323,11 +1323,11 @@ test('engine heat: load x rpm - cooling: floored 2WD wheelspin climb in L overhe
     check(`${id}: careful crawl <= 0.1, H flat out <= 0.1`, b.pk <= 0.1 && h.pk <= 0.1, `${n2(b.pk)} ${n2(h.pk)}`);
   }
 });
-test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels)', ['content', 'lint'], check => {
+test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels / water)', ['content', 'lint'], check => {
   const base = new URL('../assets/gl/', import.meta.url), man = JSON.parse(FS_.readFileSync(new URL('manifest.json', base), 'utf8'));
   let n = 0;
   for (const [k, e] of Object.entries(man)) for (const key of ['file', 'normal', 'disp']) if (e && e[key]) {
-    n++; check(`${k}.${key} ${e[key]}`, /^(sky|layers|ground|rock|wood|wheels)\/[\w.-]+$/.test(e[key]) && FS_.existsSync(new URL(e[key], base)));
+    n++; check(`${k}.${key} ${e[key]}`, /^(sky|layers|ground|rock|wood|wheels|water)\/[\w.-]+$/.test(e[key]) && FS_.existsSync(new URL(e[key], base)));
   }
   check('manifest lists >= 50 files', n >= 50, n);
   const loose = FS_.readdirSync(base).filter(f => /\.(webp|bin|png)$/.test(f));
@@ -3228,6 +3228,34 @@ test('webgl fall (headless): driving off either edge, every rig tips over the li
     });
     check(`${id} ${sd > 0 ? 'near' : 'far'} side: falls ${sd > 0 ? 'toward' : 'away from'} the camera, never inside the trail`, frames > 5 && fell && side === sd && worst <= 0.03 && !back, `${frames} frames, deepest ${n3(worst)} m inside, shift ${n2(prev)} m, ${back} steps back`);
   }
+});
+test('webgl scene parity (headless): dev_prep water (muddy surface + near face, never blue), ford sheets, signs, finish flags, checkpoint flags (pass = green), wading wets the rig (dries after), entry splash drops, impact + lock kick shake the camera', ['render', 'smoke'], check => {
+  const lv = DEV_DET, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
+  const phys = new PhysicsWorld(lv), cfg = VEHICLES.crawler03, x0 = 49, car = new Vehicle(phys, cfg, { x: x0, y: phys.groundAt(x0) });
+  const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
+  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  G.setCheckpoints([{ x: 40 }, { x: 80 }]);
+  const W = G.waterObjs || [], top = W.find(o => !o.material.userData.water.uFace.value);
+  const col = TUNING.render.gl.water, hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const brown = ['shallow', 'deep'].every(k => { const [r, g, b] = hex(col[k]); return r >= g && g >= b; }) && (() => { const [r, g, b] = hex(col.fordCol); return r >= g && g >= b; })();
+  check('water band + near face + ford sheets built, muddy brown (r >= g >= b), never blue', W.length >= 2 + (lv.ground.filter(g => /ford|water|river/.test(g.surface)).length) && !!top && brown, `${W.length} water meshes`);
+  const signs = (lv.signs || []).length; let boards = 0; G.world.traverse(o => { if (o.isMesh && o.geometry.type === 'BoxGeometry' && Array.isArray(o.material)) boards++; });
+  check('a board per sign (+ stage posts)', boards >= signs && signs > 0, `${boards} boards, ${signs} signs`);
+  check('finish gate: 2 flags; checkpoints: 2 flag posts', (G.flags || []).length === (lv.finish ? 2 : 0) && G._cpObjs.length === 2);
+  G.checkpointPass(0); const dr = (s, dt = 1 / 60) => G.draw({ vehicle: s, dyn: phys.getDynamic(), dt, cam: '2.5D' });
+  dr(car.getState()); for (let k = 0; k < 60; k++) dr(car.getState());
+  const C0 = G._cpObjs[0].mat.color, C1 = G._cpObjs[1].mat.color;
+  check('a passed checkpoint flag turns green, the next stays amber', C0.g > C0.r && C1.r > C1.b, `${C0.getHexString()} / ${C1.getHexString()}`);
+  // drive into the water: wet + splash
+  car.startEngine(); shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: true, throttle: 0.8 });
+  let drops = 0, wetMax = 0, inW = false;
+  run(phys, 12, () => { const s = car.getState(); const n0 = G.dust.n; dr(s); drops = Math.max(drops, G.dust.n - n0); wetMax = Math.max(wetMax, G.truck.wet.uWet.value.y); inW = inW || !!s.wade; return s.x < 60; });
+  check('wading: the rig turns wet (uWet k = 1) and the entry splashes', inW && wetMax === 1 && drops > 3, `wade ${inW}, wet ${n2(wetMax)}, max new particles per frame ${drops}`);
+  const s1 = { ...car.getState(), wade: null }; for (let k = 0; k < 120; k++) dr(s1, 0.05);
+  check('out of the water it dries (wetness falls)', G.truck.wet.uWet.value.y < 0.85, n2(G.truck.wet.uWet.value.y));
+  // shake
+  const o0 = [G._ox, G._oy]; G.impact({ trauma: 0.6, wheel: 0, dust: 0 }); dr(s1, 1 / 60); const d1 = Math.hypot(G._ox - o0[0], G._oy - o0[1]);
+  check('impact trauma moves the camera (shake)', G.shake.trauma > 0.3 && d1 > 0.5, `trauma ${n2(G.shake.trauma)}, ${n2(d1)} px`);
 });
 test('webgl smoke pool (headless): nose up 35 deg on the flat the exhaust never goes into the ground -- it spreads both ways along it, then rises; no more puffs than level (the Bogger\'s tall stacks stay clear)', ['render', 'smoke'], check => {
   const lv = flat('rock'), cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };

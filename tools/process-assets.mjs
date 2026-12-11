@@ -630,6 +630,15 @@ for (const [k, name, o] of PBR) {
   const t0 = Date.now(), m = processPbr(path.join(RAW, TDIR, z), name, o); man[name] = m;
   console.log(`${name.padEnd(14)} ${(m.bytes / 1024).toFixed(0).padStart(4)} + ${(m.bytesN / 1024).toFixed(0).padStart(4)} KB seam ${m.seamX}/${m.seamY} n ${m.seamNX}/${m.seamNY} (raw ${m.rawSeam.join('/')}) lowfreq ${m.lfRaw} -> ${m.lf}  ${Date.now() - t0} ms`);
 }
+// water ripple normal map (assets/raw/textures/water_map_n.png, OpenGL tangent normals, tiles): lossless WebP as-is (it is data)
+{ const src = path.join(RAW, TDIR, 'water_map_n.png'), name = 'tex_water';
+  if (fs.existsSync(src) && (!ONLY || ONLY.has(name))) {
+    fs.mkdirSync(path.join(OUT, 'water'), { recursive: true }); const out = path.join(OUT, 'water', 'tex_water_n.webp');
+    const cw = spawnSync('cwebp', ['-quiet', '-lossless', '-z', '6', src, '-o', out]);
+    if (cw.status !== 0) ff(['-i', src, '-c:v', 'libwebp', '-lossless', '1', '-compression_level', '6', out]);
+    man[name] = { src: 'water_map_n.png', kind: 'normal', file: 'water/tex_water_n.webp', normal: 'water/tex_water_n.webp', bytes: fs.statSync(out).size };
+    console.log(`${name.padEnd(14)} ${(man[name].bytes / 1024).toFixed(0).padStart(4)} KB (normal only)`);
+  } }
 for (const k of Object.keys(man)) if (man[k] && man[k].file && !fs.existsSync(path.join(OUT, man[k].file))) delete man[k];   // removed outputs
 man.skyMap = { day: 'sky_day', dusk: 'sky_dusk', overcast: 'sky_overcast', night: 'sky_night' };
 fs.writeFileSync(manPath, JSON.stringify(man, null, 1) + '\n');

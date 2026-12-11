@@ -15,6 +15,10 @@ import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigi
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
+import { waterGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
+import { Spotter } from './spotter.js';
+import { paintIcon } from './icons.js';
+import { str } from './strings.js';
 import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, creaseNormals, blobTexture, fbm } from './gl-ground.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -41,6 +45,7 @@ export function dustWake(dx, dy, dz, w, R, out) {
   out[3] = f * k * edge;
   return out[3] > 0.02;
 }
+const WFX = { wetD: 0.03, splashV: 0.8, splashRef: 8, splashMin: 4, splashMax: 34, bowV: 1.5, bowRate: 9, bowMax: 60 };   // renderer.js WATER_FX
 const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|clay|slick|swamp/.test(n || ''), isWater = n => /ford|water|river/.test(n || '');
 const QMODES = { low: 1, med: 1.5, high: 2 };
 // art (assets/gl, built by tools/process-assets.mjs from the git-ignored assets/raw): ground classes = gl-ground.js SURF_TEX
@@ -418,7 +423,9 @@ export class RendererGL {
     }
     this.viewHeight = opts.viewHeight || TUNING.render.refViewPx / TUNING.render.PX_PER_M;
     this.minViewWidth = opts.minViewWidth || 15;
-    this.zoom = 1; this.cam = { x: 0, y: 0, ready: false }; this.t = 0; this.shakeScale = 1;
+    this.zoom = 1; this.cam = { x: 0, y: 0, ready: false }; this.t = 0;
+    this.shakeScale = opts.shake ?? (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.3 : 1);
+    this.shake = createShake(); this.cps = []; this.spotter = new Spotter();
     this.q = { mode: 'auto', dpr: 1.5, detail: true, lite: false, cap: 0 };
     this.autoMemory = null; this.onAutoMemory = null; this.onKick = null;
     this.level = null; this.terrain = null; this.shape = null; this.showroom = false; this._lampK = 0;
@@ -460,8 +467,9 @@ export class RendererGL {
     // displacement maps (*_disp.bin, DISP² bytes): applied once to meshes at build (gl-detail.js), never per frame
     const disp = man => Promise.all(DISP_CLASSES.map(c => { const e = man['tex_' + c]; return e && e.disp ? fetch(ART + e.disp).then(r => r.arrayBuffer()).then(b => [c, dispMap(new Uint8Array(b), e.dispN)]) : [c, null]; }))
       .then(L => Object.fromEntries(L.filter(e => e[1])));
-    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), ...names.map(n => get(man, n))])).then(([man, D, ...tx]) => {
+    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), man.tex_water ? get(man, 'tex_water_n') : null, ...names.map(n => get(man, n))])).then(([man, D, wn, ...tx]) => {
       const T = {}; names.forEach((n, i) => { T[n] = tx[i]; });
+      if (wn) { wn.wrapS = wn.wrapT = THREE.RepeatWrapping; T.tex_water_n = wn; }   // water ripple normals (optional asset)
       for (const n of LAYER_ART) T[n].wrapS = THREE.RepeatWrapping;
       for (const n of names) if (n.startsWith('tex_') || n.startsWith('wheel_tread')) T[n].wrapS = T[n].wrapT = THREE.RepeatWrapping;
       const ground = {}; for (const c of TEX_CLASSES) ground[c] = { c: T['tex_' + c], n: T['tex_' + c + '_n'] };
@@ -570,12 +578,14 @@ export class RendererGL {
   }
   setShowroom(on = true) { this.showroom = !!on; }
   showroomSwap() {}
-  setCheckpoints() {}
-  checkpointPass() {}
-  lockKick() {}
+  /** Level checkpoints [{x}]: a post + cloth flag on the far edge (amber, green once passed; a pass flashes it). */
+  setCheckpoints(cps) { this.cps = (cps || []).map(c => ({ x: c.x, flash: 0, passed: false })); if (this.terrain) this._cpFlags(); }
+  checkpointPass(i) { const c = this.cps && this.cps[i]; if (c) { c.flash = 1; c.passed = true; } }
+  lockKick() { this.shake.lk = 0; }
   clearFx() { this._pops = null; for (const p of [this.dust, this.smoke, this.flame]) { p.n = 0; p.step(0, () => -1e9); } }
-  impact(f) {                                                           // impact dust puff at the wheel (no camera shake in the prototype)
-    const o = this._v && this._v.wheels && this._v.wheels[f.wheel];
+  impact(f) {                                                           // impact: camera shake + a dust puff at the wheel
+    if (f && f.trauma) this.shake.kick(f.trauma, TUNING.fx.camera.shakeMax);
+    const o = f && this._v && this._v.wheels && this._v.wheels[f.wheel];
     if (!o || !(f.dust > 0)) return;
     if (this.stutter) this.stutter.first('fx', 'impact ' + (f.kind || ''));
     const c = this._surfCol(o.surface), y = (o.hy ?? o.y) - o.radius;
@@ -635,6 +645,7 @@ export class RendererGL {
     this._bridges(level);
     this._anchors(level);
     this._polygons(level);
+    this._sceneLevel(level);
     this.logDefs = level.logDefs || [];
     { const ys = []; for (const g of TR.ground) for (const p of g.base) ys.push(p[1]); ys.sort((a, b) => a - b); this.bg.yRef = ys.length ? ys[ys.length >> 1] : 0; }
     // no first-sight hitch: upload this level's ground textures + compile the programs now (a class entering the view mid-drive
@@ -648,8 +659,124 @@ export class RendererGL {
     }
   }
 
+  /** Level scene parity (setLevel): water bands (muddy surface + near face), a shallow water sheet over ford ground runs,
+   *  signposts, stage posts, the finish gate, checkpoint flags (setCheckpoints). Visual only. */
+  _sceneLevel(level) {
+    const T = this.terrain.trail, rim = T.rim ?? 2.85, W = TUNING.render.gl.water, nrm = this.art && this.art.T.tex_water_n;
+    const top = this._wMat || (this._wMat = waterMaterial(nrm)), face = this._wFace || (this._wFace = waterMaterial(nrm, true));
+    if (top.userData.water.uNrm.value !== (nrm || null)) { for (const m of [top, face]) { m.userData.water.uNrm.value = nrm || null; m.userData.water.uHasN.value = nrm ? 1 : 0; } }
+    this.waterObjs = [];
+    const add = (geo, m) => { const o = new THREE.Mesh(geo, m); o.receiveShadow = true; o.renderOrder = 2; o.userData.kind = 'water'; this.world.add(o); this.waterObjs.push(o); return o; };
+    const gA = (x, z) => this._groundAt(x, z);
+    for (const q of level.water || []) { const G = waterGeometry(q, gA, rim); add(G.top, top); add(G.face, face); }
+    // fords (ground runs on a water surface): a thin sheet W.ford over the drawn ground, its depth breathing a little (ripples / sheen)
+    for (const g of this.terrain.ground) if (isWater(g.surface) && g.base.length >= 2) {
+      const x0 = g.base[0][0], x1 = g.base[g.base.length - 1][0];
+      add(waterGeometry({ x0, x1, y: 0 }, gA, rim - 0.06, 0.25, (x, z) => gA(x, z) + W.ford * (0.7 + 0.3 * Math.sin(x * 2.3 + z * 1.7))).top, top);
+    }
+    // signposts (level signs: icon + short text from strings), stage posts (flag icon + number), finish gate
+    const zA = ropeRowZ(T), postM = this.art ? this._gmat('plank_v', 'plank_v') : new THREE.MeshLambertMaterial({ color: lin('#4a3420'), map: this.tex });
+    const post = (x, z, h, r = 0.065) => { const gy = this.terrain.surfY(x, z), m = new THREE.Mesh(postGeometry(r, (h + 0.15) / 2, r, x), postM); m.position.set(x, gy - 0.15 + (h + 0.15) / 2, z); m.castShadow = m.receiveShadow = true; this.world.add(m); return gy; };
+    const board = (x, z, y, w, h, paint) => {
+      const tex = boardTexture(Math.round(w * 160), Math.round(h * 160), paint), mats = new THREE.MeshLambertMaterial({ color: lin('#4b3b2a') });
+      const front = tex ? new THREE.MeshLambertMaterial({ map: tex }) : mats;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.05), [mats, mats, mats, mats, front, mats]); m.position.set(x, y, z + 0.08); m.castShadow = m.receiveShadow = true; this.world.add(m); return m;
+    };
+    const ink = '#e9dcbf';
+    for (const g0 of level.signs || []) {
+      if (!Number.isFinite(g0.x)) continue;
+      const text = str(g0.key).slice(0, 12).toUpperCase(), z = g0.layer === 'far' ? zA - 0.1 : -(T.edge + 0.25), tw = text ? 0.155 * text.length + 0.12 : 0, w = 0.62 + tw, h = 0.56;
+      const gy = post(g0.x, z, 1.55);
+      board(g0.x, z, gy + 1.55 - h / 2, w, h, (c, W2, H2) => { const k = H2 / 56; c.save(); c.translate(6 * k, 6 * k); paintIcon(c, g0.icon, 0, 0, 44 * k, { color: ink, lw: 2.6 * k });
+        if (text) { c.fillStyle = ink; c.font = `bold ${Math.round(24 * k)}px system-ui, sans-serif`; c.textBaseline = 'middle'; c.fillText(text, 52 * k, 22 * k); } c.restore(); });
+    }
+    for (const st of level.stages || []) {
+      const gy = post(st.x, zA, 1.9, 0.08), num = (String(st.name || '').match(/\d+/) || [''])[0];
+      board(st.x, zA, gy + 1.7, 1.5, 0.5, (c, W2, H2) => { const k = H2 / 50; c.fillStyle = ink; c.textAlign = 'center'; c.textBaseline = 'middle';
+        if (num) { paintIcon(c, 'flag', W2 / 2 - 52 * k, H2 / 2 - 19 * k, 38 * k, { color: ink, lw: 2.6 * k }); c.font = `bold ${Math.round(34 * k)}px system-ui, sans-serif`; c.fillText(num, W2 / 2 + 18 * k, H2 / 2); }
+        else { c.font = `bold ${Math.round(30 * k)}px system-ui, sans-serif`; c.fillText(String(st.name || ''), W2 / 2, H2 / 2); } });
+    }
+    this.flags = [];
+    if (level.finish) {                                                // finish gate: a pole on each edge, checkered cloth (dull, not toy-bright)
+      const x = level.finish.x, chk = boardTexture(96, 64, c => { for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) { c.fillStyle = (i + j) % 2 ? '#141414' : '#d8d4c8'; c.fillRect(i * 32, j * 32, 32, 32); } });
+      for (const z of [-rim + 0.25, rim - 0.25]) {
+        const gy = post(x, z, 2.4, 0.045), geo = flagGeometry(0.9, 0.6, 10), m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: chk ? 0xffffff : 0xd0ccc0, map: chk, roughness: 0.9, side: THREE.DoubleSide }));
+        m.position.set(x + 0.04, gy + 2.05, z); m.castShadow = true; this.world.add(m); this.flags.push({ m, ph: z });
+      }
+    }
+    this._cpFlags();
+  }
+  /** Checkpoint posts + flags (rebuilt on setCheckpoints / setLevel), at the anchor row + 0.2 m like 2.5D. */
+  _cpFlags() {
+    for (const c of this._cpObjs || []) { this.world.remove(c.g); c.g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+    this._cpObjs = [];
+    if (!this.terrain) return;
+    const z = ropeRowZ(this.terrain.trail) + 0.2, postM = this.art ? this._gmat('plank_v', 'plank_v') : new THREE.MeshLambertMaterial({ color: lin('#4a3420') });
+    for (const c of this.cps) {
+      const g = new THREE.Group(), gy = this.terrain.surfY(c.x, z), p = new THREE.Mesh(postGeometry(0.045, 0.7, 0.045, c.x), postM); p.position.set(c.x, gy + 0.55, z);
+      const mat = new THREE.MeshStandardMaterial({ color: lin('#c79a32'), roughness: 0.85, side: THREE.DoubleSide, emissive: 0x000000 }), f = new THREE.Mesh(flagGeometry(0.5, 0.3, 8), mat);
+      f.position.set(c.x + 0.045, gy + 1.08, z); p.castShadow = f.castShadow = true; g.add(p, f); this.world.add(g);
+      this._cpObjs.push({ g, f, mat, c });
+    }
+  }
+  /** Per frame (play): water time + wheel ripples, flags waving, checkpoint flash / colour, the rig's wet look. */
+  _sceneTick(v, dt) {
+    const t = this.t, W = TUNING.render.gl.water;
+    for (const m of [this._wMat, this._wFace]) if (m) m.userData.water.uT.value = t;
+    if (this._wMat) {                                                  // ripple rings round the tyres in the water (stronger when moving)
+      const R = this._wMat.userData.water.uRip.value, wd = v && v.wade, sp = v ? Math.hypot(v.vx || 0, v.vy || 0) : 0;
+      for (let i = 0; i < 4; i++) {
+        const o = v && v.wheels && v.wheels[i], d = wd && o ? wd.depth[i] || 0 : 0, k = d > 0.03 ? Math.min(1, 0.25 + sp * 0.35) * Math.min(1, d / 0.2) : 0;
+        if (o) { R[i].x = o.x; R[i].y = o.z ?? 0; } R[i].z += (k - R[i].z) * Math.min(1, dt * 4);
+      }
+      if (this._applyWaterEnv) this._applyWaterEnv();
+    }
+    for (const F of this.flags || []) waveFlag(F.m.geometry, t, F.ph);
+    for (const C of this._cpObjs || []) {
+      const c = C.c; waveFlag(C.f.geometry, t, c.x);
+      if (c.flash > 0) c.flash = Math.max(0, c.flash - dt * 1.4);
+      C.mat.color.copy(lin(c.passed ? '#3f8f58' : '#c79a32')).lerp(lin('#fff0c8'), c.flash); C.mat.emissive.setRGB(0.5 * c.flash, 0.42 * c.flash, 0.2 * c.flash);
+    }
+    const K = this.truck; if (!K || !K.wet || !v) return;
+    // wet look: under the water line (chassis frame) while wading; it stays and dries over W.dry s once out
+    const U = K.wet, wd = v.wade, P = this._wp || (this._wp = new THREE.Vector3()), dry = dt / W.dry;
+    U.uRootInv.value.copy(K.root.matrixWorld).invert();
+    if (wd && wd.y != null && wd.depth.some(d => d > 0.03)) {
+      const ly = P.set(v.x, wd.y, v.z || 0).applyMatrix4(U.uRootInv.value).y;
+      U.uWet.value.x = U.uWet.value.y > 0.5 ? Math.max(U.uWet.value.x, ly) : ly; U.uWet.value.y = 1;
+    } else U.uWet.value.y = Math.max(0, U.uWet.value.y - dry);
+    for (let a = 0; a < 2; a++) { const T2 = K.wetT[a].uWet.value, inW = wd && (wd.depth[2 * a] > 0.03 || wd.depth[2 * a + 1] > 0.03); T2.y = inW ? 1 : Math.max(0, T2.y - dry); T2.x = 99; K.wetT[a].uRootInv.value.copy(U.uRootInv.value); }
+  }
+  /** Water reflections: the atmosphere env map on the water (like the rims). */
+  _applyWaterEnv() {
+    const ck = this.atmoName + (this.art ? '|art' : '');
+    if (!this.gl || this._wEnvOn === ck) return;
+    this._wEnvOn = ck; const e = this._env(this.atmoName);
+    for (const m of [this._wMat, this._wFace]) if (m) { m.envMap = e; m.envMapIntensity = 0.7; m.needsUpdate = true; }
+  }
+  /** SPOTTER inset (renderer.js spotter.js on a 2D overlay canvas above the GL view; same box / modes as 2.5D). The overlay's
+   *  data side is a renderer.js instance (level, ground, colours, rig shape), never drawn itself. */
+  _spot(v, frame, dt) {
+    if (typeof document === 'undefined' || !this.canvas || !this.canvas.parentNode) return;
+    const sp = frame && frame.spot, want = v && sp && sp.box && sp.mode !== 'off' && this.level;
+    if (!want && !this._spotOn) return;
+    if (!this._ov) {
+      const c = this._ov = document.createElement('canvas'); c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;display:block';
+      this.canvas.parentNode.insertBefore(c, this.canvas.nextSibling);
+      this._r2 = new Renderer(c, { atmo: this.atmoName }); this._r2.spotter = this.spotter;
+    }
+    const R2 = this._r2, ctx = R2.ctx;
+    R2.q.dpr = this.dpr || 1; R2.resize();
+    if (R2.level !== this.level && this.level) { R2.setLevel(this.level); this._r2Shape = null; }
+    if (this.shape && this._r2Shape !== this.shape) { R2.setVehicle(this.shape); this._r2Shape = this.shape; }
+    if (R2.atmoName !== this.atmoName) R2.setAtmosphere(this.atmoName);
+    R2._lampK = this._lampK;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, R2.w, R2.h);
+    this._spotOn = !!want;
+    if (want) this.spotter.draw(R2, v, frame.dyn || {}, sp.box, sp.mode, dt);
+  }
   /** Surface colour as 2.5D paints it (renderer.js _surfColor: gradeHex of the authored colour). */
-  _surfCol(name, out) { return lin(gradeHex((this.surfaces[name] && this.surfaces[name].color) || (isWater(name) ? '#4c6a6c' : '#7a6a55')), out); }
+  _surfCol(name, out) { return lin(gradeHex(isWater(name) ? TUNING.render.gl.water.fordCol : (this.surfaces[name] && this.surfaces[name].color) || '#7a6a55'), out); }   // water: muddy (a level's teal ford reads blue)
   /** Texture tint of surface `name` drawn with texture class cls: graded colour / graded class reference (per channel, 0.5-1.6). */
   _tint(name, cls) {
     const key = name + '|' + cls; let t = this._tints.get(key);
@@ -973,6 +1100,10 @@ export class RendererGL {
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(6, 4, TUNING.render.gl.blobTyre, this.scene));
     this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
+    // wet look (gl-scene wetPatch): every lit part darkens + glosses under the chassis-frame water line; tyres whole (front / rear axle)
+    { const K = this.truck; K.wet = wetUniforms(); K.wetT = [wetUniforms(), wetUniforms()];
+      for (let a = 0; a < 2; a++) for (const m of [tyreMats[a].tread, tyreMats[a].face, tyreMats[a].rim]) wetPatch(m, K.wetT[a], true);
+      root.traverse(o => { if (o.isMesh && o.material) for (const m of [].concat(o.material)) if (!m.isMeshBasicMaterial && !m.userData.wet) wetPatch(m, K.wet); }); }
     RC.set(key, { truck: this.truck, mats: tyreMats });
   }
   /** Start screen: build every rig once (geometry, tyre lug sampling, materials + env map, GPU programs + texture uploads into a
@@ -1290,7 +1421,8 @@ export class RendererGL {
       this.ppm = this.ppmBase * this.zoom;
       if (camFollow(this, v, v.angle || 0, frame.dt, this.level && this.level.anchors, this.w / this.ppm, this.h / this.ppm, frame.anchor, v.z || 0)) this._heave = null;
       const hv = camHeave(this, v, dt, this.shakeScale);
-      [ox, oy] = viewOrigin(this.w, this.h, this.ppm, this.cam, hv.y, frame.anchor);
+      this.shake.feel(v, dt); const sk = this.shake.step(dt, this.w, this.h, this.shakeScale, this.dpr || 1);   // trauma² shake (screen px)
+      [ox, oy] = viewOrigin(this.w, this.h, this.ppm, this.cam, hv.y, frame.anchor, sk[0], sk[1]);
     } else return;
     this._ox = ox; this._oy = oy;
     this._placeCamera(ox, oy, v ? v.z || 0 : 0);
@@ -1358,6 +1490,7 @@ export class RendererGL {
     if (SR) this.bg.showroom(this.w, this.h, this.ppm, ox, oy, SR.x, SR.x);
     else this.bg.sky25(this.w, this.h, this.ppm, this.cam, this.dpr);
     this.t += dt;
+    if (!SR) this._sceneTick(v, dt);
     if (this.gl) {
       this.gl.clear();
       this.gl.render(this.bg.scene, this.bg.camera);
@@ -1368,6 +1501,7 @@ export class RendererGL {
         if (np !== this._np) { this.stutter.note(`shader +${np - (this._np || 0)} (${np})`); this._np = np; }
       }
     }
+    this._spot(SR ? null : v, frame, dt);
   }
 
   /** 2.5D oblique parallel projection (renderer.js): device px = (ox + (x + z·C30)·ppm, oy − (y − z·S30)·ppm). View space =
@@ -1902,6 +2036,28 @@ export class RendererGL {
         const s = (0.8 + rnd() * 1.4) * (0.8 + 2.2 * D.spin);
         this._surfCol(o.surface, c).multiplyScalar(0.65 + 0.35 * rnd());
         this.dust.spawn(o.x + back * 0.15, y + 0.04, o.z + (rnd() - 0.5) * 2 * hw, (v.vx || 0) * 0.4 + back * s, s * (0.3 + 0.5 * rnd()), (rnd() - 0.5) * 0.9, c, 0.95, 0.3 + 0.4 * rnd(), 0.02 + 0.035 * rnd(), 0, true);
+      }
+    }
+    // level water (2.5D parity, renderer.js WATER_FX): an entry SPLASH per tyre going in (sized by speed) + a BOW WAVE off the
+    // leading tyres pushing through faster than bowV; muddy drops (ballistic clumps) + a little spray haze
+    const wd = v.wade, wet = this._wetW || (this._wetW = [0, 0, 0, 0]);
+    if (wd || wet[0] || wet[1] || wet[2] || wet[3]) {
+      const F = WFX, sp = Math.hypot(v.vx || 0, v.vy || 0), fwd = (v.vx || 0) >= 0 ? 1 : -1, hw = ((this.truck && this.truck.tw) || 0.4) / 2;
+      c.copy(lin(TUNING.render.gl.water.splash));
+      for (let i = 0; i < v.wheels.length && i < 4; i++) {
+        const o = v.wheels[i], d = wd ? wd.depth[i] || 0 : 0, inW = d > F.wetD, yw = wd && wd.y != null ? wd.y : o.y - o.radius + d, zo = Math.sign((o.z ?? 0) - (v.z || 0)) || 1;
+        if (inW && !wet[i] && sp > F.splashV) {
+          const k = clamp((sp - F.splashV) / F.splashRef, 0, 1), n = Math.round(F.splashMin + (F.splashMax - F.splashMin) * k);
+          for (let j = 0; j < n; j++) { const up = 1 + rnd() * (1.5 + 4 * k), out = (rnd() - 0.3) * (0.8 + 2.2 * k);
+            this.dust.spawn(o.x + (rnd() - 0.5) * o.radius, yw + rnd() * 0.05, o.z + (rnd() - 0.5) * 2 * hw, (v.vx || 0) * (0.15 + 0.35 * rnd()) + out * fwd * 0.6, up, zo * (0.3 + rnd() * (0.8 + 1.6 * k)), c, 0.9, 0.5 + rnd() * (0.4 + 0.5 * k), (0.025 + rnd() * 0.03) * (1 + 1.2 * k), 0, true); }
+          for (let j = 0; j < 3 + 6 * k; j++) this.dust.spawn(o.x, yw + 0.1, o.z, (rnd() - 0.5) * 1.5, 0.5 + rnd(), (rnd() - 0.5) * 1.5, c, 0.12, 0.6 + rnd() * 0.5, 0.3 + rnd() * 0.3, 0.8);   // spray mist
+        }
+        wet[i] = inW ? 1 : 0;
+        const ahead = (i < 2) === (fwd > 0), vx = Math.abs(v.vx || 0), q = 20 + i;
+        if (!inW || !ahead || vx < F.bowV) { this._acc2 = this._acc2 || new Float32Array(32); this._acc2[q] = 0; continue; }
+        const A2 = this._acc2 || (this._acc2 = new Float32Array(32));
+        A2[q] += dt * Math.min(F.bowMax, F.bowRate * (vx - F.bowV) * Math.min(1, d / o.radius));
+        for (; A2[q] >= 1; A2[q]--) this.dust.spawn(o.x + fwd * o.radius * (0.7 + 0.4 * rnd()), yw + rnd() * 0.04, o.z + zo * rnd() * 0.15, (v.vx || 0) * (0.9 + 0.3 * rnd()), 0.4 + rnd() * (0.4 + 0.12 * vx), zo * (0.4 + rnd() * 0.25 * vx), c, 0.85, 0.35 + rnd() * 0.35, 0.03 + rnd() * 0.035, 0, true);
       }
     }
     if (this._catchPuff > 0 && this.truck) {                          // engine just caught: one thick puff out of the pipe

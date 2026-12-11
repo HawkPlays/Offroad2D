@@ -664,5 +664,12 @@
   "seamY": 1.02,
   "seamNX": 0.89,
   "seamNY": 1.05
+ },
+ "tex_water": {
+  "src": "water_map_n.png",
+  "kind": "normal",
+  "file": "water/tex_water_n.webp",
+  "normal": "water/tex_water_n.webp",
+  "bytes": 5986
  }
 }

@@ -38,6 +38,10 @@ export const TUNING = {
       // rock strips (full-width rock logs): base lift over the rock tint, per-stone tone ± / warm-cool hue, contact AO (shade at the
       // drawn ground, fades within aoH m + 0.2 r), contact-shadow blob opacity + half width (x r)
       strip: { lift: 1.12, tone: 0.14, hue: 0.12, ao: 0.42, aoH: 0.12, blob: 0.5, blobW: 1.5 },
+      // level water (gl-scene waterMaterial): muddy, never blue: shallow / deep albedo, depth to full deep (m), shore foam band (m),
+      // alpha shallow / deep / near face, normal map tile (m) + strength, roughness; ford sheet depth (m) over ford ground runs;
+      // ford ground tint (overrides a level's teal ford colour in GL); wet rig parts dry over `dry` s
+      water: { shallow: '#7a6447', deep: '#2e2318', foam: '#9d8d70', deepD: 0.45, foamD: 0.07, shallowA: 0.6, deepA: 0.95, faceA: 0.9, nTile: 1.6, nStr: 0.45, rough: 0.07, ford: 0.05, fordCol: '#5c4a34', dry: 25, splash: '#6a563e' },
       deck: { board: 0.22, gap: 0.014, chamfer: 0.011, variants: 3, nrm: 1.4, seams: { plank_h: { off: 0.039, n: 13 }, plank_v: { off: 0, n: 10 } } },
       // displacement (assets/gl/*_disp.bin, gl-detail.js; once at build): amplitude (m) off the contact zone; the contact zone
       // (tyre / chassis) stays within gl-detail TOL (−7 % / +2 % of the physics radius); faceTop: no displacement this far (m)

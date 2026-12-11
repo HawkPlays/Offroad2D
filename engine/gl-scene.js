@@ -1,0 +1,179 @@
+// WebGL scene parity pieces (renderer-gl.js): level water (muddy surface, depth tint, shore foam, ripples, near face),
+// the wet look on rig parts that went under, signposts / stage posts / checkpoint + finish flags, camera shake.
+// Render only: nothing here reads or writes physics. DOM only for the sign board paint (guarded: headless gets a plain board).
+import * as THREE from './vendor/three.mjs';
+import { TUNING } from './tuning.js';
+
+const lin = h => new THREE.Color(h).convertSRGBToLinear();
+
+// -- water ---------------------------------------------------------------------------------------------------------------------
+/** Water surface + near face geometry of one level band q {x0, x1, y}: a grid over x0..x1 x −rim..rim at the surface height
+ *  (attribute wd = water depth over the drawn ground there, < 0 = the ground stands above it: hidden + alpha 0) and the near
+ *  face (z = rim, the trail edge) from the surface down to the drawn rim top where the water stands above it (a muddy wall,
+ *  like the 2.5D near face). groundAt(x, z) = the drawn ground. */
+export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
+  const nx = Math.max(2, Math.ceil((q.x1 - q.x0) / step)), nz = Math.max(2, Math.ceil(2 * rim / step));
+  const pos = [], wd = [], idx = [];
+  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+    const x = q.x0 + (q.x1 - q.x0) * i / nx, z = -rim + 2 * rim * j / nz;
+    const y = yAt ? yAt(x, z) : q.y; pos.push(x, y, z); wd.push(y - groundAt(x, z));
+  }
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
+  const top = new THREE.BufferGeometry();
+  top.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); top.setAttribute('wd', new THREE.Float32BufferAttribute(wd, 1));
+  top.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(pos.length).fill(0).map((_, k) => (k % 3 === 1 ? 1 : 0)), 3));
+  top.setIndex(idx); top.computeBoundingSphere();
+  // near face: per x column, surface -> rim top (only where the water stands above it)
+  const fp = [], fd = [], fi = [];
+  for (let i = 0; i <= nx; i++) {
+    const x = q.x0 + (q.x1 - q.x0) * i / nx, y = yAt ? yAt(x, rim) : q.y, g = Math.min(y, groundAt(x, rim));
+    fp.push(x, y, rim, x, g, rim); fd.push(y - g, 0);
+  }
+  for (let i = 0; i < nx; i++) { const a = 2 * i; fi.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
+  const face = new THREE.BufferGeometry();
+  face.setAttribute('position', new THREE.Float32BufferAttribute(fp, 3)); face.setAttribute('wd', new THREE.Float32BufferAttribute(fd, 1));
+  face.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(fp.length).map((_, k) => (k % 3 === 2 ? 1 : 0)), 3));
+  face.setIndex(fi); face.computeBoundingSphere();
+  let wet = 0; for (const d of wd) if (d > 0) wet++;
+  return { top, face, wet };
+}
+
+const WATER_PARS = `uniform float uT; uniform sampler2D uNrm; uniform float uHasN; uniform vec4 uRip[4]; uniform vec3 uShal; uniform vec3 uDeep; uniform vec3 uFoam; uniform float uFace;
+varying float vWd; varying vec3 vWp;
+float wHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float wNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(wHash(i), wHash(i + vec2(1.0, 0.0)), f.x), mix(wHash(i + vec2(0.0, 1.0)), wHash(i + 1.0), f.x), f.y); }`;
+
+/** Muddy level water (MeshStandard: sun / lamp light, env reflections, shadows received). Colour from the depth (shallow ochre-
+ *  brown silt -> dark brown), nearly opaque past ~0.4 m (no blue: trail water is mud), soft shore (alpha 0 at the waterline) with
+ *  a broken dirty foam band, two scrolling layers of the water normal map (+ a slow swell), ripple rings around the wheels in
+ *  it (uRip xyzw = x, z, strength, -), glossy. face: the near wall (darker, no foam). */
+export function waterMaterial(nrm, face = false) {
+  const W = TUNING.render.gl.water;
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: W.rough, metalness: 0, transparent: true, depthWrite: false, side: face ? THREE.DoubleSide : THREE.FrontSide });
+  const U = { uT: { value: 0 }, uNrm: { value: nrm || null }, uHasN: { value: nrm ? 1 : 0 }, uRip: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) },
+    uShal: { value: lin(W.shallow) }, uDeep: { value: lin(W.deep) }, uFoam: { value: lin(W.foam) }, uFace: { value: face ? 1 : 0 } };
+  m.userData.water = U;
+  m.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, U);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float wd; varying float vWd; varying vec3 vWp;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvWd = wd; vWp = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + WATER_PARS)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  float dk = smoothstep(0.0, ${W.deepD.toFixed(3)}, vWd);
+  vec3 wc = mix(uShal, uDeep, dk) * (0.92 + 0.16 * wNoise(vWp.xz * 0.35 + uT * 0.02));
+  float shore = smoothstep(-0.005, 0.05, vWd);
+  float foam = uFace > 0.5 ? 0.0 : (1.0 - smoothstep(0.0, ${W.foamD.toFixed(3)}, vWd)) * smoothstep(0.35, 0.75, wNoise(vWp.xz * 7.0 + vec2(uT * 0.25, -uT * 0.18)) * 0.7 + wNoise(vWp.xz * 2.1 - uT * 0.05) * 0.5);
+  float rip = 0.0;
+  for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = length(d); rip += uRip[i].z * sin(r * 13.0 - uT * 8.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)); }
+  foam = max(foam, clamp(abs(rip) * 0.55 - 0.12, 0.0, 0.5));
+  diffuseColor.rgb = mix(wc, uFoam, foam * 0.7);
+  diffuseColor.a = uFace > 0.5 ? ${W.faceA.toFixed(3)} * smoothstep(0.0, 0.08, vWd) : mix(${W.shallowA.toFixed(3)}, ${W.deepA.toFixed(3)}, dk) * shore;`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  if (uFace < 0.5) {
+    vec2 n1 = uHasN > 0.5 ? texture2D(uNrm, vWp.xz * ${(1 / W.nTile).toFixed(4)} + vec2(uT * 0.031, uT * 0.017)).xy * 2.0 - 1.0 : vec2(0.0);
+    vec2 n2 = uHasN > 0.5 ? texture2D(uNrm, vWp.zx * ${(1 / (W.nTile * 0.43)).toFixed(4)} - vec2(uT * 0.023, -uT * 0.029)).xy * 2.0 - 1.0 : vec2(0.0);
+    vec2 sw = vec2(sin(vWp.x * 1.3 + uT * 0.9), cos(vWp.z * 1.7 - uT * 0.7)) * 0.04;
+    vec2 g = (n1 + n2 * 0.6) * ${W.nStr.toFixed(3)} + sw;
+    for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = max(1e-3, length(d)); g += d / r * uRip[i].z * cos(r * 13.0 - uT * 8.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)) * 0.35; }
+    normal = normalize((viewMatrix * vec4(normalize(vec3(-g.x, 1.0, -g.y)), 0.0)).xyz);
+  }`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.6, foam);');
+  };
+  m.customProgramCacheKey = () => 'o2d-water';
+  return m;
+}
+
+// -- wet look --------------------------------------------------------------------------------------------------------------------
+/** Wet state uniforms of one rig: uWet = (water line y in the chassis frame, wetness 0..1, -), uRootInv = world -> chassis. */
+export const wetUniforms = () => ({ uWet: { value: new THREE.Vector3(-99, 0, 0) }, uRootInv: { value: new THREE.Matrix4() } });
+/** Patch a rig material: below the (chassis-frame) water line the albedo darkens + goes muddy and Standard materials turn
+ *  glossy, by wetness; `whole` = the entire part (spinning tyres: the water reached all of it). Chains any existing patch. */
+export function wetPatch(m, U, whole = false) {
+  if (!m || m.userData.wet) return m;
+  m.userData.wet = true;
+  const prev = m.onBeforeCompile, key = m.customProgramCacheKey && m.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey ? m.customProgramCacheKey.bind(m) : null;
+  m.onBeforeCompile = (sh, r) => {
+    if (prev) prev.call(m, sh, r);
+    sh.uniforms.uWet = U.uWet; sh.uniforms.uRootInv = U.uRootInv;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform mat4 uRootInv; varying float vWetY;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvWetY = (uRootInv * modelMatrix * vec4(transformed, 1.0)).y;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uWet; varying float vWetY;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  float wetM = uWet.y * ${whole ? '1.0' : 'smoothstep(uWet.x + 0.025, uWet.x - 0.025, vWetY)'};
+  float wetL = ${whole ? '0.0' : 'uWet.y * (1.0 - smoothstep(0.0, 0.03, abs(vWetY - uWet.x)))'};
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.55, 0.48, 0.40), wetM) * (1.0 - 0.35 * wetL);`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.4, wetM);');
+  };
+  m.customProgramCacheKey = () => (key ? key() : m.type) + (whole ? '-wetall' : '-wet');
+  m.needsUpdate = true;
+  return m;
+}
+
+// -- signs, stage posts, flags ---------------------------------------------------------------------------------------------------
+/** Paint a sign board face (icon + short text, cream on dark stained wood) to a canvas texture; null headless. paint(ctx, w, h). */
+export function boardTexture(wPx, hPx, paint) {
+  if (typeof document === 'undefined') return null;
+  const cv = document.createElement('canvas'); cv.width = wPx; cv.height = hPx;
+  const ctx = cv.getContext('2d'); if (!ctx) return null;
+  const g = ctx.createLinearGradient(0, 0, 0, hPx); g.addColorStop(0, '#5e4a33'); g.addColorStop(1, '#4a3a28');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, wPx, hPx);
+  for (let i = 0; i < 40; i++) { ctx.fillStyle = `rgba(${i % 2 ? '20,14,8' : '120,96,64'},${0.05 + 0.05 * ((i * 7) % 3)})`; ctx.fillRect(0, ((i * 37) % hPx), wPx, 1 + (i % 3)); }   // grain
+  ctx.strokeStyle = 'rgba(20,14,8,0.7)'; ctx.lineWidth = Math.max(2, hPx * 0.04); ctx.strokeRect(0, 0, wPx, hPx);
+  paint(ctx, wPx, hPx);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+/** Triangular cloth flag (local: hoist along +y at x = 0, fly toward +x): a strip grid, waved per frame by waveFlag. */
+export function flagGeometry(len, h, nx = 8) {
+  const pos = [], uv = [], idx = [];
+  for (let i = 0; i <= nx; i++) { const u = i / nx, hh = h * (1 - u) * 0.5; pos.push(u * len, -hh, 0, u * len, hh, 0); uv.push(u, 0, u, 1); }
+  for (let i = 0; i < nx; i++) { const a = 2 * i; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals(); g.userData = { len, h, nx, rest: Float32Array.from(pos) };
+  return g;
+}
+/** Wave a flag (render time t, phase ph): z ripple growing toward the fly end, a slight droop. */
+export function waveFlag(g, t, ph = 0) {
+  const P = g.attributes.position, R = g.userData.rest, L = g.userData.len;
+  for (let k = 0; k < P.count; k++) { const x = R[3 * k], u = x / L; P.setXYZ(k, x, R[3 * k + 1] - 0.04 * u * u, Math.sin(x * 9 - t * 6.5 + ph) * 0.06 * u + Math.sin(x * 4.1 - t * 3.3 + ph) * 0.03 * u); }
+  P.needsUpdate = true; g.computeVertexNormals();
+}
+
+// -- camera shake --------------------------------------------------------------------------------------------------------------
+/** Camera trauma (renderer.js parity: shake ∝ trauma², 4-8 Hz two-sine noise, ≤ 1.3 % of the short side, decays ~0.55 s from
+ *  full; locker clunk = one half-sine dip). Kicks: impact events + state edges (chassis / tyre strikes, bottom-outs, axle and
+ *  rope snaps). step() -> [dx, dy] screen px. */
+export function createShake() {
+  const S = { trauma: 0, t: 0, ph: [1.3, 4.1], lk: null, cool: new Float32Array(5), comp: new Float32Array(4), axle: [false, false], rope: false, o: [0, 0] };
+  S.kick = (k, cap = 1) => { if (k > 0) S.trauma = Math.min(cap, Math.max(S.trauma, k) + k * 0.25); };
+  S.feel = (v, dt) => {
+    const C = S.cool; for (let i = 0; i < 5; i++) C[i] = Math.max(0, C[i] - dt);
+    if (!dt || !v) return;
+    let cv = 0; for (const c of v.chassisContacts || []) cv = Math.max(cv, c.vn || 0);
+    if (cv > 1.6 && C[4] <= 0) { C[4] = 0.15; S.kick((cv - 1.2) / 5); }
+    (v.wheels || []).forEach((o, i) => {
+      if (i > 3) return;
+      let wv = 0; for (const c of o.contacts || []) wv = Math.max(wv, c.vn || 0);
+      if (wv > 2.4 && C[i] <= 0) { C[i] = 0.18; S.kick((wv - 2) / 9); }
+      const cp = o.compression ?? 0;
+      if (cp >= 0.96 && S.comp[i] < 0.96 && Math.abs(o.susSpeed || 0) > 0.6 && C[i] <= 0.1) { S.kick(0.1 + Math.min(0.3, Math.abs(o.susSpeed) * 0.08)); C[i] = 0.18; }
+      S.comp[i] = cp;
+    });
+    const ab = (v.hardcore && v.hardcore.axleBroken) || [];
+    for (let a = 0; a < 2; a++) { if (ab[a] && !S.axle[a]) S.kick(0.8); S.axle[a] = !!ab[a]; }
+    const wb = !!(v.winch && v.winch.broken); if (wb && !S.rope) S.kick(0.6); S.rope = wb;
+  };
+  S.step = (dt, w, h, scale = 1, dpr = 1) => {
+    S.t += dt; S.trauma = Math.max(0, S.trauma - dt * 1.8);
+    const a = S.trauma * S.trauma * Math.min(w, h) * 0.013 * scale, t = S.t, o = S.o;
+    o[0] = a * (0.7 * Math.sin(t * 29.3 + S.ph[0]) + 0.3 * Math.sin(t * 47.9 + S.ph[1]));
+    o[1] = a * (0.7 * Math.sin(t * 33.1 + S.ph[1]) + 0.3 * Math.sin(t * 51.7 + S.ph[0]));
+    if (S.lk != null) { const Z = TUNING.render, u = S.lk / Z.lockKickS; if (u >= 1) S.lk = null; else { o[1] += Math.sin(Math.PI * u) * Z.lockKickPx * dpr * scale; S.lk += dt; } }
+    return o;
+  };
+  S.reset = () => { S.trauma = 0; S.lk = null; S.cool.fill(0); S.comp.fill(0); };
+  return S;
+}
+
