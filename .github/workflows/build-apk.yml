@@ -28,6 +28,7 @@ jobs:
           npm init -y
           npm install @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
+          cp tools/MainActivity.java android/app/src/main/java/com/lockthediff/game/MainActivity.java   # sticky immersive full screen from launch
           sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
           # navigator.vibrate() in the WebView is silently dropped without this permission (engine/haptics.js)
           sed -i 's#<application#<uses-permission android:name="android.permission.VIBRATE" />\n    <application#' android/app/src/main/AndroidManifest.xml
