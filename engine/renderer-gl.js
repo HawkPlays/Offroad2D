@@ -1478,21 +1478,23 @@ export class RendererGL {
     const sc = this.sun.shadow.camera, span = Math.max(G.shadow.span, 0.55 * this.w / this.ppm);
     if (sc.right !== span) { sc.left = -span; sc.right = span; sc.top = span * 0.75; sc.bottom = -span * 0.75; sc.updateProjectionMatrix(); }
     const rd = A.rd || [0.5, 0.4, -1]; this.rim.position.set(cx + rd[0] * 60, cy + rd[1] * 60, cz + rd[2] * 60); this.rim.target.position.set(cx, cy, cz);
+    // contact shadows sit on the ground a tyre touches: none when the drawn ground is far below it (bridge deck, airborne)
+    const onG = o => o.grounded && o.y - o.radius - this._groundAt(o.x, o.z ?? 0) < 0.25;
     if (this.truckBlob) {
       const tb = this.truckBlob;
       if (!this.terrain) tb.visible = false; else
       if (v && !SR && v.wheels && v.wheels.length) {
         let x0 = Infinity, x1 = -Infinity, zc = 0, ng = 0;
-        for (const o of v.wheels) { x0 = Math.min(x0, o.x); x1 = Math.max(x1, o.x); zc += (o.z ?? cz) / v.wheels.length; if (o.grounded) ng++; }
+        for (const o of v.wheels) { x0 = Math.min(x0, o.x); x1 = Math.max(x1, o.x); zc += (o.z ?? cz) / v.wheels.length; if (onG(o)) ng++; }
         const r = this.truck.r, hz = (this.shape.halfTrack || 0.9) + this.truck.tw / 2 + 0.12;
-        this._blobPlace(tb, (x0 + x1) / 2, zc, (x1 - x0) / 2 + r * 1.1, hz, v.yaw || 0, G.blobTruck * (0.35 + 0.65 * ng / v.wheels.length));
+        this._blobPlace(tb, (x0 + x1) / 2, zc, (x1 - x0) / 2 + r * 1.1, hz, v.yaw || 0, ng ? G.blobTruck * (0.35 + 0.65 * ng / v.wheels.length) : 0);
       } else tb.visible = false;
     }
     if (this.tyreBlobs) {                                             // contact darkening under each tyre (deeper at night)
       const ok = v && !SR && this.terrain && v.wheels, A = this.atmo, op = lerp(G.blobTyre, G.blobTyreNight, A.night || 0);
       this.tyreBlobs.forEach((b, i) => {
         const o = ok && v.wheels[i];
-        if (!o || !o.grounded) { b.visible = false; return; }
+        if (!o || !onG(o)) { b.visible = false; return; }
         this._blobPlace(b, o.x, o.z ?? 0, o.radius * 0.95, (this.truck.tw || 0.4) * 0.75, v.yaw || 0, op);
       });
     }
