@@ -3404,7 +3404,7 @@ async function glArtFake() {
   for (const c of ['rock', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v']) { const e = man['tex_' + c]; if (e && e.disp) disp[c] = GD.dispMap(new Uint8Array(fs.readFileSync(new URL(e.disp, base))), e.dispN); }
   return { art: { T, man, ground, disp }, GD, man, fs, base };
 }
-const GLART = isNode ? await glArtFake() : null;
+const GLART = isNode ? await glArtFake() : null, GLPROPS = isNode ? await import('../engine/gl-props.js') : null;
 const glCanvas = () => ({ clientWidth: 800, clientHeight: 450, width: 800, height: 450, style: {}, getContext: () => null, addEventListener() {} });
 test('webgl detail (headless, art + displacement): boulders, wood logs, rock-strip stones, bridge deck and tyre treads stay within -7 % / +2 % of the physics shape where a tyre or the chassis touches; trail top + the rim strip of the rock face are never displaced; displacement maps small', ['render', 'smoke'], check => {
   const { art, GD, man, fs, base } = GLART, TOL = GD.TOL, jit = TUNING.render.gl.boulderJit;
@@ -3582,6 +3582,49 @@ test('winch rope bends: over a ledge crest and over an obstacle (wood log, bould
     rows.push(`${cs.name} ${t ? n2(t) + ' s' : 'no pass'}${wn.broken ? ' SNAP' : ''} Tmax ${n2(Tmax / 1000)} kN`);
     check(`${cs.name}: the winch (${cs.gas ? 'gas ' + cs.gas : 'rope only'}) gets every wheel past it, no snap`, t != null && !wn.broken, rows.at(-1));
   }
+});
+test('webgl edge props (headless): seeded per level (same twice), drawn edge never inside the physics rim and <= edgeMax past it, grass / roots / stumps never on the trail top (none on rock), debris + lying twigs on the trail top only (no digging / water ground), roots 20-40 cm, LOW draws fewer, twig sheet cut apart, triangle budget', ['render', 'smoke'], check => {
+  const { art, man } = GLART, P = TUNING.render.gl.props, T = TRAIL, rim = T.rim, PR = GLPROPS;
+  const its = (man.props && man.props.items) || [], rects = its.map(i => i.rect);
+  const overlap = rects.some((a, i) => rects.some((b, j) => j > i && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]));
+  check('props atlas: 10 debris, 4 grass, stump, 2 roots, >= 8 separate twigs, no overlapping rects', ['debris', 10, 'grass', 4, 'stump', 1, 'rootHang', 1, 'rootSide', 1].every((k, i, A) => i % 2 || its.filter(t => t.kind === k).length === A[i + 1]) && its.filter(t => t.kind === 'twig').length >= 8 && !overlap,
+    `${its.length} items, twigs ${its.filter(t => t.kind === 'twig').length}, overlap ${overlap}`);
+  const build = id => { const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art; G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [], water: lv.water || [] }); return { G, phys, lv }; };
+  const sig = G => { let h = 0; G.props.group.traverse(o => { if (!o.geometry) return; const a = o.isInstancedMesh ? o.instanceMatrix.array : o.geometry.attributes.position.array; for (let i = 0; i < a.length; i += 7) h = (h * 31 + Math.round(a[i] * 1000)) | 0; }); return h; };
+  const bad = [], cnt = { grass: 0, roots: 0, debris: 0, stones: 0, stumps: 0, twigs: 0 };
+  let edgeLo = Infinity, edgeHi = -Infinity, triMax = 0, lowShare = 0, n = 0;
+  for (const id of Object.keys(LEVELS)) {
+    const { G, phys, lv } = build(id), E = G.props, TR = G.terrain, surfAt = (x, z) => { let g = null, by = -Infinity; for (const r of TR.ground) { const b = r.base; if (b.length < 2 || x < b[0][0] || x > b[b.length - 1][0]) continue; const y = TR.surfY(x, z); if (y > by) { by = y; g = r; } } return g ? g.surface : ''; };
+    if (sig(build(id).G) !== sig(G)) bad.push(`${id}: not deterministic`);
+    for (let x = TR.ground[0].base[0][0]; x < TR.ground[TR.ground.length - 1].base.slice(-1)[0][0]; x += 0.07) for (const s of [1, -1]) { const e = PR.edgeOffset(x, s, E.seed); edgeLo = Math.min(edgeLo, e); edgeHi = Math.max(edgeHi, e); }
+    // crumble: every vertex on / above the rim top lies within rim + edgeMax; none of it inside the trail top below the drawn surface
+    E.group.traverse(o => {
+      if (o.userData.kind !== 'crumble') return;
+      const p = o.geometry.attributes.position.array;
+      for (let i = 0; i < p.length; i += 3) { const x = p[i], y = p[i + 1], az = Math.abs(p[i + 2]), zr = Math.sign(p[i + 2]) * rim, top = Math.max(TR.surfY(x - 0.003, zr), TR.surfY(x + 0.003, zr));   // Float32 x at a ground step
+        if (y >= top - 0.005 && az > rim + P.edgeMax + 1e-6) bad.push(`${id}: crumble edge at |z| ${n3(az)} x ${n2(x)}`);
+        if (az < rim - 1e-4 && y < Math.min(TR.surfY(x - 0.003, p[i + 2]), TR.surfY(x + 0.003, p[i + 2])) - 0.002) bad.push(`${id}: crumble below the trail top at x ${n2(x)}`); }
+      const tri = o.geometry.index.count / 3; triMax = Math.max(triMax, tri);
+    });
+    for (const g of E.items.grass) { cnt.grass++; if (Math.abs(g.z) < rim) bad.push(`${id}: grass on the trail top x ${n2(g.x)}`); if (/rock|stone|boulder/.test(surfAt(g.x, 0))) bad.push(`${id}: grass on rock x ${n2(g.x)}`); }
+    for (const r of E.items.roots) { cnt.roots++; if (r.w < 0.2 - 1e-9 || r.w > 0.4 + 1e-9) bad.push(`${id}: root ${n2(r.w)} m`); if (/rock|stone|boulder/.test(surfAt(r.x, 0))) bad.push(`${id}: root on rock`); }
+    for (const t of E.items.stumps) { cnt.stumps++; if (Math.abs(t.z) <= rim) bad.push(`${id}: stump on the trail`); }
+    for (const d of E.items.debris) cnt.debris++;
+    cnt.stones += E.items.stones.length; cnt.twigs += E.items.twigs.length;
+    E.group.traverse(o => {
+      if (o.userData.kind !== 'decals') return;
+      const p = o.geometry.attributes.position.array;
+      for (let i = 0; i < p.length; i += 3) { const sf = surfAt(p[i], p[i + 2]); if (Math.abs(p[i + 2]) > rim - 0.05 + 1e-6 || /ford|water|river|mud|bog|clay/.test(sf)) { bad.push(`${id}: decal off the trail top / on ${sf} at x ${n2(p[i])} z ${n2(p[i + 2])}`); break; } }
+    });
+    // LOW: drawn share
+    let all = 0, low = 0; for (const [m, core, full] of E.cores) { all += full; low += core; } lowShare += all ? low / all : 0; n++;
+    E.setLow(true); let lowDrawn = 0; for (const [m] of E.cores) lowDrawn += m.isInstancedMesh ? m.count : m.geometry.drawRange.count; E.setLow(false);
+    if (lowDrawn > 0.6 * all) bad.push(`${id}: LOW draws ${lowDrawn}/${all}`);
+  }
+  check('edge offset past the physics rim within [edgeMin, edgeMax] (never inside the rim: a fall is where it looks)', edgeLo >= P.edgeMin - 1e-9 && edgeHi <= P.edgeMax + 1e-9 && edgeLo >= 0, `${n3(edgeLo)} .. ${n3(edgeHi)} m`);
+  check('props placed per rules on every level (deterministic, edges / banks only, decals on the top)', !bad.length && cnt.grass > 50 && cnt.roots > 10 && cnt.debris > 20 && cnt.stones > 200,
+    `${bad.slice(0, 4).join('; ')} | grass ${cnt.grass} roots ${cnt.roots} stumps ${cnt.stumps} debris ${cnt.debris} twigs ${cnt.twigs} stones ${cnt.stones}`);
+  check('LOW keeps ~lowShare of the props; crumble <= 8.5k triangles per section mesh', Math.abs(lowShare / n - P.lowShare) < 0.15 && triMax <= 8500, `low share ${n2(lowShare / n)}, crumble tris max ${triMax}`);
 });
 test('webgl tyre treads: the tread lug count = the face shoulder lug count (whole copies, a tread lug under each shoulder lug); the art squeeze is reported', ['render', 'smoke'], check => {
   const { man } = GLART, TW = TUNING.render.gl;

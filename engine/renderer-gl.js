@@ -17,6 +17,7 @@ import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
 import { waterGeometry, bankGeometry, wetBandGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
 import { Spotter } from './spotter.js';
+import { EdgeProps } from './gl-props.js';
 import { paintIcon } from './icons.js';
 import { str } from './strings.js';
 import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, creaseNormals, blobTexture, fbm } from './gl-ground.js';
@@ -467,9 +468,10 @@ export class RendererGL {
     // displacement maps (*_disp.bin, DISP² bytes): applied once to meshes at build (gl-detail.js), never per frame
     const disp = man => Promise.all(DISP_CLASSES.map(c => { const e = man['tex_' + c]; return e && e.disp ? fetch(ART + e.disp).then(r => r.arrayBuffer()).then(b => [c, dispMap(new Uint8Array(b), e.dispN)]) : [c, null]; }))
       .then(L => Object.fromEntries(L.filter(e => e[1])));
-    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), man.tex_water ? get(man, 'tex_water_n') : null, ...names.map(n => get(man, n))])).then(([man, D, wn, ...tx]) => {
+    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), man.tex_water ? get(man, 'tex_water_n') : null, man.props ? get(man, 'props') : null, ...names.map(n => get(man, n))])).then(([man, D, wn, pa, ...tx]) => {
       const T = {}; names.forEach((n, i) => { T[n] = tx[i]; });
       if (wn) { wn.wrapS = wn.wrapT = THREE.RepeatWrapping; T.tex_water_n = wn; }   // water ripple normals (optional asset)
+      if (pa) T.props = pa;                                            // trail-edge props atlas (gl-props.js)
       for (const n of LAYER_ART) T[n].wrapS = THREE.RepeatWrapping;
       for (const n of names) if (n.startsWith('tex_') || n.startsWith('wheel_tread')) T[n].wrapS = T[n].wrapT = THREE.RepeatWrapping;
       const ground = {}; for (const c of TEX_CLASSES) ground[c] = { c: T['tex_' + c], n: T['tex_' + c + '_n'] };
@@ -522,6 +524,7 @@ export class RendererGL {
     this.q.mode = mode in QMODES || mode === 'auto' ? mode : 'auto';
     this.q.dpr = this.q.mode === 'auto' ? Math.min(dev, 1.5) : Math.min(dev, QMODES[this.q.mode]);
     this._stochAll();
+    if (this.props) this.props.setLow(this.q.mode === 'low');
     this.resize();
   }
   /** Stochastic (hex) ground tiling on every ground material that allows it, except on LOW quality (plain tiling: cheaper). */
@@ -644,6 +647,8 @@ export class RendererGL {
       }
     }
     for (const c of this.chunks) { this.world.add(c.mesh, c.fmesh); c.mesh.receiveShadow = c.fmesh.receiveShadow = true; }
+    this.props = new EdgeProps(this).build(level, this.art && this.art.T.props, this.art ? this.art.man.props : this._propsMan);   // trail-edge dressing (visual only)
+    this.props.setLow(this.q && this.q.mode === 'low'); this.world.add(this.props.group);
     this._bridges(level);
     this._anchors(level);
     this._polygons(level);
@@ -1407,6 +1412,7 @@ export class RendererGL {
    *  viewOrigin -> oblique camera; backdrop pass (2.5D sky / showroom) then the lit world. */
   draw(frame) {
     const v0 = frame.vehicle, dt = clamp(frame.dt || 0, 0, 0.05), G = TUNING.render.gl;
+    if (this.props) this.props.tick(dt, this.atmoName);
     const SR = this.showroom && frame.showroom;
     const v = v0 && !SR ? { ...v0, angle: camPitch(v0) } : v0;       // render-only body pitch (renderer.js draw: pitchGain on pitchDyn)
     this._v = v;

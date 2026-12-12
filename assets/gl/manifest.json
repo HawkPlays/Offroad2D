@@ -671,5 +671,477 @@
   "file": "water/tex_water_n.webp",
   "normal": "water/tex_water_n.webp",
   "bytes": 5986
+ },
+ "props": {
+  "file": "props/props.webp",
+  "w": 2048,
+  "h": 1024,
+  "bytes": 657438,
+  "items": [
+   {
+    "name": "debris_bits_01",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_01.png",
+    "raw": [
+     1708,
+     1638
+    ],
+    "rect": [
+     461,
+     597,
+     240,
+     230
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_02",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_02.png",
+    "raw": [
+     894,
+     856
+    ],
+    "rect": [
+     707,
+     597,
+     240,
+     230
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_03",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_03.png",
+    "raw": [
+     877,
+     870
+    ],
+    "rect": [
+     6,
+     353,
+     240,
+     238
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_04",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_04.png",
+    "raw": [
+     899,
+     880
+    ],
+    "rect": [
+     1522,
+     353,
+     240,
+     235
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_05",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_05.png",
+    "raw": [
+     936,
+     929
+    ],
+    "rect": [
+     252,
+     353,
+     240,
+     238
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_06",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_06.png",
+    "raw": [
+     892,
+     881
+    ],
+    "rect": [
+     1030,
+     353,
+     240,
+     237
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_07",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_07.png",
+    "raw": [
+     853,
+     844
+    ],
+    "rect": [
+     1276,
+     353,
+     240,
+     237
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_08",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_08.png",
+    "raw": [
+     855,
+     828
+    ],
+    "rect": [
+     6,
+     597,
+     240,
+     232
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_09",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_09.png",
+    "raw": [
+     874,
+     865
+    ],
+    "rect": [
+     498,
+     353,
+     240,
+     238
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "debris_bits_10",
+    "kind": "debris",
+    "src": "Debris_bits/Debris_bits_10.png",
+    "raw": [
+     917,
+     898
+    ],
+    "rect": [
+     1768,
+     353,
+     240,
+     235
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "green_grass_clump",
+    "kind": "grass",
+    "src": "Grass/Green_grass_clump.png",
+    "raw": [
+     1698,
+     1488
+    ],
+    "rect": [
+     1132,
+     6,
+     280,
+     245
+    ],
+    "metres": 0.45
+   },
+   {
+    "name": "less_green_grass_clump",
+    "kind": "grass",
+    "src": "Grass/Less_Green_Grass_Clump.png",
+    "raw": [
+     1698,
+     1488
+    ],
+    "rect": [
+     1418,
+     6,
+     280,
+     245
+    ],
+    "metres": 0.45
+   },
+   {
+    "name": "yellow_grass_clump",
+    "kind": "grass",
+    "src": "Grass/Yellow_Grass_Clump.png",
+    "raw": [
+     1712,
+     1487
+    ],
+    "rect": [
+     1704,
+     6,
+     280,
+     243
+    ],
+    "metres": 0.45
+   },
+   {
+    "name": "yellow_grass_clump_2",
+    "kind": "grass",
+    "src": "Grass/Yellow_Grass_Clump_2.png",
+    "raw": [
+     1728,
+     1466
+    ],
+    "rect": [
+     744,
+     353,
+     280,
+     238
+    ],
+    "metres": 0.45
+   },
+   {
+    "name": "exposed_roots_sparsed",
+    "kind": "rootHang",
+    "src": "Roots/Exposed_roots_sparsed.png",
+    "raw": [
+     1387,
+     1869
+    ],
+    "rect": [
+     372,
+     6,
+     252,
+     340
+    ],
+    "metres": 0.35
+   },
+   {
+    "name": "exposed_roots_sideways",
+    "kind": "rootSide",
+    "src": "Roots/Exposed_roots_sideways.png",
+    "raw": [
+     1604,
+     1463
+    ],
+    "rect": [
+     786,
+     6,
+     340,
+     310
+    ],
+    "metres": 0.4
+   },
+   {
+    "name": "tree_stump",
+    "kind": "stump",
+    "src": "Roots/Tree_stump.png",
+    "raw": [
+     1767,
+     1672
+    ],
+    "rect": [
+     6,
+     6,
+     360,
+     341
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "twig0",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     759,
+     633
+    ],
+    "rect": [
+     1463,
+     597,
+     178,
+     148
+    ],
+    "len": 0.483
+   },
+   {
+    "name": "twig1",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     883,
+     606
+    ],
+    "rect": [
+     1647,
+     597,
+     207,
+     142
+    ],
+    "len": 0.523
+   },
+   {
+    "name": "twig2",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     522,
+     785
+    ],
+    "rect": [
+     1202,
+     597,
+     122,
+     184
+    ],
+    "len": 0.46
+   },
+   {
+    "name": "twig3",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     464,
+     453
+    ],
+    "rect": [
+     6,
+     835,
+     109,
+     106
+    ],
+    "len": 0.317
+   },
+   {
+    "name": "twig4",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     1035,
+     952
+    ],
+    "rect": [
+     953,
+     597,
+     243,
+     223
+    ],
+    "len": 0.687
+   },
+   {
+    "name": "twig5",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     640,
+     1330
+    ],
+    "rect": [
+     630,
+     6,
+     150,
+     312
+    ],
+    "len": 0.721
+   },
+   {
+    "name": "twig6",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     246,
+     305
+    ],
+    "rect": [
+     257,
+     835,
+     58,
+     71
+    ],
+    "len": 0.191
+   },
+   {
+    "name": "twig7",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     864,
+     986
+    ],
+    "rect": [
+     252,
+     597,
+     203,
+     231
+    ],
+    "len": 0.64
+   },
+   {
+    "name": "twig8",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     354,
+     533
+    ],
+    "rect": [
+     1860,
+     597,
+     83,
+     125
+    ],
+    "len": 0.312
+   },
+   {
+    "name": "twig9",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     554,
+     350
+    ],
+    "rect": [
+     121,
+     835,
+     130,
+     82
+    ],
+    "len": 0.32
+   },
+   {
+    "name": "twig10",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     540,
+     675
+    ],
+    "rect": [
+     1330,
+     597,
+     127,
+     158
+    ],
+    "len": 0.422
+   },
+   {
+    "name": "twig11",
+    "kind": "twig",
+    "src": "Twigs_branches.png",
+    "raw": [
+     445,
+     188
+    ],
+    "rect": [
+     321,
+     835,
+     104,
+     44
+    ],
+    "len": 0.236
+   }
+  ]
  }
 }

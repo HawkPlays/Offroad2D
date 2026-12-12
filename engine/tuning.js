@@ -43,6 +43,18 @@ export const TUNING = {
       // wet ground band above the waterline (height m, alpha), near face: full dark by faceD m, alpha at its top / deep, fine ripples = normal map
       // tile (m) + strength, big slow swell wavelength (m) + slope, roughness (direct sun sheen), env = sky reflection strength (manual Fresnel, virtual 35° view); ford sheet depth (m) over ford ground runs;
       // ford ground tint (overrides a level's teal ford colour in GL); wet rig parts dry over `dry` s
+      // trail-edge props (gl-props.js, renderer-gl-props.md): section length (m); drawn edge offset past the physics rim (m, ragged,
+      // never inside it); crumble ribbon column step (m) + ragged bottom depth (m) + overhang (m); shades (top / crumbled rim / under
+      // the tip / crumble face / fresh spill); rates per metre (x density); density per texture class (grass, roots, debris, twigs)
+      // and for stones; LOW share; grass on the near face share; wind per atmosphere (sway, x 0.16 m at a tip); tints / tones
+      props: { section: 24, edgeMin: 0.0, edgeMax: 0.035, crumbleDx: 0.06, crumbleD: 0.12, crumbleJag: 0.03, overhang: 0.025,
+        shTop: 0.9, shRim: 1.15, shUnder: 0.25, shFace: 1.6, shSpill: 0.9, bite: 0.05, rockK: 0.5,
+        rate: { spill: 0.55, stoneLip: 2.6, stoneFace: 1.6, grass: 0.8, rootHang: 0.28, rootSide: 0.12, twigFace: 0.2, twigTop: 0.12, debris: 0.22, stump: 1 / 50 },
+        dens: { dirt: 1, grassdirt: 1.25, mud: 0.55, clay: 0.6, gravel: 0.55, rock: 0.2 }, stoneDens: { dirt: 0.8, grassdirt: 0.7, mud: 0.35, clay: 0.5, gravel: 1.6, rock: 1.8 },
+        lowShare: 0.4, grassFace: 0.25, grassCrop: 0.16, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
+        rootTints: [[1.5, 1.42, 1.32], [1.3, 1.18, 1.05], [1.15, 1.08, 1.0], [1.45, 1.28, 1.08]],
+        stoneCol: { rock: [0.62, 0.62, 0.62], gravel: [0.7, 0.69, 0.66], dirt: [0.62, 0.55, 0.46], grassdirt: [0.6, 0.54, 0.45], mud: [0.45, 0.38, 0.3], clay: [0.62, 0.5, 0.4] },
+        clodCol: [0.62, 0.48, 0.36] },
       water: { shallow: '#6e5a3a', deep: '#2c2216', foam: '#8a7a5c', deepD: 0.6, fadeD: 0.12, foamD: 0.07, shallowA: 0.5, deepA: 0.93, bank: 0.06, wetH: 0.12, wetA: 0.38, faceD: 0.35, faceTopA: 0.45, faceA: 0.94, nTile: 2.4, nStr: 0.06, swellL: 2.6, swellA: 0.16, rough: 0.55, env: 1.0, ford: 0.05, fordCol: '#5e4b32', dry: 25, splash: '#5e4c34' },
       deck: { board: 0.22, gap: 0.014, chamfer: 0.011, variants: 3, nrm: 1.4, seams: { plank_h: { off: 0.039, n: 13 }, plank_v: { off: 0, n: 10 } } },
       // displacement (assets/gl/*_disp.bin, gl-detail.js; once at build): amplitude (m) off the contact zone; the contact zone
