@@ -1,7 +1,7 @@
 // engine/render-math.js — render geometry shared by both renderers (renderer.js 2D canvas, renderer-gl.js WebGL) and the
 // node tests: the DRAWN terrain surface (_surfY), the ground height index, rock lump meshes and the camera framing.
 // No DOM, no physics calls: plain data from PhysicsWorld.getStatic()/getDynamic() + Vehicle.getState().
-import { TRAIL, laneOffset, rutAt } from './trail.js';
+import { TRAIL, laneOffset, rutAt, edgeNoise } from './trail.js';
 import { roughAt } from './rough.js';
 import { TUNING } from './tuning.js';
 import { springStep, omegaForLag, lookAhead, anchorLook, winchAnchor } from './fx.js';
@@ -74,10 +74,10 @@ export class Terrain {
     return true;
   }
 
-  /** Surface height of base vertex i of run g at depth z (berms / zone dy / camber / edges − ruts + rough). */
+  /** Surface height of base vertex i of run g at depth z (berms / zone dy / camber / edges − ruts + rough + lane micro-noise). */
   nodeY(g, i, z) {
     const b = g.base[i];
-    return b[1] + laneOffset(this.trail, this.dyZones, b[0], b[1], z) - (g.d ? rutAt(this.trail, g.d, i, z) : 0) + (this.rough ? roughAt(this.rough, b[0], z) : 0);
+    return b[1] + laneOffset(this.trail, this.dyZones, b[0], b[1], z) - (g.d ? rutAt(this.trail, g.d, i, z) : 0) + (this.rough ? roughAt(this.rough, b[0], z) : 0) + edgeNoise(this.trail, b[0], z);
   }
 
   /** 2D side view: points = the surface under the near (left in 2D) tyres, at trail depth z, for base x in [xl - 2, xr + 2]. */
@@ -103,7 +103,8 @@ export class Terrain {
       if (z == null) v = lerp(g.points[lo][1], g.points[hi][1], t);
       else {
         const by = lerp(b[lo][1], b[hi][1], t);
-        v = by + laneOffset(T, this.dyZones, x, by, z) - (g.d ? lerp(rutAt(T, g.d, lo, z), rutAt(T, g.d, hi, z), t) : 0) + (this.rough ? roughAt(this.rough, x, z) : 0);
+        v = by + laneOffset(T, this.dyZones, x, by, z) - (g.d ? lerp(rutAt(T, g.d, lo, z), rutAt(T, g.d, hi, z), t) : 0) + (this.rough ? roughAt(this.rough, x, z) : 0)
+          + lerp(edgeNoise(T, b[lo][0], z), edgeNoise(T, b[hi][0], z), t);   // physics lane micro-noise: per lane vertex (the base points), linear between
       }
       if (v > y) y = v;
     }

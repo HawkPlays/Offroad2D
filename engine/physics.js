@@ -2,7 +2,7 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
-import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, microNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv, ropeHull, ropeEndZ } from './trail.js';
+import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, edgeNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv, ropeHull, ropeEndZ } from './trail.js';
 import { TUNING, slipTail, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
@@ -291,8 +291,6 @@ export class Winch {
 // vertices). The lanes only move by ruts / lane z drift; LANE_AABB re-fattens them when a vertex leaves it.
 const LANE_AABB = 0.02;
 const LANE_DZ = 0.002, NOISE_DZ = 0.0005;   // lane z drift (m) before a vertex's cached micro-noise + rough height is recomputed (_laneFill); z step (m) of its cached slope
-/** Micro-noise weight d m inside the trail edge: eased out over TUNING.variance.noiseFade (a hard cut at the edge stepped a tyre up to 2.5 cm). */
-const noiseFade = d => { const t = d / TUNING.variance.noiseFade; return t >= 1 ? 1 : t <= 0 ? 0 : t * t * (3 - 2 * t); };
 
 export class PhysicsWorld {
   constructor(level = {}) {
@@ -585,7 +583,7 @@ export class PhysicsWorld {
   /** Micro-noise (eased out at the trail edge) + rough-zone height (m) on a tyre lane at (x, z): _laneFill caches it per vertex. */
   _noiseAt(x, z) {
     const T = TRAIL, R = this.rough;
-    return (Math.abs(z) < T.edge ? microNoise(x, z) * noiseFade(T.edge - Math.abs(z)) : 0) + (R ? roughFitAt(R, x, z) : 0);
+    return edgeNoise(T, x, z) + (R ? roughFitAt(R, x, z) : 0);
   }
 
   /** Belly lane height (m above the ground run y0) at x, chassis centre line at zq: the highest of (1) zone steps / shelves +

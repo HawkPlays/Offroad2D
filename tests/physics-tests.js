@@ -1106,7 +1106,7 @@ test('content: 5-stage continuous trails are crawlable on a budget (crawl bot, m
   const rows = order.flatMap(id => Object.entries(fuelRuns[id] || {}).map(([v, b]) => ({ id, v, b, p: burn100(id, v, b) })));
   const perTruck = () => { const m = {}; for (const r of rows) (m[r.v] ||= []).push(r.p); return Object.entries(m).map(([v, a]) => `${v} ${Math.min(...a).toFixed(1)}-${Math.max(...a).toFixed(1)}`).join(', '); };
   check(`fuel: start tanks; a careful crawl burns ${FUEL_PER_100M[0]}-${FUEL_PER_100M[1]} % of a stock tank per 100 m (x rig tank; refuels apart), full-gas mashing burns >= 1.8x faster`,
-    order.every(id => (LEVELS[id].tank ?? 1) === 1) && rows.every(r => r.p >= FUEL_PER_100M[0] && r.p <= FUEL_PER_100M[1]) && (!mashPer.length || avg(mashPer) >= 1.8 * avg(per)),
+    order.every(id => (LEVELS[id].tank ?? 1) === 1) && rows.every(r => r.p >= FUEL_PER_100M[0] && r.p <= FUEL_PER_100M[1]) && mashPer.length > 0 && avg(mashPer) >= 1.8 * avg(per),
     `per 100 m: ${perTruck()}; refuelled ${rows.filter(r => r.b.added > 0).map(r => `${r.id}/${r.v} +${Math.round(r.b.added * 100)}%`).join(' ') || 'none'}; per minute crawl ${(avg(per) * 6000).toFixed(1)} %, mash ${(avg(mashPer) * 6000).toFixed(1)} %`);
 });
 
@@ -2171,7 +2171,7 @@ test('soft terrain: wheelspin digs ruts into mud (collider sinks), gentle crawl 
   };
   const a = tethered();
   check('held in place on mud at full throttle: high wheelspin', a.slip > 2 && !a.car.winch.broken, `mean slip ${n2(a.slip)} m/s`);
-  check('rut depth increases every second under sustained wheelspin', a.depth[0] > 0.015 && a.depth.every((d, i) => !i || d > a.depth[i - 1]),
+  check('rut depth increases every second under sustained wheelspin', a.depth[0] > 0.02 && a.depth.every((d, i) => !i || d > a.depth[i - 1]),
     `max depth ${a.depth.map(n3).join(' -> ')} m`);
   check('the truck digs itself into a deep rut, capped at maxDepth', a.max > 0.25 && a.max <= RUT.maxDepth + 1e-9, `${n3(a.max)} m (cap ${RUT.maxDepth} m)`);
   check('collider follows the rut: tyres sink below the original surface', a.minBot < -0.2, `lowest tyre bottom ${n3(a.minBot)} m`);
@@ -3353,7 +3353,7 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
   });
   const s = car.getState();
   check('drove: level02 rock section reached with yaw + lateral moves', s.x > 14 && yawMax > 0.05 && frames > 100, `x ${n2(s.x)}, yaw max ${n3(yawMax)}, |z| max ${n2(zMax)}, ${frames} frames`);
-  check('grounded tyres (terrain contacts): drawn tread within 2.2 cm of the drawn terrain mesh', gapN > 100 && gapMax <= 0.022, `${gapN} samples, max |gap| ${n3(gapMax)} m (${worst}); drawn squash max ${n3(penMax)} m`);
+  check('grounded tyres (terrain contacts): drawn tread within 2 cm of the drawn terrain mesh', gapN > 100 && gapMax <= 0.02, `${gapN} samples, max |gap| ${n3(gapMax)} m (${worst}); drawn squash max ${n3(penMax)} m`);
   check('chassis frame = physics pose (render-math bodyPoint), wheel hubs = the physics wheel bodies (< 1 mm)', poseErr < 1e-3 && hubErr < 1e-3, `pose ${poseErr.toExponential(1)}, hubs ${hubErr.toExponential(1)} m (rigid-chassis stop-clamped hub differs by up to ${n3(physErr)} m: yaw shift on a pitch + body roll)`);
   check('camera: world points (truck plane + both trail sides) frame like the 2.5D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
 });
@@ -4195,7 +4195,7 @@ test('lip crossing: crawling slowly over the edge lip, the tyre height moves < 5
   }
   // (b) every truck crawls out over the lip (L-, light gas, steered): per sub-step on the near tyres while they touch the edge
   //     profile (not hanging): hub step < 5 mm, hub velocity change < 1 mm/sub-step (a stair = flat then a jump); per base step the
-  //     collider under the hub has no stair (2nd difference < 3.5 mm; the old stair was 7-13); per rendered frame (renderer truck frame, 60 Hz = 4 sub-steps) the
+  //     collider under the hub has no stair (2nd difference < 3 mm; the old stair was 7-13); per rendered frame (renderer truck frame, 60 Hz = 4 sub-steps) the
   //     drawn hub moves < 2 cm with 2nd difference < 3 mm (old sampled envelope: a 7 mm drawn jolt at the rim corner, crawler02)
   const rows = ids.map(id => {
     const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-200, 0], [400, 0]] }] }, { x: 0, y: 0 }, VEHICLES[id]);
@@ -4236,7 +4236,7 @@ test('lip crossing: crawling slowly over the edge lip, the tyre height moves < 5
       return !car.tip && !car.wheels.every(w => w.hang || Math.abs(w.z) < T.edge);
     });
     const crossed = car.wheels[1].hang || car.wheels[3].hang || car.tip;
-    const ok = crossed && m.n > 200 && m.hub < 0.005 && m.acc < 0.001 && m.gnd < 0.0035 && m.ren < 0.02 && m.ren2 < 0.003;
+    const ok = crossed && m.n > 200 && m.hub < 0.005 && m.acc < 0.001 && m.gnd < 0.003 && m.ren < 0.02 && m.ren2 < 0.003;
     return { ok, d: `${id}: hub ${n2(m.hub * 1000)} mm (${m.at}), hub dv ${n2(m.acc * 1000)} mm, ground 2nd diff ${n2(m.gnd * 1000)} mm, drawn ${n2(m.ren * 1000)} mm/frame (2nd diff ${n2(m.ren2 * 1000)}), ${m.n} sub-steps${crossed ? '' : ', NOT CROSSED'}` };
   });
   check('(b) crawled out over the lip: hub < 5 mm and velocity change < 1 mm per sub-step, ground under it stair-free, drawn hub < 2 cm/frame stair-free (every truck)',

@@ -335,7 +335,7 @@ export const TUNING = {
   },
 
   // -- variance + impact events (Part 2 stage 5; deterministic hash noise: replays stay bit-identical)
-  //   noiseAmp / noiseWave / noiseZ / noiseRes  terrain micro-noise on the tyre lanes (physics only): ~1-3 cm, two octaves of
+  //   noiseAmp / noiseWave / noiseZ / noiseRes  terrain micro-noise on the tyre lanes (drawn too: render-math): ~1-3 cm, two octaves of
   //             smooth value noise along x (wavelengths m) and across z (noiseZ m); hard-ground lane vertices resampled to <= noiseRes;
   //             eased out over noiseFade m inside the trail edge (no height step where it ends)
   //   muJitter / muWave  per-wheel tyre grip x (1 ± muJitter), varying smoothly over muWave m of travel

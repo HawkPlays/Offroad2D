@@ -152,7 +152,18 @@ const secV = (T, E, x, z, zq, u, a, hw, rs, rv, tilt) => {
   const au = Math.abs(u);
   return edgeOffset(T, E, x, z + u) - edgeDrop(T, Math.abs((au <= a ? zq : z) + u)) - secLift(u, hw, rs, rv) + u * tilt;
 };
-const ENV = { u: 0 };
+const ENV = { u: 0 }, SEAMS = [-1, 0, 1];
+let _gU = 0;
+/** Golden-section max of secV over u in [lo, hi] (SEC_IT iterations); the argmax goes to _gU. */
+function golden(T, E, x, z, zq, lo, hi, a, hw, rs, rv, tilt) {
+  let u1 = hi - GOLD * (hi - lo), u2 = lo + GOLD * (hi - lo);
+  let f1 = secV(T, E, x, z, zq, u1, a, hw, rs, rv, tilt), f2 = secV(T, E, x, z, zq, u2, a, hw, rs, rv, tilt);
+  for (let it = 0; it < SEC_IT; it++) {
+    if (f1 >= f2) { hi = u2; u2 = u1; f2 = f1; u1 = hi - GOLD * (hi - lo); f1 = secV(T, E, x, z, zq, u1, a, hw, rs, rv, tilt); }
+    else { lo = u1; u1 = u2; f1 = f2; u2 = lo + GOLD * (hi - lo); f2 = secV(T, E, x, z, zq, u2, a, hw, rs, rv, tilt); }
+  }
+  _gU = f1 >= f2 ? u1 : u2; return Math.max(f1, f2);
+}
 /** Edge-profile height (m, on top of the ground run) under a rounded section centred at z: max over |u| <= hw of
  *  edgeOffset(z + u) − edgeDrop − secLift(u) + u·tilt (rv: secLift's sidewall height; tilt = sin(body roll) for the body underside: + = near side lower). The drop
  *  under the flat tread (load-bearing, |u| <= hw − rs) is sampled along the heading line zq, so a returning tyre meets the rim face
@@ -180,18 +191,15 @@ export function edgeEnv(T, E, x, z, zq = z, hw = 0, rs = 0, tilt = 0, arg = ENV,
   for (let k = 0; k < N; k++) {
     const f = F[k];
     if (f < fm - SEC_TOL || !(k === 0 || f > F[k - 1]) || !(k === N - 1 || f >= F[k + 1])) continue;   // sampled local max (first of a flat run)
-    let lo = SEC_U[k > 0 ? k - 1 : 0] * hw, hi = SEC_U[k < N - 1 ? k + 1 : N - 1] * hw;
-    // stay on the sample's side of the tread / shoulder seam |u| = a (the drop switches between heading and hub line there)
-    const uk = SEC_U[k] * hw;
-    if (Math.abs(uk) <= a) { lo = Math.max(lo, -a); hi = Math.min(hi, a); } else if (uk > 0) lo = Math.max(lo, a); else hi = Math.min(hi, -a);
-    let u1 = hi - GOLD * (hi - lo), u2 = lo + GOLD * (hi - lo);
-    let f1 = secV(T, E, x, z, zq, u1, a, hw, rs, rv, tilt), f2 = secV(T, E, x, z, zq, u2, a, hw, rs, rv, tilt);
-    for (let it = 0; it < SEC_IT; it++) {
-      if (f1 >= f2) { hi = u2; u2 = u1; f2 = f1; u1 = hi - GOLD * (hi - lo); f1 = secV(T, E, x, z, zq, u1, a, hw, rs, rv, tilt); }
-      else { lo = u1; u1 = u2; f1 = f2; u2 = lo + GOLD * (hi - lo); f2 = secV(T, E, x, z, zq, u2, a, hw, rs, rv, tilt); }
+    const lo0 = SEC_U[k > 0 ? k - 1 : 0] * hw, hi0 = SEC_U[k < N - 1 ? k + 1 : N - 1] * hw;
+    // refine each side of the tread / shoulder seam |u| = a inside the bracket on its own (the drop switches between heading and
+    // hub line there, so the objective may kink): a peak just past the seam is not lost to a sample on the other side
+    for (const s of SEAMS) {
+      const lo = Math.max(lo0, s === 0 ? -a : s > 0 ? a : -hw), hi = Math.min(hi0, s === 0 ? a : s > 0 ? hw : -a);
+      if (!(hi > lo)) continue;
+      const r = golden(T, E, x, z, zq, lo, hi, a, hw, rs, rv, tilt);
+      if (r > best) { best = r; arg.u = _gU; }
     }
-    if (f1 > best) { best = f1; arg.u = u1; }
-    if (f2 > best) { best = f2; arg.u = u2; }
   }
   return best;
 }
@@ -212,6 +220,13 @@ export function valueNoise(x, z) {
 export function microNoise(x, z) {
   const V = TUNING.variance, W = V.noiseWave, zz = z / V.noiseZ;
   return V.noiseAmp * (0.7 * valueNoise(x / W[0], zz) + 0.3 * valueNoise(x / W[1] + 17.3, zz + 5.1));
+}
+/** Micro-noise on the trail top at (x, z) (m): eased out over TUNING.variance.noiseFade inside the trail edge (a hard cut at the
+ *  edge stepped a tyre up to 2.5 cm). Physics lanes sample it per lane vertex; render-math draws it the same way. */
+export function edgeNoise(T, x, z) {
+  const a = Math.abs(z); if (a >= T.edge) return 0;
+  const t = (T.edge - a) / TUNING.variance.noiseFade, f = t >= 1 ? 1 : t * t * (3 - 2 * t);
+  return microNoise(x, z) * f;
 }
 
 /** Zone z-weight at u for a zone spanning [lo, hi] with z ramp zr (hoisted: laneOffset runs per lane vertex per step). */

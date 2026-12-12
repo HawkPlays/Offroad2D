@@ -10,7 +10,7 @@ Files: `engine/trail.js`, `engine/physics.js` (lanes, `_zMiss`), `engine/vehicle
 - Lane vertices = ground + `laneOffset` (berms past `edge` + zone `dy`) − rut under the tyre footprint, refreshed ±`win` around the wheel every step.
 - `laneOffset(T, zones, x, y, z, zq?, hw?, edge?)`: edge false = no berm/lip (lanes add `edgeEnv`). Physics tyre lanes pass hw = half width − treadIn, so RAISED zones are also sampled at the tread edges. A tyre overlapping a shelf / step by > ~0.1 m rides it or hits its face. (Centre-line-only let a tyre drive 0.2 m inside a 0.9 m wall shelf = 'transparent boulder clipping'.)
 - Zones `side` L/R = z<0 / z≥0, `z0/z1`; berm = own surface.
-- trail.js exports: `TRAIL`, `zoneAtZ`, `laneOffset`, `edgeDrop(T, z)`, `edgeEnv`, `edgeEnvSlope`, `secLift`, `laneZ`, `rutAt`, `rutUnder`, `camberAt`, `microNoise`, `isWall`.
+- trail.js exports: `TRAIL`, `zoneAtZ`, `laneOffset`, `edgeDrop(T, z)`, `edgeEnv`, `edgeEnvSlope`, `secLift`, `laneZ`, `rutAt`, `rutUnder`, `camberAt`, `microNoise`, `edgeNoise`, `isWall`.
 
 ## Side walls (forced steering)
 - Partial-width logs/boulders (`z0/z1` on a log → `zs`). Physics `_zMiss` disables contacts with tyres (tire.z ± w/2), the chassis (`_zs` = z ± `_chW()` = halfTrack − tyreWidth/2: the drawn body + axles) or logs whose z span misses.
