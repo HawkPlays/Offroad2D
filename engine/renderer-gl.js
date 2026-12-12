@@ -763,7 +763,7 @@ export class RendererGL {
     if (!this._ov) {
       const c = this._ov = document.createElement('canvas'); c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;display:block';
       this.canvas.parentNode.insertBefore(c, this.canvas.nextSibling);
-      this._r2 = new Renderer(c, { atmo: this.atmoName }); this._r2.spotter = this.spotter;
+      this._r2 = new Renderer(c, { atmo: this.atmoName, alpha: true }); this._r2.spotter = this.spotter;
     }
     const R2 = this._r2, ctx = R2.ctx;
     R2.q.dpr = this.dpr || 1; R2.resize();

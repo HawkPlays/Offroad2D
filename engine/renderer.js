@@ -176,7 +176,7 @@ const mixHex = (h, to, t) => { const a = hexRgb(h), b = hexRgb(to);   // hex res
 export class Renderer {
   constructor(canvas, opts = {}) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d', { alpha: false });
+    this.ctx = canvas.getContext('2d', { alpha: !!opts.alpha });
     this._minLine(this.ctx);
     // metres visible vertically at zoom 1 (landscape): TUNING.render refViewPx / PX_PER_M = 332 / 40 = 8.3 m (was 9.5: ~14 % closer)
     this.viewHeight = opts.viewHeight || TUNING.render.refViewPx / TUNING.render.PX_PER_M;
