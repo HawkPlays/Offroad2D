@@ -684,7 +684,10 @@ export class RendererGL {
     // fords (ground runs on a water surface): a thin sheet W.ford over the drawn ground, its depth breathing a little (ripples / sheen)
     for (const g of this.terrain.ground) if (isWater(g.surface) && g.base.length >= 2) {
       const x0 = g.base[0][0], x1 = g.base[g.base.length - 1][0];
-      add(waterGeometry({ x0, x1, y: 0 }, gA, rim - 0.06, 0.25, (x, z) => gA(x, z) + W.ford * (0.7 + 0.3 * Math.sin(x * 2.3 + z * 1.7))).top, top);
+      const fg = waterGeometry({ x0, x1, y: 0 }, gA, rim - 0.06, 0.25, (x, z) => gA(x, z) + W.ford * (0.7 + 0.3 * Math.sin(x * 2.3 + z * 1.7))).top;
+      // shade depth: a 5 cm sheet faded to clear (fadeD) and read as bare ground; murky like a band, fading in over the run's first / last metre
+      const P = fg.attributes.position, D = fg.attributes.wd; for (let k = 0; k < D.count; k++) { const e = Math.min(P.getX(k) - x0, x1 - P.getX(k)); D.setX(k, W.fordLook * clamp(0.25 + e, 0.25, 1)); }
+      add(fg, top);
     }
     // signposts (level signs: icon + short text from strings), stage posts (flag icon + number), finish gate
     const zA = ropeRowZ(T), postM = this.art ? this._gmat('plank_v', 'plank_v') : new THREE.MeshLambertMaterial({ color: lin('#4a3420'), map: this.tex });
