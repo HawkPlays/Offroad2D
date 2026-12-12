@@ -52,6 +52,25 @@ export function wetBandGeometry(q, groundAt, rim, h = 0.12, a = 0.38, step = 0.1
   g.setIndex(idx); g.computeBoundingSphere(); return g;
 }
 
+/** Ford shoreline (m, + = in the water): distance into a ford run [x0, x1] from its ragged ends (+-0.3 m wobble along z) and its
+ *  ragged sides (soft over the last 0.5 m inside the rim). Drives the sheet's shade depth (shallows fade to clear, foam line) and the wet band. */
+export function fordShore(x, z, x0, x1, rim) {
+  const w = 0.18 * Math.sin(z * 2.1 + x0) + 0.12 * Math.sin(z * 5.3 + x1 * 1.7), ws = 0.08 * Math.sin(x * 1.9) + 0.05 * Math.sin(x * 4.7 + 1.3);
+  return Math.min(x - x0 - 0.35 + w, x1 - x - 0.35 - w * 0.8, (rim - Math.abs(z)) * 1.4 - 0.15 + ws);
+}
+/** Darker wet ground just outside a ford's shoreline (alpha a at the waterline -> 0 by h m out), vertex RGBA, over the drawn ground. */
+export function fordWetGeometry(x0, x1, groundAt, rim, h = 0.6, a = 0.38, step = 0.12) {
+  const X0 = x0 - h - 0.2, X1 = x1 + h + 0.2, nx = Math.ceil((X1 - X0) / step), nz = Math.ceil(2 * rim / step), pos = [], col = [], idx = [], H = [];
+  for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
+    const x = X0 + (X1 - X0) * i / nx, z = -rim + 2 * rim * j / nz, d = -fordShore(x, z, x0, x1, rim);
+    const al = d >= 0 ? a * Math.max(0, 1 - d / h) ** 1.5 : a * Math.max(0, 1 + d / 0.25);
+    pos.push(x, groundAt(x, z) + 0.008, z); col.push(0.09, 0.07, 0.045, al); H.push(al);
+  }
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const p = j * (nx + 1) + i, b = p + 1, c = p + nx + 1, d = c + 1; if (H[p] + H[b] + H[c] + H[d] > 0.004) idx.push(p, c, b, b, c, d); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+  g.setIndex(idx); g.computeBoundingSphere(); return g;
+}
+
 /** Earth banks holding a water band at the far trail edge (a real pool, not a sheet standing over the rim; near side = the front face): a berm just
  *  OUTSIDE the rim (rim − 2 cm .. rim + 0.6 m: never where a tyre on the trail rides), its crest W.bank m above the water where
  *  the water stands above the rim top, flush with the rim top elsewhere (tapers out where the pool gets shallow), outer slope down
