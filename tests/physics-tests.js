@@ -1323,11 +1323,11 @@ test('engine heat: load x rpm - cooling: floored 2WD wheelspin climb in L overhe
     check(`${id}: careful crawl <= 0.1, H flat out <= 0.1`, b.pk <= 0.1 && h.pk <= 0.1, `${n2(b.pk)} ${n2(h.pk)}`);
   }
 });
-test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels / water)', ['content', 'lint'], check => {
+test('lint: every assets/gl manifest file exists, sorted into a type folder (sky / layers / ground / rock / wood / wheels / water / props)', ['content', 'lint'], check => {
   const base = new URL('../assets/gl/', import.meta.url), man = JSON.parse(FS_.readFileSync(new URL('manifest.json', base), 'utf8'));
   let n = 0;
   for (const [k, e] of Object.entries(man)) for (const key of ['file', 'normal', 'disp']) if (e && e[key]) {
-    n++; check(`${k}.${key} ${e[key]}`, /^(sky|layers|ground|rock|wood|wheels|water)\/[\w.-]+$/.test(e[key]) && FS_.existsSync(new URL(e[key], base)));
+    n++; check(`${k}.${key} ${e[key]}`, /^(sky|layers|ground|rock|wood|wheels|water|props)\/[\w.-]+$/.test(e[key]) && FS_.existsSync(new URL(e[key], base)));
   }
   check('manifest lists >= 50 files', n >= 50, n);
   const loose = FS_.readdirSync(base).filter(f => /\.(webp|bin|png)$/.test(f));

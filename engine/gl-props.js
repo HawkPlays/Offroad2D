@@ -193,7 +193,7 @@ export class EdgeProps {
     for (const [kind, rate] of [['debris', P.rate.debris], ['twig', P.rate.twigTop]]) for (let x = xa + rnd() * 3; x < xb; x += this._gap(rnd, rate * this._dAt(info, x, kind))) {
       const I = blocked(x) ? null : info(x); if (!I || I.water || I.dig) continue;
       const it = pick(kind); if (!it) continue;
-      const size = kind === 'debris' ? lerp(0.6, 1.2, rnd()) : lerp(0.2, 0.45, rnd()) * (0.6 + it.len), zm = rim - 0.05 - size * 0.75, z = lerp(-zm, zm, rnd());   // every corner stays on the trail top
+      const size = kind === 'debris' ? lerp(0.6, 1.2, rnd()) : lerp(0.2, 0.45, rnd()) * (0.6 + it.len), zm = rim - 0.05 - size * 0.75 * Math.max(1, it.rect[3] / it.rect[2]), z = lerp(-zm, zm, rnd());   // every corner stays on the trail top
       const end = info(x - size * 0.75), end2 = info(x + size * 0.75); if (!end || !end2 || end.water || end.dig || end2.water || end2.dig) continue;   // its whole patch off digging / water ground
       const o = { kind, x, z, size, rot: rnd() * 6.283, flip: rnd() < 0.5, tint: this._decalTint(rnd, I), core: rnd() < P.lowShare };
       decals.push({ it, ...o }); (kind === 'debris' ? this.items.debris : this.items.twigs).push(o);

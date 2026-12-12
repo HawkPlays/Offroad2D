@@ -1,7 +1,7 @@
 # LOCK THE DIFF
 
 Static ES-module browser off-road crawler game. No build, no npm.
-Keep CLAUDE.md under 6 KB. New details go into the right docs/ file.
+Keep CLAUDE.md under 6 KB; details go in docs/
 Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grows beyond that. Update facts in place; never append history.
 
 ## Run
@@ -37,12 +37,12 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - Small fixes go straight to `main`.
 - Run lint after a level edit, smoke after an engine change, only related tests (`--only`) while iterating.
 - Run the full suite only for major changes or before merging a branch.
-- Device is low-memory (Termux): one lean Chromium, node tests first, numbers over screenshots.
+- Device is low-memory (Termux): lean Chromium, node tests first, numbers over shots.
 - Lean context: `grep -n`, then read ≤ 40-line ranges; no binary/base64 output; tests show only PASS/FAIL lines; ≤ 3 cropped shots; read only needed memory.
 - `tools/make-playtest.sh` deletes tests/, tools/, refs/, docs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/, read only what the task needs)
-- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for any glue or flow change.
+- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for glue / flow changes.
 - `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for anything about driving or the engine.
 - `holds-braking.md`: engine braking (engDrag), gas-off start/flat/edge holds, stiction slope hold. Read for creep, holds, descents.
 - `physics-tuning.md`: TUNING keys, stepping, patched planck, tyres, suspension, weight transfer, ruts, logs, bridges, water physics. Read before touching physics numbers.
@@ -53,6 +53,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `renderer-painter.md`: 2.5D depth-sorted painter and the full draw order. Read for any draw-order / occlusion work.
 - `renderer-gl.md`: WebGL renderer (default; `?r=canvas` fallback, FPS overlay), shared render-math, camera match, pose, squash, wheels. Read for any GL work.
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet look, signs, flags, spotter, shake, falls.
+- `renderer-gl-props.md`: trail-edge props + atlas.
 - `renderer-gl-detail.md`: GL meshes: displacement, logs, stones, bridges, anchors, tyres.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows, `tools/gl-luma.mjs`. Read for GL look work.
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay. Read for visual work.
@@ -60,5 +61,5 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD or input work.
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns. Read for sound work.
 - `tests-render.md`: render-angle harness (static + live phone-size checks). Read for render tests.
-- `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules. Read before writing or running tests.
+- `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules. Read before tests.
 - `level-lint.md`: level-lint rules + named limits, `sections`, strings. Read before editing a level or a rule.

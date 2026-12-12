@@ -49,9 +49,9 @@ export const TUNING = {
       // and for stones; LOW share; grass on the near face share; wind per atmosphere (sway, x 0.16 m at a tip); tints / tones
       props: { section: 24, edgeMin: 0.0, edgeMax: 0.035, crumbleDx: 0.06, crumbleD: 0.12, crumbleJag: 0.03, overhang: 0.025,
         shTop: 0.9, shRim: 1.15, shUnder: 0.25, shFace: 1.6, shSpill: 0.9, bite: 0.05, rockK: 0.5,
-        rate: { spill: 0.55, stoneLip: 2.6, stoneFace: 1.6, grass: 0.8, rootHang: 0.28, rootSide: 0.12, twigFace: 0.2, twigTop: 0.12, debris: 0.22, stump: 1 / 50 },
+        rate: { spill: 0.55, stoneLip: 2.6, stoneFace: 1.6, grass: 0.45, rootHang: 0.28, rootSide: 0.12, twigFace: 0.2, twigTop: 0.12, debris: 0.22, stump: 1 / 50 },
         dens: { dirt: 1, grassdirt: 1.25, mud: 0.55, clay: 0.6, gravel: 0.55, rock: 0.2 }, stoneDens: { dirt: 0.8, grassdirt: 0.7, mud: 0.35, clay: 0.5, gravel: 1.6, rock: 1.8 },
-        lowShare: 0.4, grassFace: 0.25, grassCrop: 0.16, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
+        lowShare: 0.4, grassFace: 0, grassCrop: 0.16, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
         rootTints: [[1.5, 1.42, 1.32], [1.3, 1.18, 1.05], [1.15, 1.08, 1.0], [1.45, 1.28, 1.08]],
         stoneCol: { rock: [0.62, 0.62, 0.62], gravel: [0.7, 0.69, 0.66], dirt: [0.62, 0.55, 0.46], grassdirt: [0.6, 0.54, 0.45], mud: [0.45, 0.38, 0.3], clay: [0.62, 0.5, 0.4] },
         clodCol: [0.62, 0.48, 0.36] },
