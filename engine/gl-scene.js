@@ -11,11 +11,11 @@ const lin = h => new THREE.Color(h).convertSRGBToLinear();
  *  (attribute wd = water depth over the drawn ground there, < 0 = the ground stands above it: hidden + alpha 0) and the near
  *  face (z = rim, the trail edge) from the surface down to the drawn rim top where the water stands above it (a muddy wall,
  *  like the 2.5D near face). groundAt(x, z) = the drawn ground. */
-export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null) {
-  const nx = Math.max(2, Math.ceil((q.x1 - q.x0) / step)), nz = Math.max(2, Math.ceil(2 * rim / step));
+export function waterGeometry(q, groundAt, rim, step = 0.2, yAt = null, zFar = -rim) {   // zFar: the surface's far end (gorge rivers: the wall)
+  const nx = Math.max(2, Math.ceil((q.x1 - q.x0) / step)), nz = Math.max(2, Math.ceil((rim - zFar) / step));
   const pos = [], wd = [], idx = [];
   for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
-    const x = q.x0 + (q.x1 - q.x0) * i / nx, z = -rim + 2 * rim * j / nz;
+    const x = q.x0 + (q.x1 - q.x0) * i / nx, z = zFar + (rim - zFar) * j / nz;
     const y = yAt ? yAt(x, z) : q.y; pos.push(x, y, z); wd.push(y - groundAt(x, z));
   }
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
@@ -116,17 +116,25 @@ float wSwell(vec2 p) { return wNoise(p * ${(1 / TUNING.render.gl.water.swellL).t
  *  brown silt -> dark brown), nearly opaque past ~0.4 m (no blue: trail water is mud), soft shore (alpha 0 at the waterline) with
  *  a broken dirty foam band, two scrolling layers of the water normal map (+ a slow swell), ripple rings around the wheels in
  *  it (uRip xyzw = x, z, strength, -), glossy. face: the near wall (darker, no foam). */
-export function waterMaterial(nrm, face = false) {
+/** riv (gorge rivers, top only): { n1, n2, h } = the river pack (primary / detail normals, height): flowing water across the
+ *  trail (+z), the two normal layers panning opposite ways (whiteout blend), troughs darker / crests lighter + foam streaks. */
+export function waterMaterial(nrm, face = false, riv = null) {
   const W = TUNING.render.gl.water;
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: W.rough, metalness: 0, envMapIntensity: 0, transparent: true, depthWrite: false, side: face ? THREE.DoubleSide : THREE.FrontSide });
   const U = { uT: { value: 0 }, uNrm: { value: nrm || null }, uHasN: { value: nrm ? 1 : 0 }, uRip: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) },
-    uShal: { value: lin(W.shallow) }, uSky: { value: new THREE.Color(0.5, 0.55, 0.6) }, uDeep: { value: lin(W.deep) }, uFoam: { value: lin(W.foam) }, uFace: { value: face ? 1 : 0 } };
+    uShal: { value: lin(W.shallow) }, uSky: { value: new THREE.Color(0.5, 0.55, 0.6) }, uDeep: { value: lin(W.deep) }, uFoam: { value: lin(W.foam) }, uFace: { value: face ? 1 : 0 },
+    uBack: { value: riv && riv.back != null ? riv.back : -99 }, uN1: { value: riv ? riv.n1 : null }, uN2: { value: riv ? riv.n2 : null }, uH: { value: riv ? riv.h : null } };
+  const RB = !!(riv && !face), RV = RB && !!(riv.n1 && riv.n2 && riv.h), Rv = W.river;   // RB: river basics (shore, wall foam); RV: + the pack
   m.userData.water = U;
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float wd; varying float vWd; varying vec3 vWp;')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvWd = wd; vWp = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + waterPars())
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + waterPars() + (RB ? '\nuniform float uBack; float rH = 0.5;' : '') + (RV ? `
+uniform sampler2D uN1, uN2, uH;
+vec2 rUv1() { return vWp.xz / ${Rv.tile1.toFixed(3)} + vec2(uT * ${Rv.drift.toFixed(3)}, -uT * ${(Rv.flow / Rv.tile1).toFixed(4)}); }
+vec2 rUv2() { return mat2(0.799, 0.602, -0.602, 0.799) * vWp.xz / ${Rv.tile2.toFixed(3)} +   // rotated 37°: no shared grid with layer 1
+   vec2(-uT * ${(Rv.drift * 1.6).toFixed(3)}, -uT * ${(Rv.flow * 1.35 / Rv.tile2).toFixed(4)}); }` : ''))
       .replace('#include <color_fragment>', `#include <color_fragment>
   float dk = smoothstep(0.0, ${W.deepD.toFixed(3)}, vWd), dk2 = sqrt(dk);
   vec3 wc = mix(uShal, uDeep, dk2) * (0.94 + 0.12 * wNoise(vWp.xz * 0.3 + uT * 0.02));   // murky: darker with depth
@@ -135,7 +143,12 @@ export function waterMaterial(nrm, face = false) {
   float foam = uFace > 0.5 ? 0.0 : max(cl * 0.6, (1.0 - smoothstep(0.0, ${W.foamD.toFixed(3)}, vWd)) * 0.5 * smoothstep(0.45, 0.8, wNoise(vWp.xz * 7.0 + vec2(uT * 0.25, -uT * 0.18)) * 0.7 + wNoise(vWp.xz * 2.1 - uT * 0.05) * 0.5));
   float rip = 0.0;
   for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = length(d); rip += uRip[i].z * sin(r * 9.0 - uT * 5.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)); }
-  foam = max(foam, clamp(abs(rip) * 0.55 - 0.12, 0.0, 0.5));
+  foam = max(foam, clamp(abs(rip) * 0.55 - 0.12, 0.0, 0.5));` + (RB ? `
+  shore = smoothstep(0.0, ${(W.fadeD * 3).toFixed(3)}, vWd + 0.07 * (wNoise(vWp.xz * 1.3) - 0.5) + 0.03 * (wNoise(vWp.xz * 4.7) - 0.5));   // river: ragged soft shore
+  { float bw = 1.0 - smoothstep(0.0, 0.45, vWp.z - uBack - 0.08 * wNoise(vWp.xz * vec2(1.7, 0.6)));   // broken foam where it meets the wall
+    foam = max(foam, bw * 0.25 * smoothstep(0.3, 0.7, wNoise(vWp.xz * vec2(3.0, 1.0) + vec2(uT * 0.2, 0.0)))); wc *= 1.0 - 0.35 * bw; }` : '') + (RV ? `
+  rH = clamp((texture2D(uH, rUv1()).r * 0.65 + texture2D(uH, rUv2()).r * 0.35 - ${Rv.h0.toFixed(3)}) / ${(Rv.h1 - Rv.h0).toFixed(3)}, 0.0, 1.0);   // pack height spans h0..h1   // river: troughs darker, crests lighter, foam streaks
+  { float rh = rH; wc *= ${(1 - Rv.shade).toFixed(3)} + ${(2 * Rv.shade).toFixed(3)} * rh; foam = max(foam, smoothstep(${Rv.foam0.toFixed(3)}, ${Rv.foam1.toFixed(3)}, rh) * smoothstep(0.5, 0.8, wNoise(vWp.xz * vec2(0.55, 0.12) + vec2(0.0, -uT * ${(Rv.flow * 0.12).toFixed(4)}))) * ${Rv.foamA.toFixed(3)} * dk); }   // sparse streaks along the flow` : '') + `
   if (uFace > 0.5) {                                                // near face = a murky cross-section: see-through at the top (the trail bed
     float fd = smoothstep(0.0, ${W.faceD.toFixed(3)}, vWd);         // shows faintly), darker + opaque with depth, a lighter surface line
     diffuseColor.rgb = mix(uShal * 1.05, uDeep * 0.75, fd) + uFoam * 0.35 * (1.0 - smoothstep(0.0, 0.025, vWd));
@@ -149,18 +162,22 @@ export function waterMaterial(nrm, face = false) {
     // two scales: a big slow swell (noise gradient, swellL m, swellA) + faint fine ripples (the normal map, nTile m, nStr), slow drift
     float e = 0.08; vec2 sw = vec2(wSwell(vWp.xz + vec2(e, 0.0)) - wSwell(vWp.xz - vec2(e, 0.0)), wSwell(vWp.xz + vec2(0.0, e)) - wSwell(vWp.xz - vec2(0.0, e))) / (2.0 * e) * ${W.swellA.toFixed(4)};
     vec2 n1 = uHasN > 0.5 ? texture2D(uNrm, vWp.xz * ${(1 / W.nTile).toFixed(4)} + vec2(uT * 0.012, uT * 0.007)).xy * 2.0 - 1.0 : vec2(0.0);
-    vec2 g = sw + n1 * ${W.nStr.toFixed(3)};
+    vec2 g = sw + n1 * ${W.nStr.toFixed(3)};` + (RV ? `
+    { vec3 a = texture2D(uN1, rUv1()).xyz * 2.0 - 1.0, b = texture2D(uN2, rUv2()).xyz * 2.0 - 1.0;   // whiteout blend of the 2 layers
+      g = sw * 0.5 + (a.xy + b.xy * ${Rv.detail.toFixed(3)}) * ${Rv.str.toFixed(3)}; }` : '') + `
     for (int i = 0; i < 4; i++) { vec2 d = vWp.xz - uRip[i].xy; float r = max(1e-3, length(d)); g += d / r * uRip[i].z * cos(r * 9.0 - uT * 5.0) * exp(-r * 1.6) * (1.0 - smoothstep(1.2, 2.6, r)) * 0.25; }
     wNw = normalize(vec3(-g.x, 1.0, -g.y)); normal = normalize((viewMatrix * vec4(wNw, 0.0)).xyz);
   }`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.6, foam);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.6, foam);' + (RV ? '\n  roughnessFactor = max(roughnessFactor, 0.7);   // river: broad sheen, no sun glitter specks' : ''))
       // sky reflection: the oblique 2.5D camera looks horizontally (every pixel 'grazing' for three's Fresnel), so Schlick runs
       // against a virtual view 35° down toward the camera side: faint looking down, brighter where a ripple tilts toward grazing
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
   if (uFace < 0.5) { float cv = clamp(dot(wNw, vec3(0.0, 0.5736, 0.8192)), 0.0, 1.0), fr = 0.02 + 0.98 * pow(1.0 - cv, 5.0);
-    totalEmissiveRadiance += uSky * fr * (1.0 - foam) * ${W.env.toFixed(3)}; }`);
+    totalEmissiveRadiance += uSky * fr * (1.0 - foam) * ${W.env.toFixed(3)};` + (RB ? `
+    totalEmissiveRadiance += uSky * (${Rv.sky.toFixed(3)} * (0.1 + 0.9 * rH * rH) * (0.4 + 2.5 * min(fr, 0.25)) * (1.0 - foam) + ${Rv.foamSky.toFixed(3)} * foam)
+      + diffuseColor.rgb * dot(uSky, vec3(0.3, 0.59, 0.11)) * ${Rv.body.toFixed(3)};   // murky body lit by the sky (no grey slab in the deck's shade)   // shaded gorge: the sky still lights it\n` : '') + ` }`);
   };
-  m.customProgramCacheKey = () => 'o2d-water';
+  m.customProgramCacheKey = () => 'o2d-water' + (RV ? '-river' : RB ? '-riverb' : '');
   return m;
 }
 

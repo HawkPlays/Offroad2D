@@ -10,7 +10,7 @@ import { str } from './strings.js';
 import { roughAt } from './rough.js';
 import { buildProps, PROP_KINDS } from './levelx.js';
 import { springStep, omegaForLag, squashTarget, createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
-import { Terrain, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis } from './render-math.js';
+import { Terrain, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, gorgeRivers } from './render-math.js';
 
 const TAU = Math.PI * 2;
 const BODY_COLORS = { frame: '#2a2d33', hood: '#d4622b', cab: '#d4622b', bed: '#b9531f' };
@@ -829,18 +829,7 @@ export class Renderer {
       for (let x = b[0][0] + 1; x < b.at(-1)[0] - 0.8; x += 1.8 + R() * 2.6)
         this.puddles.push({ x, z: (R() * 2 - 1) * T.edge * 0.85, rx: 0.35 + R() * 0.55, rz: 0.12 + R() * 0.16, ph: R() * TAU });
     }
-    this.rivers = [];                                                // gorges under the bridges: a river at the floor
-    for (const br of level.bridges || []) {
-      let lo = Infinity, xa = br.from[0], xb = br.to[0];
-      for (let x = xa; x <= xb; x += 0.1) lo = Math.min(lo, this.groundY(x));
-      const deck = Math.min(br.from[1], br.to[1]);
-      if (!(deck - lo > 0.8)) continue;
-      const wl = lo + Math.min(0.5, (deck - lo) * 0.35);
-      let a = xa, b = xb;
-      while (a < xb && this.groundY(a) > wl) a += 0.05;
-      while (b > a && this.groundY(b) > wl) b -= 0.05;
-      if (b - a > 0.3) this.rivers.push({ x0: a - 0.05, x1: b + 0.05, y: wl, lo });
-    }
+    this.rivers = gorgeRivers(level.bridges, x => this.groundY(x));   // gorges under the bridges: a river at the floor (render-math)
   }
 
   _sky(cam) {

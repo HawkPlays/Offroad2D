@@ -32,12 +32,82 @@ export function levelSeed(level) {
 const h1 = (i, s) => { const v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); };
 const n1 = (x, s) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return lerp(h1(i, s), h1(i + 1, s), u) * 2 - 1; };
 
-/** Drawn edge offset past the physics rim (m) at x on side s (+1 near, -1 far): in [edgeMin, edgeMax], ragged at two scales
- *  (~0.35 m bites + ~0.1 m crumbs). Exported for the test (the edge never misleads a fall). */
+/** Drawn crumb offset past the DRAWN rim (m) at x on side s (+1 near, -1 far): in [edgeMin, edgeMax], ragged at two scales
+ *  (~0.35 m bites + ~0.1 m crumbs) on top of the EdgeLine wave. */
 export function edgeOffset(x, s, seed) {
   const P = TUNING.render.gl.props, k = (seed % 997) + (s > 0 ? 0 : 501);
   const t = clamp(0.5 + 0.5 * (0.65 * n1(x / 0.35, k) + 0.35 * n1(x / 0.11, k + 3)), 0, 1);
   return P.edgeMin + (P.edgeMax - P.edgeMin) * t;
+}
+
+/** The drawn trail edge line (visual only, docs/renderer-gl-props.md): the rim wanders off the physics rim in long irregular
+ *  waves (1-4 m) + small notches, inward at most the gap between the widest rig's outer tyre edge in the normal lane range
+ *  (TRAIL.half + line.tyreZ) and the rim, minus line.inKeep; outward at most line.out. Never inward near things standing at /
+ *  spanning the edge (logs, rock strips, bridges, water, fords, anchors, posts, non-lip edge types): only outward there.
+ *  The terrain mesh (rows zA..rim scaled, the face translated), the crumble ribbon and the props all use it. Pure function of
+ *  the level (seeded): the same every run, never read by physics. */
+export class EdgeLine {
+  constructor(level, TR) {
+    const L = TUNING.render.gl.props.line, T = TR.trail, rim = T.rim ?? 2.85;
+    this.rim = rim; this.seed = levelSeed(level); this.zA = (T.half ?? 1.15) + L.tyreZ;
+    this.inMax = Math.max(0, rim - this.zA - L.inKeep); this.outMax = L.out;
+    const runs = this.runs = TR.ground.filter(g => g.base.length >= 2); this.TR = TR;
+    let x0 = Infinity, x1 = -Infinity; for (const g of runs) { x0 = Math.min(x0, g.base[0][0]); x1 = Math.max(x1, g.base[g.base.length - 1][0]); }
+    if (!(x1 > x0)) { x0 = 0; x1 = 1; }
+    // no-inward intervals
+    const iv = [], add = (a, b, pad) => iv.push([a - pad, b + pad]);
+    for (const l of [...(level.logDefs || []), ...(level.logs || [])]) if (l && l.x != null) add(l.x, l.x, (l.r || 0.3) + L.clear);
+    for (const b of level.bridges || []) if (b.from && b.to) add(Math.min(b.from[0], b.to[0]), Math.max(b.from[0], b.to[0]), 2.5);
+    for (const q of level.water || []) add(q.x0, q.x1, 0.5);
+    for (const g of runs) if (isWater(g.surface)) add(g.base[0][0], g.base[g.base.length - 1][0], 0.6);
+    for (const a of [...(level.anchors || []), ...(level.signs || []), ...(level.stages || []), ...(level.checkpoints || []), ...(level.refuel || []), level.finish]) if (a && a.x != null) add(a.x, a.x, L.clear);
+    const E = level.edges || (level.zones && level.zones.edges) || [];
+    for (const e of Array.isArray(E) ? E : []) if (e && e.type && e.type !== 'lip' && e.x0 != null) add(e.x0, e.x1 ?? e.x0, L.clear);
+    // tables at dx (per side): wave in [-1, 1] -> off
+    const dx = this.dx = 0.05, n = Math.ceil((x1 - x0) / dx) + 3; this.x0 = x0 - dx;
+    this.tab = [new Float32Array(n), new Float32Array(n)];
+    for (let i = 0; i < n; i++) {
+      const x = this.x0 + i * dx; let m = 0;
+      for (const [a, b] of iv) { const d = x < a ? a - x : x > b ? x - b : 0; m = Math.max(m, 1 - clamp(d / L.fade, 0, 1)); }
+      const inA = this.inMax * (1 - m * m * (3 - 2 * m));
+      for (const s of [0, 1]) {
+        const k = (this.seed % 1009) + s * 613;
+        const w = 0.45 * n1(x / 1.1, k) + 0.35 * n1(x / 2.2, k + 1) + 0.3 * n1(x / 3.9, k + 2);
+        const c = clamp(1.8 * w, -1, 1); let v = c < 0 ? c * inA : c * this.outMax;
+        v -= L.notch * clamp((n1(x / 0.55, k + 5) - 0.35) / 0.65, 0, 1) ** 1.5;   // small notches (inward)
+        this.tab[s][i] = clamp(v, -inA, this.outMax);
+      }
+    }
+  }
+  /** Drawn rim offset (m, + = outward) at x on side s (+1 near, -1 far). */
+  off(x, s) { const T = this.tab[s > 0 ? 0 : 1], f = clamp((x - this.x0) / this.dx, 0, T.length - 1.001), i = Math.floor(f); return lerp(T[i], T[i + 1], f - i); }
+  /** The offset as the terrain mesh draws it: linear between run g's base columns (exact match to the mesh edge). */
+  offMesh(g, x, s) {
+    const B = g.base, n = B.length; if (n < 2) return this.off(x, s);
+    let lo = 0, hi = n - 1; if (x <= B[0][0]) return this.off(B[0][0], s); if (x >= B[n - 1][0]) return this.off(B[n - 1][0], s);
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (B[m][0] <= x) lo = m; else hi = m; }
+    const d = B[hi][0] - B[lo][0]; return lerp(this.off(B[lo][0], s), this.off(B[hi][0], s), d > 1e-6 ? (x - B[lo][0]) / d : 0);
+  }
+  /** The offset the mesh draws at x (the top run there: column interpolation, as offMesh). */
+  offD(x, s) {
+    let best = null, by = -Infinity;
+    for (const g of this.runs) { const b = g.base, n = b.length; if (x < b[0][0] || x > b[n - 1][0]) continue; let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (b[m][0] <= x) lo = m; else hi = m; } const d = b[hi][0] - b[lo][0], y = lerp(b[lo][1], b[hi][1], d > 1e-6 ? (x - b[lo][0]) / d : 0); if (y > by) { by = y; best = g; } }
+    return best ? this.offMesh(best, x, s) : this.off(x, s);
+  }
+  /** Physics row z -> drawn z, given the offset o of its side: |z| <= zA unchanged, zA..rim scaled to zA..rim + o, past it + o. */
+  warp(z, o) {
+    const az = Math.abs(z), A = this.zA, r = this.rim; if (az <= A) return z;
+    return Math.sign(z) * (az <= r ? A + (az - A) * (r + o - A) / (r - A) : az + o);
+  }
+  /** Drawn z -> physics row z (inverse of warp). */
+  unwarp(z, o) {
+    const az = Math.abs(z), A = this.zA, r = this.rim, rd = r + o; if (az <= A) return z;
+    return Math.sign(z) * (az <= rd ? A + (az - A) * (r - A) / Math.max(1e-4, rd - A) : az - o);
+  }
+  /** Lip line darkness at x, side s, in [0, 1]: patchy (0 = no dark line there), varied width / darkness. */
+  lipDark(x, s) { const k = (this.seed % 787) + (s > 0 ? 0 : 389); return clamp((n1(x / 0.7, k) + 0.15) / 0.6, 0, 1) * (0.55 + 0.45 * (0.5 + 0.5 * n1(x / 0.19, k + 4))); }
+  /** Lip top highlight at x, side s, in [0, 1]. */
+  lipHi(x, s) { const k = (this.seed % 541) + (s > 0 ? 0 : 271); return clamp(0.5 + 0.7 * n1(x / 0.45, k), 0, 1); }
 }
 
 export class EdgeProps {
@@ -51,7 +121,7 @@ export class EdgeProps {
   /** Build every section of the level (level: setLevel's static level; atlas: the props texture or null). */
   build(level, atlas, man) {
     const R = this.R, TR = R.terrain, T = TR.trail, P = TUNING.render.gl.props, rim = T.rim ?? 2.85;
-    this.seed = levelSeed(level); this.atlas = atlas || null;
+    this.seed = levelSeed(level); this.atlas = atlas || null; const EL = this.EL = R.edgeL || new EdgeLine(level, TR);
     const rnd = prng(this.seed), runs = TR.ground.filter(g => g.base.length >= 2);
     let x0 = Infinity, x1 = -Infinity; for (const g of runs) { x0 = Math.min(x0, g.base[0][0]); x1 = Math.max(x1, g.base[g.base.length - 1][0]); }
     if (!(x1 > x0)) return this;
@@ -63,20 +133,20 @@ export class EdgeProps {
     const runAt = x => { let best = null, by = -Infinity; for (const g of runs) { const b = g.base, n = b.length; if (x < b[0][0] || x > b[n - 1][0]) continue; let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (b[m][0] <= x) lo = m; else hi = m; } const dx = b[hi][0] - b[lo][0], y = lerp(b[lo][1], b[hi][1], dx > 1e-6 ? (x - b[lo][0]) / dx : 0); if (y > by) { by = y; best = g; } } return best; };
     // depth below the rim top -> face z offset past the rim (inverse of edgeDrop, as the rock face)
     const dW = T.dropW || 0.3, ZD = []; for (let i = 0; i <= 60; i++) { const d = i * 0.025; let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const t = (lo + hi) / 2; if (edgeDrop(T, rim + t * dW) < d) lo = t; else hi = t; } ZD.push((lo + hi) / 2 * dW); }
-    const faceZ = d => { const f = clamp(d / 0.025, 0, 59.999), i = Math.floor(f); return rim + lerp(ZD[i], ZD[i + 1], f - i); };
+    const faceZ = (d, o = 0) => { const f = clamp(d / 0.025, 0, 59.999), i = Math.floor(f); return rim + o + lerp(ZD[i], ZD[i + 1], f - i); };   // o: drawn edge offset
     this.faceZ = faceZ;
     const info = x => {                                                // surface + density class at x
       const g = runAt(x); if (!g) return null;
       const s = g.surface, cls = surfClass(s)[0], fc = faceClass(s), water = isWater(s);
-      return { g, s, cls, fc, water, dens: water ? 0 : (P.dens[cls] ?? 1), soil: fc === 'dirt', dig: digs(s, R.surfaces && R.surfaces[s]) };
+      return { g, s, cls, fc, water, o: sd => EL.offMesh(g, x, sd), dens: water ? 0 : (P.dens[cls] ?? 1), soil: fc === 'dirt', dig: digs(s, R.surfaces && R.surfaces[s]) };
     };
     const SEC = P.section;
-    for (let xa = x0; xa < x1; xa += SEC) this._section(xa, Math.min(x1, xa + SEC), { TR, T, P, rim, rnd, info, blocked, faceZ, atlas, man });
+    for (let xa = x0; xa < x1; xa += SEC) this._section(xa, Math.min(x1, xa + SEC), { TR, T, P, rim, rnd, info, blocked, faceZ, atlas, man, EL });
     return this;
   }
 
   _section(xa, xb, C) {
-    const { TR, T, P, rim, rnd, info, blocked, faceZ } = C, R = this.R, seed = this.seed;
+    const { TR, T, P, rim, rnd, info, blocked, faceZ, EL } = C, R = this.R, seed = this.seed;
     const sec = new THREE.Group(); sec.name = 'props-sec'; this.group.add(sec);
     // -- crumble ribbon + spills (ground material per face class + surface tint) --------------------------------------------
     const buckets = new Map();
@@ -88,6 +158,7 @@ export class EdgeProps {
         const I = blocked(x) ? null : info(x);
         if (!I || I.water) { prev = null; continue; }
         const ci = Math.round(x / P.crumbleDx), hj = h1(ci, seed + (s > 0 ? 5 : 9)) * 2 - 1;   // per-column crumbs
+        const o = I.o(s), lD = EL.lipDark(x, s), lH = EL.lipHi(x, s);   // drawn edge offset; patchy dark lip line; lip top highlight
         const yTop = TR.surfY(x, s * rim), e = clamp(edgeOffset(x, s, seed) + 0.004 * hj, P.edgeMin, P.edgeMax), j1 = n1(x / 0.21, seed + 11), j2 = n1(x / 0.47, seed + 17);
         const zIn = 0.06 + 0.04 * (0.5 + 0.5 * j2);                       // ribbon start on the lip's outer slope
         // crumbled notches: the rim breaks down a few cm in places (height only: the edge stays where the physics rim is)
@@ -96,17 +167,17 @@ export class EdgeProps {
         // (offset past the rim, height above the rim top, shade, face blend): lip slope -> crumbled rim (overhang tip) -> under the tip -> face
         const pts = [
           [-zIn, TR.surfY(x, s * (rim - zIn)) - yTop + 0.004, P.shTop, 0],
-          [-0.02, TR.surfY(x, s * (rim - 0.02)) - yTop + 0.006, P.shTop * 0.97, 0.15],   // (the notch never cuts into the trail top: tyres ride it)
-          [Math.max(e, faceZ(bite) - rim + 0.006), 0.004 + 0.003 * j1 - bite, P.shRim, 0.6],   // (in front of the face where notched)
-          [Math.max(e - 0.006, faceZ(0.022 + bite) - rim + 0.002), -0.022 - bite, P.shUnder, 1],
+          [-0.02, TR.surfY(x, s * (rim - 0.02)) - yTop + 0.006, P.shTop * lerp(1, P.shHi, lH), 0.15],   // lip top highlight (the notch never cuts into the trail top)
+          [Math.max(e, faceZ(bite) - rim + 0.006), 0.004 + 0.003 * j1 - bite, P.shRim * lerp(1, 1.12, lH), 0.6],   // (in front of the face where notched)
+          [Math.max(e - 0.006, faceZ(0.01 + 0.03 * lD + bite) - rim + 0.002), -(0.01 + 0.03 * lD) - bite, lerp(P.shFace * 1.1, P.shUnder, lD), 1],   // dark under-tip: patchy, varied width
           [Math.max(faceZ(0.06 * rk + bite) - rim, e - P.overhang) + 0.01, -0.06 * rk - bite, P.shFace * 1.15 * rk, 1],
           [faceZ(dB + bite) - rim + 0.012, -dB - bite, P.shFace * rk, 1],
         ];
         // uv: (trail-top arc, z) on the lip like the top mesh, then on by the cross-section's length (no stretched streaks)
         const b = bucket(I), n0 = b.pos.length / 3, u = this._arcAt(I.g, x);
         let v = s * (rim + pts[0][0]), py = 0, pz = 0;
-        pts.forEach(([o, dy, sh, w], k) => {
-          const y = yTop + dy, z = s * (rim + o);
+        pts.forEach(([ofs, dy, sh, w], k) => {
+          const y = yTop + dy, z = EL.warp(s * (rim + ofs), o);
           if (k) v += s * Math.hypot(y - py, z - pz); py = y; pz = z;
           b.pos.push(x, y, z); b.sh.push(sh); b.w.push(w); b.uv.push(u, v);
         });
@@ -123,14 +194,14 @@ export class EdgeProps {
     // soil), the sides take the face's own shade (they blend into it, no hard outline)
     for (let x = xa + rnd() * 2; x < xb; x += this._gap(rnd, P.rate.spill)) {
       const I = blocked(x) ? null : info(x); if (!I || I.water || I.fc === 'rock') continue;
-      const L = lerp(0.25, 0.8, rnd()), W = lerp(0.12, 0.35, rnd()), d0 = 0.06, rows = 7;
+      const L = lerp(0.25, 0.8, rnd()), W = lerp(0.12, 0.35, rnd()), d0 = 0.012, rows = 7, so = I.o(1);   // starts at the rim: over the lip line
       if (!info(x - W - 0.05) || !info(x + W + 0.05)) continue;   // whole fan on the ground (level ends)
       const b = bucket(I), n0 = b.pos.length / 3, lean = (rnd() - 0.5) * 0.15;
       for (let r = 0; r <= rows; r++) {
         const t = r / rows, d = d0 + L * t, w = W * Math.sin(Math.PI * (0.12 + 0.88 * t) * 0.55) * (0.75 + 0.5 * rnd()) * (1 - 0.6 * t * t), bulge = 0.01 * Math.sin(Math.PI * t) + 0.005;
         for (const u of [-1, 0, 1]) {
           const xx = x + lean * t + u * w / 2 + (rnd() - 0.5) * 0.03, dd = d + (u ? 0.02 * rnd() : 0), yy = TR.surfY(xx, rim) - dd;
-          b.pos.push(xx, yy, faceZ(dd) + (u ? 0.006 : bulge)); b.w.push(1); b.uv.push(xx, yy);
+          b.pos.push(xx, yy, faceZ(dd, so) + (u ? 0.006 : bulge) + 0.004); b.w.push(1); b.uv.push(xx, yy);
           b.sh.push(u ? this.R._faceShade ? this.R._faceShade(dd) : 0.6 : lerp(P.shSpill, this.R._faceShade ? this.R._faceShade(dd) : 0.6, t * t));
         }
         if (r) for (let k = 0; k < 2; k++) { const a = n0 + (r - 1) * 3 + k, c = a + 3; b.idx.push(a, c, a + 1, a + 1, c, c + 1); }
@@ -139,44 +210,63 @@ export class EdgeProps {
     }
     for (const b of buckets.values()) if (b.idx.length) sec.add(this._groundMesh(b));
     // -- stones + soil clods (instanced) ------------------------------------------------------------------------------------
-    const stones = [], clods = [];
+    // stones in groups of 3-6 (5-15 cm, small ones mixed in), along the lip outside the tyre track (|z| - r >= EdgeLine.zA) and
+    // down the face (rock face: top 20 cm only, it is displaced below)
+    const stones = [], clods = [], G = P.stoneGroup;
+    const stone = (I, big) => { const r = big ? lerp(G.r[0], G.r[1], rnd() ** G.skew) : lerp(G.small[0], G.small[1], rnd()); return { r, k: I.cls, core: rnd() < P.lowShare }; };
     for (const s of [1, -1]) {
-      for (let x = xa + rnd() * 0.3; x < xb; x += this._gap(rnd, P.rate.stoneLip * this._dAt(info, x, 'stone'))) {
-        const I = blocked(x) ? null : info(x); if (!I || I.water) continue;
-        const r = lerp(0.015, I.cls === 'rock' || I.cls === 'gravel' ? 0.06 : 0.045, rnd() ** 1.6), o = lerp(-0.06, 0.005, rnd());
-        stones.push({ x, y: TR.surfY(x, s * (rim + Math.min(o, 0))) - 0.3 * r, z: s * (rim + o), r, k: I.cls, core: rnd() < P.lowShare });
+      for (let xc = xa + rnd() * 0.6; xc < xb; xc += this._gap(rnd, P.rate.stoneLip * this._dAt(info, xc, 'stone'))) {
+        const n = G.n[0] + Math.floor(rnd() * (G.n[1] - G.n[0] + 1)), spread = lerp(0.15, 0.4, rnd());
+        for (let i = 0; i < n; i++) {
+          const x = xc + (rnd() - 0.5) * 2 * spread, I = blocked(x) ? null : info(x); if (!I || I.water) continue;
+          const st = stone(I, rnd() > G.smallShare), o = I.o(s), ofs = lerp(-0.07, 0.03, rnd());
+          const z = EL.warp(s * (rim + ofs), o); if (Math.abs(z) - st.r < EL.zA) continue;   // never inside the tyre track
+          stones.push({ ...st, x, y: TR.surfY(x, s * (rim + Math.min(ofs, 0))) - 0.3 * st.r, z });
+        }
       }
     }
-    for (let x = xa + rnd() * 0.5; x < xb; x += this._gap(rnd, P.rate.stoneFace * this._dAt(info, x, 'stone'))) {
-      const I = blocked(x) ? null : info(x); if (!I || I.water) continue;
-      const dMax = I.fc === 'rock' ? 0.2 : 1.4, d = lerp(0.04, dMax, rnd() ** 1.5), r = lerp(0.012, 0.045, rnd() ** 1.8);
-      stones.push({ x, y: TR.surfY(x, rim) - d, z: faceZ(d) + 0.4 * r, r, k: I.cls, core: rnd() < P.lowShare });
+    for (let xc = xa + rnd() * 0.8; xc < xb; xc += this._gap(rnd, P.rate.stoneFace * this._dAt(info, xc, 'stone'))) {
+      const I0 = blocked(xc) ? null : info(xc); if (!I0 || I0.water) continue;
+      const dMax = I0.fc === 'rock' ? 0.2 : 1.4, dc = lerp(0.04, dMax, rnd() ** 1.5), n = G.n[0] + Math.floor(rnd() * (G.n[1] - G.n[0] + 1)), spread = lerp(0.12, 0.35, rnd());
+      for (let i = 0; i < n; i++) {
+        const x = xc + (rnd() - 0.5) * 2 * spread, I = blocked(x) ? null : info(x); if (!I || I.water) continue;
+        const st = stone(I, rnd() > G.smallShare), d = clamp(dc + (rnd() - 0.5) * spread * 0.6, 0.03, dMax);
+        stones.push({ ...st, x, y: TR.surfY(x, rim) - d, z: faceZ(d, I.o(1)) + 0.4 * st.r });
+      }
     }
     // -- cards: grass (sway), roots, face twigs, stumps --------------------------------------------------------------------
     const cards = [], items = C.man ? C.man.items : [], pick = kind => { const L = items.filter(i => i.kind === kind); return L.length ? L[Math.floor(rnd() * L.length)] : null; };
     const card = (it, o) => { if (!it) return; cards.push({ it, ...o }); };
-    // grass: edges + banks only, never on the trail top or a tyre's path (|z| >= rim), none on rock; near edge, far edge, down the near face
-    for (const s of [1, -1]) for (let x = xa + rnd(); x < xb; x += this._gap(rnd, P.rate.grass * this._dAt(info, x, 'grass'))) {
-      const I = blocked(x) ? null : info(x); if (!I || I.water || I.cls === 'rock' || I.fc === 'rock') continue;
-      const it = pick('grass'), w = lerp(0.45, 0.8, rnd()), yTop = TR.surfY(x, s * rim), e = edgeOffset(x, s, seed);
-      const face = s > 0 && rnd() < P.grassFace, d = face ? lerp(0.25, 1.1, rnd()) : lerp(0.02, 0.06, rnd());
-      card(it, { kind: 'grass', x, y: yTop - d, z: s > 0 ? (face ? faceZ(d) + 0.03 : rim + e + 0.015) : -(rim + e + 0.03), w, flip: rnd() < 0.5, tint: this._grassTint(rnd, I), sway: [lerp(0, 6.28, rnd()), lerp(0.7, 1.3, rnd())], core: rnd() < P.lowShare, sink: 0.04 });
-      this.items.grass.push(cards[cards.length - 1]);
+    // grass: clusters of grassN clumps at the rims (bare gaps of random length between), mixed sizes, some leaning; a few tufts
+    // on the far bank 0.3-1.5 m behind the rim. Never on the trail top or a tyre's path (|z| >= drawn rim), the face, or rock.
+    // Count kept: clusters at rate / mean cluster size.
+    const gN = P.grassN, gMean = (gN[0] + gN[1]) / 2;
+    for (const s of [1, -1]) for (let xc = xa + this._gap(rnd, P.rate.grass * this._dAt(info, xa, 'grass') / gMean); xc < xb; xc += this._gap(rnd, P.rate.grass * this._dAt(info, xc, 'grass') / gMean)) {   // (first cluster: a full gap in, as the rest)
+      const bank = s < 0 && rnd() < 2 * P.bankShare, n = gN[0] + Math.floor(rnd() * (gN[1] - gN[0] + 1));   // bank clusters scatter wider
+      let x = xc;
+      for (let i = 0; i < n; i++, x += bank ? lerp(0.25, 0.9, rnd()) : lerp(0.08, 0.3, rnd())) {
+        const I = blocked(x) ? null : info(x); if (!I || I.water || I.cls === 'rock' || I.fc === 'rock') continue;
+        const it = pick('grass'), sc = lerp(P.grassS[0], P.grassS[1], rnd()), w = 0.62 * sc * (bank ? 0.8 : 1), yTop = TR.surfY(x, s * rim), o = I.o(s), e = edgeOffset(x, s, seed);
+        const d = bank ? lerp(0.0, 0.04, rnd()) : lerp(0.02, 0.06, rnd()), z = bank ? -(rim + o + lerp(P.bankZ[0], P.bankZ[1], rnd())) : s > 0 ? rim + o + e + 0.015 + 0.03 * rnd() : -(rim + o + e + 0.03 + 0.04 * rnd());
+        const lean = rnd() < 0.4 ? (rnd() - 0.5) * 2 * P.grassLean : 0;
+        card(it, { kind: 'grass', x, y: yTop - d, z, w, lean, bank, flip: rnd() < 0.5, tint: this._grassTint(rnd, I), sway: [lerp(0, 6.28, rnd()), lerp(0.7, 1.3, rnd())], core: rnd() < P.lowShare, sink: 0.04 });
+        this.items.grass.push(cards[cards.length - 1]);
+      }
     }
-    // roots: soil faces only, 20-40 cm; hanging ones from the lip (clod on top), sideways ones just under it
+    // roots: soil faces only, rootW (35-70 cm); hanging ones from the lip (clod on top), sideways ones just under it
     for (const [kind, rate] of [['rootHang', P.rate.rootHang], ['rootSide', P.rate.rootSide]]) for (let x = xa + rnd() * 2; x < xb; x += this._gap(rnd, rate * this._dAt(info, x, 'root'))) {
       const I = blocked(x) ? null : info(x); if (!I || I.water || !I.soil) continue;
-      const it = pick(kind), w = lerp(0.2, 0.4, rnd()), yTop = TR.surfY(x, rim), d = kind === 'rootHang' ? lerp(0.02, 0.05, rnd()) : lerp(0.06, 0.14, rnd());
-      const o = { kind, x, yTop, d0: d, w, flip: rnd() < 0.5, tint: this._rootTint(rnd), core: rnd() < P.lowShare, face: true };
+      const it = pick(kind), w = lerp(P.rootW[0], P.rootW[1], rnd()), yTop = TR.surfY(x, rim), d = kind === 'rootHang' ? lerp(0.02, 0.05, rnd()) : lerp(0.06, 0.14, rnd());
+      const o = { kind, x, yTop, d0: d, w, flip: rnd() < 0.5, tint: this._rootTint(rnd), core: rnd() < P.lowShare, face: true, o: I.o(1) };
       card(it, o); this.items.roots.push(o);
-      if (kind === 'rootHang') clods.push({ x: x + (rnd() - 0.5) * w * 0.4, y: yTop - 0.015, z: faceZ(0.02) + 0.02, r: lerp(0.025, 0.045, rnd()), k: 'dirt', core: o.core });
+      if (kind === 'rootHang') clods.push({ x: x + (rnd() - 0.5) * w * 0.4, y: yTop - 0.015, z: faceZ(0.02, o.o) + 0.02, r: lerp(0.025, 0.045, rnd()), k: 'dirt', core: o.core });
     }
     // twigs scattered on the near face (not on rock)
     for (let x = xa + rnd() * 2; x < xb; x += this._gap(rnd, P.rate.twigFace * this._dAt(info, x, 'twig'))) {
       const I = blocked(x) ? null : info(x); if (!I || I.water || I.fc === 'rock') continue;
       const it = pick('twig'); if (!it) continue;
       const w = lerp(0.2, 0.45, rnd()) * (0.6 + it.len), d = lerp(0.12, 1.2, rnd()), yTop = TR.surfY(x, rim);
-      const o = { kind: 'twig', x, yTop, d0: Math.max(0.08, d - w * 0.3), w, flip: rnd() < 0.5, tint: this._rootTint(rnd, 0.75), core: rnd() < P.lowShare, face: true };
+      const o = { kind: 'twig', x, yTop, d0: Math.max(0.08, d - w * 0.3), w, flip: rnd() < 0.5, tint: this._rootTint(rnd, 0.75), core: rnd() < P.lowShare, face: true, o: I.o(1) };
       card(it, o); this.items.twigs.push(o);
     }
     // a stump now and then beside the trail (far side, past the rim), never on rock
@@ -184,7 +274,7 @@ export class EdgeProps {
       const x = lerp(xa + 1, xb - 1, rnd()), I = blocked(x) ? null : info(x);
       const ys = [-0.45, -0.2, 0, 0.2, 0.45].map(d => TR.surfY(x + d, -rim)), flat = Math.max(...ys) - Math.min(...ys) < 0.12;   // flat far rim only (no floating)
       if (I && flat && !I.water && I.cls !== 'rock' && I.fc !== 'rock') {
-        const o = { kind: 'stump', x, y: Math.min(...ys) - 0.12, z: -(rim + 0.28), w: lerp(0.7, 1.0, rnd()), flip: rnd() < 0.5, tint: this._rootTint(rnd, 0.72), core: true };
+        const o = { kind: 'stump', x, y: Math.min(...ys) - 0.12, z: -(rim + I.o(-1) + 0.28), w: lerp(0.7, 1.0, rnd()), flip: rnd() < 0.5, tint: this._rootTint(rnd, 0.72), core: true };
         card(pick('stump'), o); this.items.stumps.push(o);
       }
     }
@@ -193,7 +283,9 @@ export class EdgeProps {
     for (const [kind, rate] of [['debris', P.rate.debris], ['twig', P.rate.twigTop]]) for (let x = xa + rnd() * 3; x < xb; x += this._gap(rnd, rate * this._dAt(info, x, kind))) {
       const I = blocked(x) ? null : info(x); if (!I || I.water || I.dig) continue;
       const it = pick(kind); if (!it) continue;
-      const size = kind === 'debris' ? lerp(0.6, 1.2, rnd()) : lerp(0.2, 0.45, rnd()) * (0.6 + it.len), zm = rim - 0.05 - size * 0.75 * Math.max(1, it.rect[3] / it.rect[2]), z = lerp(-zm, zm, rnd());   // every corner stays on the trail top
+      const size = kind === 'debris' ? lerp(0.6, 1.2, rnd()) : lerp(0.2, 0.45, rnd()) * (0.6 + it.len), ext = size * 0.75 * Math.max(1, it.rect[3] / it.rect[2]);
+      const oMin = sd => { let m = I.o(sd); for (let k = -4; k <= 4; k++) m = Math.min(m, EL.off(x + ext * k / 4, sd)); return m; }, zN = rim + oMin(1) - 0.05 - ext, zF = rim + oMin(-1) - 0.05 - ext;   // every corner on the drawn trail top
+      const z = kind === 'debris' && rnd() < P.debrisRim ? (rnd() < 0.5 ? zN : -zF) : lerp(-zF, zN, rnd());   // some reach the rim: under its grass
       const end = info(x - size * 0.75), end2 = info(x + size * 0.75); if (!end || !end2 || end.water || end.dig || end2.water || end2.dig) continue;   // its whole patch off digging / water ground
       const o = { kind, x, z, size, rot: rnd() * 6.283, flip: rnd() < 0.5, tint: this._decalTint(rnd, I), core: rnd() < P.lowShare };
       decals.push({ it, ...o }); (kind === 'debris' ? this.items.debris : this.items.twigs).push(o);
@@ -201,7 +293,7 @@ export class EdgeProps {
     if (stones.length) sec.add(this._stoneMesh(stones, 'stone'));
     if (clods.length) sec.add(this._stoneMesh(clods, 'clod'));
     if (cards.length && C.man) sec.add(this._cardMesh(cards, C.man, faceZ));
-    if (decals.length && C.man) sec.add(this._decalMesh(decals, C.man, TR));
+    if (decals.length && C.man) sec.add(this._decalMesh(decals, C.man, (x, z) => TR.surfY(x, EL.unwarp(z, EL.off(x, z > 0 ? 1 : -1)))));
     for (const s of stones) this.items.stones.push(s);
     for (const s of clods) this.items.clods.push(s);
   }
@@ -221,7 +313,7 @@ export class EdgeProps {
   }
   _grassTint(rnd, I) { const k = lerp(0.82, 1.08, rnd()), dry = I.cls === 'gravel' || I.cls === 'clay' ? 0.15 : 0; return [k * (1 + dry * 0.3), k, k * (0.92 - dry * 0.2)]; }
   _rootTint(rnd, m = 1) { const P = TUNING.render.gl.props.rootTints, c = P[Math.floor(rnd() * P.length)], k = m * lerp(0.85, 1.1, rnd()); return [c[0] * k, c[1] * k, c[2] * k]; }
-  _decalTint(rnd, I) { const c = this.R._surfCol ? this.R._surfCol(I.s, new THREE.Color()) : new THREE.Color(1, 1, 1), k = lerp(0.85, 1.05, rnd()), m = 0.3; return [k * lerp(1, c.r * 2.2, m), k * lerp(1, c.g * 2.2, m), k * lerp(1, c.b * 2.2, m)]; }
+  _decalTint(rnd, I) { const c = this.R._surfCol ? this.R._surfCol(I.s, new THREE.Color()) : new THREE.Color(1, 1, 1), k = lerp(0.85, 1.05, rnd()), m = TUNING.render.gl.props.decal.tint; return [k * lerp(1, c.r * 2.2, m), k * lerp(1, c.g * 2.2, m), k * lerp(1, c.b * 2.2, m)]; }
 
   /** Crumble / spill bucket -> mesh: the ground material of its face class (world uv = (x, y), tint x shade), or vertex colours. */
   _groundMesh(b) {
@@ -283,10 +375,11 @@ export class EdgeProps {
       const u0 = (rx + 1) / A, u1 = (rx + rw - 1) / A, v1 = 1 - (ry + 1) / B, v0 = lerp(1 - (ry + rh - 1) / B, v1, crop);
       for (let r = 0; r <= rows; r++) {
         const t = r / rows; let y, z;
-        if (c.face) { const dep = c.d0 + h * (1 - t); y = c.yTop - dep; z = faceZ(Math.max(0.005, dep)) + 0.03; }   // rows follow the face's lean
-        else { y = c.y - (c.sink || 0) + h * t; z = c.z + (c.kind === 'grass' ? 0.03 * t : 0); }
+        if (c.face) { const dep = c.d0 + h * (1 - t); y = c.yTop - dep; z = faceZ(Math.max(0.005, dep), c.o || 0) + 0.03; }   // rows follow the face's lean
+        else { y = c.y - (c.sink || 0) + h * t * (c.lean ? Math.cos(c.lean) : 1); z = c.z + (c.kind === 'grass' ? 0.03 * t : 0); }
+        const lx = c.lean ? Math.sin(c.lean) * h * t : 0;                  // leaning clump: rows shear sideways
         for (const side of [0, 1]) {
-          pos.push(c.x + (side - 0.5) * w, y, z);
+          pos.push(c.x + lx + (side - 0.5) * w, y, z);
           uv.push((side ^ (c.flip ? 1 : 0)) ? u1 : u0, lerp(v0, v1, t));
           col.push(c.tint[0], c.tint[1], c.tint[2]);
           sw.push(t, c.sway ? c.sway[0] : 0, c.kind === 'grass' ? h * c.sway[1] : 0);
@@ -320,7 +413,7 @@ export class EdgeProps {
     return (this._cm = m);
   }
   /** Flat decals lying on the drawn trail top (3x3 grid conforming to surfY), blended, polygon offset. Core first. */
-  _decalMesh(list, man, TR) {
+  _decalMesh(list, man, topY) {
     const A = man.w, B = man.h; list.sort((a, b) => (b.core ? 1 : 0) - (a.core ? 1 : 0));
     const pos = [], uv = [], col = [], idx = [], G = 3; let coreIdx = 0;
     for (const d of list) {
@@ -328,7 +421,7 @@ export class EdgeProps {
       const u0 = (rx + 1) / A, u1 = (rx + rw - 1) / A, v0 = 1 - (ry + rh - 1) / B, v1 = 1 - (ry + 1) / B;
       for (let j = 0; j <= G; j++) for (let i = 0; i <= G; i++) {
         const a = (i / G - 0.5) * w, b = (j / G - 0.5) * h, x = d.x + a * c - b * s, z = d.z + a * s + b * c;
-        pos.push(x, TR.surfY(x, z) + 0.006, z); uv.push(lerp(d.flip ? u1 : u0, d.flip ? u0 : u1, i / G), lerp(v0, v1, j / G)); col.push(d.tint[0], d.tint[1], d.tint[2]);
+        pos.push(x, topY(x, z) + 0.006, z); uv.push(lerp(d.flip ? u1 : u0, d.flip ? u0 : u1, i / G), lerp(v0, v1, j / G)); col.push(d.tint[0], d.tint[1], d.tint[2]);
       }
       for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { const a = n0 + j * (G + 1) + i, b = a + G + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
       if (d.core) coreIdx = idx.length;
@@ -336,12 +429,24 @@ export class EdgeProps {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uv), 2));
     geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(col), 3)); geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
-    const mat = this._dm || (this._dm = new THREE.MeshLambertMaterial({ map: this.atlas || null, vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
+    const mat = this._dm || (this._dm = this._decalMat());
     const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; m.renderOrder = 1; m.userData.kind = 'decals';
     this.cores.push([m, coreIdx, idx.length, false]);
     return m;
   }
 
+  /** Decal material: the atlas art desaturated (sat) + its contrast squeezed toward mid (con; a warm earth colour, linear) and faded (alpha): the raw debris
+   *  art read as dark, saturated reddish-brown spots on the trail. TUNING props.decal. */
+  _decalMat() {
+    const D = TUNING.render.gl.props.decal, m = new THREE.MeshLambertMaterial({ map: this.atlas || null, vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
+    m.onBeforeCompile = sh => {
+      sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+  { float l = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11)); diffuseColor.rgb = mix(vec3(l), diffuseColor.rgb, ${D.sat.toFixed(3)});
+    diffuseColor.rgb = mix(vec3(${D.mid.map(v => v.toFixed(3)).join(', ')}), diffuseColor.rgb, ${D.con.toFixed(3)}); diffuseColor.a *= ${D.alpha.toFixed(3)}; }`);
+    };
+    m.customProgramCacheKey = () => 'o2d-props-decal';
+    return m;
+  }
   /** LOW graphics: core share only, no sway. */
   setLow(low) {
     this.low = !!low;

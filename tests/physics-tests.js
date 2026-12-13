@@ -3448,12 +3448,13 @@ test('webgl detail (headless, art + displacement): boulders, wood logs, rock-str
     for (const c of G.chunks) {
       const Pt = c.geo.attributes.position.array;
       for (let ii = 0; ii <= c.i1 - c.i0; ii += 3) for (let j = 0; j < c.nz; j += 4) {
-        const k = 3 * (ii * c.nz + j), z = Pt[k + 2], az = Math.abs(z), y = G.terrain.nodeY(c.g, c.i0 + ii, az > rim ? Math.sign(z) * rim : z) - (az > rim ? TRAILMOD.edgeDrop(T, z) : 0);
+        const k = 3 * (ii * c.nz + j), z = G.edgeL.unwarp(Pt[k + 2], G.edgeL.off(Pt[k], Pt[k + 2] > 0 ? 1 : -1)), az = Math.abs(z),   // drawn edge line: back to the physics row
+        y = G.terrain.nodeY(c.g, c.i0 + ii, az > rim ? Math.sign(z) * rim : z) - (az > rim ? TRAILMOD.edgeDrop(T, z) : 0);
         W.t[0]++; W.t[1] = Math.max(W.t[1], Math.abs(Pt[k + 1] - y));
       }
       if (!c.dense) continue;
       const F = c.fgeo.attributes.position.array, GDp = TUNING.render.gl.disp;
-      for (let k = 0; k < F.length; k += 3) { const yTop = G.terrain.surfY(F[k], rim); if (yTop - F[k + 1] < GDp.faceTop - 0.01) { W.f[0]++; if (F[k + 2] < rim - 1e-6 || F[k + 2] > rim + (T.dropW || 0.3) + 1e-6) W.f[1]++; } }
+      for (let k = 0; k < F.length; k += 3) { const yTop = G.terrain.surfY(F[k], rim); if (yTop - F[k + 1] < GDp.faceTop - 0.01) { W.f[0]++; const zr = rim + G.edgeL.off(F[k], 1); if (F[k + 2] < zr - 1e-4 || F[k + 2] > zr + (T.dropW || 0.3) + 1e-4) W.f[1]++; } }
     }
     for (const B of G.bridgeObjs) for (const D of B.decks) {          // deck boards: tops (up-facing) never above the physics plank, sunk ≤ 1.2 cm
       const Pg = D.geometry.attributes.position.array, Ng = D.geometry.attributes.normal.array, hh = (B.def.thickness ?? 0.14) / 2;
@@ -3473,7 +3474,7 @@ test('webgl detail (headless, art + displacement): boulders, wood logs, rock-str
   check('boulders (displaced): contact zone within +0.6 / −2 jit r', W.b[0] > 5 && W.b[1] <= jit * 0.6 + 1e-6 && W.b[2] >= -2 * jit - 1e-6);
   check('wood logs: contact-zone bark within −7 / +2 % r, nothing past the physics span', W.l[0] > 5 && W.l[3] > 1000 && W.l[1] >= TOL.lo - 1e-6 && W.l[2] <= TOL.hi + 1e-6 && zOut === 0, why);
   check('rock-strip stones: top never above the circle + 2 %, the crown reaches it within −7 %', W.s[0] > 5 && W.s[1] <= TOL.hi + 1e-6 && W.s[2] >= TOL.lo - 1e-6);
-  check('trail top = the shared surface (never displaced)', W.t[0] > 1000 && W.t[1] < 1e-4);
+  check('trail top = the shared surface (never displaced; 1 mm: Float32 z through the edge-line warp)', W.t[0] > 1000 && W.t[1] < 1e-3);
   check('dense rock faces exist; their rim strip (faceTop) is undisplaced', W.f[0] > 50 && W.f[1] === 0);
   check('bridge deck boards: never above the physics plank top, board tops sunk ≤ 1.2 cm', W.d[0] > 100 && W.d[1] <= 1e-6 && W.d[2] >= -0.012 - 1e-6);
   check('tyre tread: never past the physics radius, crown within −7 %', W.ty[0] > 500 && W.ty[1] <= 1e-6 && W.ty[2] >= TOL.lo - 1e-6);
@@ -3583,7 +3584,7 @@ test('winch rope bends: over a ledge crest and over an obstacle (wood log, bould
     check(`${cs.name}: the winch (${cs.gas ? 'gas ' + cs.gas : 'rope only'}) gets every wheel past it, no snap`, t != null && !wn.broken, rows.at(-1));
   }
 });
-test('webgl edge props (headless): seeded per level (same twice), drawn edge never inside the physics rim and <= edgeMax past it, grass / roots / stumps never on the trail top (none on rock), debris + lying twigs on the trail top only (no digging / water ground), roots 20-40 cm, LOW draws fewer, twig sheet cut apart, triangle budget', ['render', 'smoke'], check => {
+test('webgl edge props (headless): seeded per level (same twice), drawn edge line inward <= the tyre gap - inKeep (none near obstacles), outward <= line.out, crumble <= edgeMax past it, stones outside the tyre track, grass / roots / stumps never on the trail top (none on rock), debris + lying twigs on the trail top only (no digging / water ground), roots rootW wide, LOW draws fewer, twig sheet cut apart, triangle budget', ['render', 'smoke'], check => {
   const { art, man } = GLART, P = TUNING.render.gl.props, T = TRAIL, rim = T.rim, PR = GLPROPS;
   const its = (man.props && man.props.items) || [], rects = its.map(i => i.rect);
   const overlap = rects.some((a, i) => rects.some((b, j) => j > i && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]));
@@ -3592,36 +3593,45 @@ test('webgl edge props (headless): seeded per level (same twice), drawn edge nev
   const build = id => { const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art; G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [], water: lv.water || [] }); return { G, phys, lv }; };
   const sig = G => { let h = 0; G.props.group.traverse(o => { if (!o.geometry) return; const a = o.isInstancedMesh ? o.instanceMatrix.array : o.geometry.attributes.position.array; for (let i = 0; i < a.length; i += 7) h = (h * 31 + Math.round(a[i] * 1000)) | 0; }); return h; };
   const bad = [], cnt = { grass: 0, roots: 0, debris: 0, stones: 0, stumps: 0, twigs: 0 };
-  let edgeLo = Infinity, edgeHi = -Infinity, triMax = 0, lowShare = 0, n = 0;
+  let edgeLo = Infinity, edgeHi = -Infinity, inMax = 0, triMax = 0, lowShare = 0, n = 0;
   for (const id of Object.keys(LEVELS)) {
     const { G, phys, lv } = build(id), E = G.props, TR = G.terrain, surfAt = (x, z) => { let g = null, by = -Infinity; for (const r of TR.ground) { const b = r.base; if (b.length < 2 || x < b[0][0] || x > b[b.length - 1][0]) continue; const y = TR.surfY(x, z); if (y > by) { by = y; g = r; } } return g ? g.surface : ''; };
     if (sig(build(id).G) !== sig(G)) bad.push(`${id}: not deterministic`);
-    for (let x = TR.ground[0].base[0][0]; x < TR.ground[TR.ground.length - 1].base.slice(-1)[0][0]; x += 0.07) for (const s of [1, -1]) { const e = PR.edgeOffset(x, s, E.seed); edgeLo = Math.min(edgeLo, e); edgeHi = Math.max(edgeHi, e); }
+    const EL = E.EL, off = (x, z) => EL.offD(x, z > 0 ? 1 : -1), zPhys = (x, z) => EL.unwarp(z, off(x, z));
+    for (let x = TR.ground[0].base[0][0]; x < TR.ground[TR.ground.length - 1].base.slice(-1)[0][0]; x += 0.07) for (const s of [1, -1]) { const e = EL.off(x, s); edgeLo = Math.min(edgeLo, e); edgeHi = Math.max(edgeHi, e);
+      if (e < -1e-6 && (lv.logs || []).some(l => Math.abs(l.x - x) < (l.r || 0.3) + 0.3)) bad.push(`${id}: inward edge at a log x ${n2(x)}`); }
+    inMax = Math.max(inMax, EL.inMax);
+    for (const st of E.items.stones) if (Math.abs(st.z) > rim - 0.3 && Math.abs(st.z) < rim + 0.3 && st.y > TR.surfY(st.x, Math.sign(st.z) * rim) - 0.05 && Math.abs(st.z) - st.r < EL.zA - 1e-6) bad.push(`${id}: stone in the tyre track x ${n2(st.x)}`);
     // crumble: every vertex on / above the rim top lies within rim + edgeMax; none of it inside the trail top below the drawn surface
     E.group.traverse(o => {
       if (o.userData.kind !== 'crumble') return;
       const p = o.geometry.attributes.position.array;
       for (let i = 0; i < p.length; i += 3) { const x = p[i], y = p[i + 1], az = Math.abs(p[i + 2]), zr = Math.sign(p[i + 2]) * rim, top = Math.max(TR.surfY(x - 0.003, zr), TR.surfY(x + 0.003, zr));   // Float32 x at a ground step
-        if (y >= top - 0.005 && az > rim + P.edgeMax + 1e-6) bad.push(`${id}: crumble edge at |z| ${n3(az)} x ${n2(x)}`);
-        if (az < rim - 1e-4 && y < Math.min(TR.surfY(x - 0.003, p[i + 2]), TR.surfY(x + 0.003, p[i + 2])) - 0.002) bad.push(`${id}: crumble below the trail top at x ${n2(x)}`); }
+        const zr0 = rim + off(x, p[i + 2]), zp = zPhys(x, p[i + 2]);
+        if (y >= top - 0.005 && az > zr0 + P.edgeMax + 0.01) bad.push(`${id}: crumble edge at |z| ${n3(az)} x ${n2(x)}`);
+        if (Math.abs(zp) < rim - 0.03 && y < Math.min(TR.surfY(x - 0.003, zp), TR.surfY(x + 0.003, zp)) - 0.004) bad.push(`${id}: crumble below the trail top at x ${n2(x)} z ${n3(p[i + 2])} zp ${n3(zp)} dy ${n3(y - TR.surfY(x, zp))}`); }
       const tri = o.geometry.index.count / 3; triMax = Math.max(triMax, tri);
     });
-    for (const g of E.items.grass) { cnt.grass++; if (Math.abs(g.z) < rim) bad.push(`${id}: grass on the trail top x ${n2(g.x)}`); if (/rock|stone|boulder/.test(surfAt(g.x, 0))) bad.push(`${id}: grass on rock x ${n2(g.x)}`); }
-    for (const r of E.items.roots) { cnt.roots++; if (r.w < 0.2 - 1e-9 || r.w > 0.4 + 1e-9) bad.push(`${id}: root ${n2(r.w)} m`); if (/rock|stone|boulder/.test(surfAt(r.x, 0))) bad.push(`${id}: root on rock`); }
-    for (const t of E.items.stumps) { cnt.stumps++; if (Math.abs(t.z) <= rim) bad.push(`${id}: stump on the trail`); }
+    for (const g of E.items.grass) { cnt.grass++; if (Math.abs(g.z) < rim + off(g.x, g.z) - 1e-6) bad.push(`${id}: grass on the trail top x ${n2(g.x)}`); if (/rock|stone|boulder/.test(surfAt(g.x, 0))) bad.push(`${id}: grass on rock x ${n2(g.x)}`); }
+    for (const r of E.items.roots) { cnt.roots++; if (r.w < P.rootW[0] - 1e-9 || r.w > P.rootW[1] + 1e-9) bad.push(`${id}: root ${n2(r.w)} m`); if (/rock|stone|boulder/.test(surfAt(r.x, 0))) bad.push(`${id}: root on rock`); }
+    for (const t of E.items.stumps) { cnt.stumps++; if (Math.abs(t.z) <= rim + off(t.x, t.z)) bad.push(`${id}: stump on the trail`); }
     for (const d of E.items.debris) cnt.debris++;
     cnt.stones += E.items.stones.length; cnt.twigs += E.items.twigs.length;
     E.group.traverse(o => {
       if (o.userData.kind !== 'decals') return;
       const p = o.geometry.attributes.position.array;
-      for (let i = 0; i < p.length; i += 3) { const sf = surfAt(p[i], p[i + 2]); if (Math.abs(p[i + 2]) > rim - 0.05 + 1e-6 || /ford|water|river|mud|bog|clay/.test(sf)) { bad.push(`${id}: decal off the trail top / on ${sf} at x ${n2(p[i])} z ${n2(p[i + 2])}`); break; } }
+      for (let i = 0; i < p.length; i += 3) { const sf = surfAt(p[i], p[i + 2]); if (Math.abs(p[i + 2]) > rim + off(p[i], p[i + 2]) - 0.05 + 0.005 || /ford|water|river|mud|bog|clay/.test(sf)) { bad.push(`${id}: decal off the trail top / on ${sf} at x ${n2(p[i])} z ${n2(p[i + 2])}`); break; } }
     });
     // LOW: drawn share
     let all = 0, low = 0; for (const [m, core, full] of E.cores) { all += full; low += core; } lowShare += all ? low / all : 0; n++;
     E.setLow(true); let lowDrawn = 0; for (const [m] of E.cores) lowDrawn += m.isInstancedMesh ? m.count : m.geometry.drawRange.count; E.setLow(false);
     if (lowDrawn > 0.6 * all) bad.push(`${id}: LOW draws ${lowDrawn}/${all}`);
   }
-  check('edge offset past the physics rim within [edgeMin, edgeMax] (never inside the rim: a fall is where it looks)', edgeLo >= P.edgeMin - 1e-9 && edgeHi <= P.edgeMax + 1e-9 && edgeLo >= 0, `${n3(edgeLo)} .. ${n3(edgeHi)} m`);
+  // widest rig's outer tyre edge (halfTrack + tyreWidth / 2, as vehicle.js) <= line.tyreZ: the inward bulge never reaches a tyre in the lanes
+  const cl = (v, a, b) => Math.min(b, Math.max(a, v)), outer = Math.max(...Object.values(VEH_P2).map(c => (c.track ? c.track / 2 : cl(0.3 * (c.axles[0].mount[0] - c.axles[1].mount[0]), 0.75, 1.15)) + cl(c.wheels.radius * 0.8, 0.32, 0.55) / 2));
+  const L = P.line, gap = rim - (T.half + outer);
+  check('drawn edge line: tyreZ >= the widest rig, inward <= gap - inKeep, outward <= out', L.tyreZ >= outer - 1e-9 && inMax <= gap - L.inKeep + 1e-9 && edgeLo >= -inMax - 1e-9 && edgeHi <= L.out + 1e-9 && edgeLo < -0.05 && edgeHi > 0.1,
+    `widest ${n3(outer)} (tyreZ ${L.tyreZ}), gap ${n3(gap)}, in max ${n3(inMax)}, line ${n3(edgeLo)} .. ${n3(edgeHi)} m`);
   check('props placed per rules on every level (deterministic, edges / banks only, decals on the top)', !bad.length && cnt.grass > 50 && cnt.roots > 10 && cnt.debris > 20 && cnt.stones > 200,
     `${bad.slice(0, 4).join('; ')} | grass ${cnt.grass} roots ${cnt.roots} stumps ${cnt.stumps} debris ${cnt.debris} twigs ${cnt.twigs} stones ${cnt.stones}`);
   check('LOW keeps ~lowShare of the props; crumble <= 8.5k triangles per section mesh', Math.abs(lowShare / n - P.lowShare) < 0.15 && triMax <= 8500, `low share ${n2(lowShare / n)}, crumble tris max ${triMax}`);

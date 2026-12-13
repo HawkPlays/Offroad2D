@@ -639,6 +639,18 @@ for (const [k, name, o] of PBR) {
     man[name] = { src: 'water_map_n.png', kind: 'normal', file: 'water/tex_water_n.webp', normal: 'water/tex_water_n.webp', bytes: fs.statSync(out).size };
     console.log(`${name.padEnd(14)} ${(man[name].bytes / 1024).toFixed(0).padStart(4)} KB (normal only)`);
   } }
+// gorge river pack (assets/raw/textures/river/: normal-primary-opengl.png, normal-detail-opengl.png, height.png; 1024² seamless,
+// OpenGL normals): 512² lossless WebP each (data: no sRGB), manifest tex_river_n1 / tex_river_n2 / tex_river_h
+{ const dir = path.join(RAW, TDIR || 'textures', 'river'), parts = [['tex_river_n1', 'normal-primary-opengl.png'], ['tex_river_n2', 'normal-detail-opengl.png'], ['tex_river_h', 'height.png']];
+  if (fs.existsSync(dir) && (!ONLY || parts.some(p => ONLY.has(p[0])))) {
+    fs.mkdirSync(path.join(OUT, 'water'), { recursive: true });
+    for (const [name, f] of parts) {
+      const src = path.join(dir, f); if (!fs.existsSync(src)) continue;
+      const out = path.join(OUT, 'water', name.replace('tex_', '') + '.webp');
+      ff(['-i', src, '-vf', 'scale=512:512:flags=lanczos' + (name.endsWith('_h') ? ',format=gray' : ''), '-c:v', 'libwebp', '-lossless', '1', '-compression_level', '6', out]);
+      man[name] = { src: 'river/' + f, kind: name.endsWith('_h') ? 'height' : 'normal', file: 'water/' + path.basename(out), bytes: fs.statSync(out).size };
+      console.log(`${name.padEnd(14)} ${(man[name].bytes / 1024).toFixed(0).padStart(4)} KB`);
+    } } }
 for (const k of Object.keys(man)) if (man[k] && man[k].file && !fs.existsSync(path.join(OUT, man[k].file))) delete man[k];   // removed outputs
 man.skyMap = { day: 'sky_day', dusk: 'sky_dusk', overcast: 'sky_overcast', night: 'sky_night' };
 fs.writeFileSync(manPath, JSON.stringify(man, null, 1) + '\n');

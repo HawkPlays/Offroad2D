@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- GL vs 2.5D compare (phone, via CDP): ?level=level02&vehicle=crawler01&atmo=day&t=6&sr=0&cw=360
+<!-- GL vs 2.5D compare (phone, via CDP): ?level=level02&vehicle=crawler01&atmo=day&t=6&sr=0&cw=360&q=low|med|high
      Drives the same sim into both renderers (renderer.js 2.5D on top, renderer-gl.js below), then window.o2dCompare() returns
      per-region mean luma (sRGB Y', 0-255) + mean RGB for both and the GL / 2.5D ratio; window.o2dShot() = both frames stacked
      (JPEG data URL). Both wait for the GL art (assets/gl) first. Synchronous sim + readback: works with the tab in background. -->
@@ -13,6 +13,9 @@ import { Vehicle } from '../engine/vehicle.js';
 import { Renderer } from '../engine/renderer.js';
 import { RendererGL } from '../engine/renderer-gl.js';
 import { FALLBACK_MANIFEST } from '../engine/manifest.js';
+import * as GGR from '../engine/gl-ground.js'; window.GGR = GGR;
+import { TUNING } from '../engine/tuning.js';
+{ const pk = new URLSearchParams(location.search).get('pack'); if (pk != null) TUNING.render.gl.water.river.pack = pk === '1'; }   // &pack=0|1: gorge river pack A/B
 const q = new URLSearchParams(location.search), get = (k, d) => q.get(k) ?? d;
 const ent = (list, id) => list.find(e => e.id === id);
 const SHOWROOM = { name: 'showroom', bottom: -20, spawn: { x: 0, y: 0 }, surfaces: { glass: { mu: 0.9, rr: 0.02, color: '#16181c' } }, ground: [{ surface: 'glass', points: [[-90, 0], [90, 0]] }] };
@@ -24,7 +27,7 @@ async function build() {
   const R = [new Renderer(document.getElementById('a'), { shake: 0 }), new RendererGL(document.getElementById('b'))];
   const phys = new PhysicsWorld(level), car = new Vehicle(phys, cfg, sr ? { x: 0, y: 0.5 } : level.spawn);
   for (const r of R) {
-    r.setQuality('high'); r.setAtmosphere(atmo);
+    r.setQuality(get('q', 'high')); r.setAtmosphere(atmo);
     r.setLevel({ ...phys.getStatic(), logDefs: level.logs || [], bridges: level.bridges || [] });
     r.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     if (sr) r.setShowroom(true);
@@ -46,6 +49,7 @@ async function ready() {                                              // no time
   if (S.R[1].artReady) await S.R[1].artReady;
   return S;
 }
+window.o2dS = () => S;   // debug handle (state: renderers, car, phys)
 window.o2dShot = async (q = 0.85) => {
   const { R, f } = await ready(), c = document.createElement('canvas'), x = c.getContext('2d');
   c.width = R[0].w; c.height = R[0].h + R[1].h;
@@ -72,6 +76,14 @@ window.o2dTyre = async ({ i = -1, zoom = 6, q = 0.9, L = null } = {}) => {   // 
   G.gl.clear(); G.gl.render(G.bg.scene, G.bg.camera); G.gl.clearDepth(); G.gl.render(G.scene, G.camera);
   const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
   return { w: c.width, h: c.height, r: +o.radius.toFixed(3), url: c.toDataURL('image/jpeg', q) };
+};
+/** Bench A/B in one page: alternates fn(true) / fn(false) rounds of n draws (GL draw + 1-px readback), p50 / p90 per side + stats. */
+window.o2dAB = async (fn, n = 120, rounds = 3) => {
+  await ready(); const G = S.R[1], gl = G.gl.getContext(), px = new Uint8Array(4), T = { on: [], off: [] }, st = {};
+  for (let r = 0; r < rounds * 2; r++) { const on = r % 2 === 0; fn(G, on); G.draw(S.f); st[on ? 'on' : 'off'] = G.stats();
+    for (let k = 0; k < n; k++) { const t0 = performance.now(); G.draw(S.f); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); T[on ? 'on' : 'off'].push(performance.now() - t0); } }
+  fn(G, true); const q = (a, f) => +a.sort((x, y) => x - y)[Math.floor(a.length * f)].toFixed(2);
+  return { on: { p50: q(T.on, 0.5), p90: q(T.on, 0.9), ...st.on }, off: { p50: q(T.off, 0.5), p90: q(T.off, 0.9), ...st.off }, w: G.w, h: G.h };
 };
 window.o2dBench = async (n = 150) => {   // GL draw time (draw + 1-px readback = GPU finish), ms percentiles, current frame
   await ready(); const G = S.R[1], gl = G.gl.getContext(), px = new Uint8Array(4), t = [];

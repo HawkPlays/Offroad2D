@@ -20,7 +20,7 @@ export const TEX_CLASSES = ['dirt', 'mud', 'rock', 'gravel', 'clay', 'grassdirt'
 
 const VERT_PARS = `attribute vec2 guv; attribute vec3 gcA; attribute vec3 gcB; attribute vec2 gw; attribute float gsh;
 varying float vGsh; varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw;`;
-const FRAG_PARS = `uniform sampler2D gMapA, gNrmA, gMapB, gNrmB; uniform float gScA, gScB, gNrmS, gMacro;
+const FRAG_PARS = `uniform sampler2D gMapA, gNrmA, gMapB, gNrmB; uniform float gScA, gScB, gNrmS, gMacro, gWet; uniform vec3 gSky;
 varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw; varying float vGsh;
 float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -58,6 +58,24 @@ vec4 gNrmH(sampler2D t, vec2 u) {                            // normal map (xy r
   for (int i = 0; i < 3; i++) { vec4 n = textureGrad(t, gHr[i] * u + gHo[i], gHr[i] * dx, gHr[i] * dy); float w = i == 0 ? gHw.x : i == 1 ? gHw.y : gHw.z; xy += w * (transpose(gHr[i]) * (n.xy * 2.0 - 1.0)); b += w * n.b; }
   return vec4(xy * 0.5 + 0.5, b, 1.0);
 }`;
+// wet ground (surfaces with a wet roughness scale vGw.y < 1: mud, clay, slick, ford; off on LOW: gWet 0): darker damp patches
+// with soft edges (world noise) + flat glossy puddle decals on the flat top only (no depth, no physics)
+const WET_MAP = `
+  float gWetK = 0.0, gPud = 0.0;
+  if (gWet > 0.5 && vGw.y < 0.995) {
+    vec3 gFn = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)));
+    float gUp = abs(dot(gFn, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz))), gWk = clamp((1.0 - vGw.y) * 3.0, 0.0, 1.0);
+    gWetK = gWk * smoothstep(0.4, 0.7, gNoise(vGuv * 0.42 + 2.3) * 0.7 + gNoise(vGuv * 1.7 + 0.7) * 0.3);
+    gPud = gWk * smoothstep(0.95, 0.99, gUp) * smoothstep(0.74, 0.8, gNoise(vGuv * vec2(0.45, 0.8) + 5.1) * 0.75 + gNoise(vGuv * 2.3) * 0.25);   // few, small, soft-edged
+    diffuseColor.rgb *= 1.0 - 0.34 * gWetK - 0.4 * gPud;
+  }`;
+const WET_ROUGH = `
+  roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.45, gWetK); roughnessFactor = mix(roughnessFactor, 0.08, gPud);`;
+// puddle: flat normal + the sky light colour as a faint reflection (gSky = hemi sky x intensity: something to reflect at dusk /
+// overcast too; three's env map would treat the oblique view as grazing everywhere)
+const WET_NORMAL = `
+  normal = normalize(mix(normal, gN0, gPud)); totalEmissiveRadiance += gSky * (0.05 * gPud + 0.01 * gWetK);`;
+
 // colour: class A / B texture x its tint (vertex), blended by the height-aware weight gB (vGw.x: 0 = A, 1 = B; the transition
 // edge follows the texture's light / dark detail + world noise, so a class change never reads as a straight line); macro =
 // low-frequency world noise (breaks the tile repeat); roughness = map x vGw.y (wet surfaces < 1); normal = blended map.
@@ -69,9 +87,9 @@ const FRAG_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
   float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gMacroL;
   diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
 const FRAG_ROUGH = `vec4 nA, nB; if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
-  float roughnessFactor = clamp(roughness * mix(nA.b, nB.b, gB) * vGw.y, 0.05, 1.0);`;
-const FRAG_NORMAL = `{ vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
-  normal = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy))))); }`;
+  float roughnessFactor = clamp(roughness * mix(nA.b, nB.b, gB) * mix(1.0, vGw.y, gWet), 0.05, 1.0);`;
+const FRAG_NORMAL = `{ vec3 gN0 = normal; vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
+  normal = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy)))));` + WET_NORMAL + ` }`;
 
 // steep variant (trail top, o.steep): the top uv (arc along the run, z) smears into streaks on the near-vertical sides of zone
 // steps / blocks (a side zone's walls face z, and its x-facing ends rise inside one arc step). Where the mesh normal is steep
@@ -97,15 +115,15 @@ const STEEP_ROUGH = `vec4 nA, nB, nWX = vec4(0.5, 0.5, 1.0, 1.0), nWZ = nWX;
     nWX = mix(texture2D(gNrmA, uWX * gScA), texture2D(gNrmB, uWX * gScB), gB);
     nWZ = mix(texture2D(gNrmA, uWZ * gScA), texture2D(gNrmB, uWZ * gScB), gB);
   }
-  float roughnessFactor = clamp(roughness * mix(mix(nA.b, nB.b, gB), nWX.b * wbw.x + nWZ.b * wbw.y, gSt) * vGw.y, 0.05, 1.0);`;
-const STEEP_NORMAL = `{ vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
+  float roughnessFactor = clamp(roughness * mix(mix(nA.b, nB.b, gB), nWX.b * wbw.x + nWZ.b * wbw.y, gSt) * mix(1.0, vGw.y, gWet), 0.05, 1.0);`;
+const STEEP_NORMAL = `{ vec3 gN0 = normal; vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
   vec3 nTop = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy)))));
   if (gSt > 0.001) {
     vec2 tx = (nWX.xy * 2.0 - 1.0) * gNrmS, tz = (nWZ.xy * 2.0 - 1.0) * gNrmS;
     vec3 wx = vec3(tx.xy + gN.zy, gN.x).zyx, wz = vec3(tz.xy + gN.xy, gN.z);
     nTop = normalize(mix(nTop, normalize(mat3(vTX, vTY, vTZ) * normalize(wx * wbw.x + wz * wbw.y)), gSt));
   }
-  normal = nTop; }`;
+  normal = nTop;` + WET_NORMAL + ` }`;
 
 // triplanar variant for boulders, rock-strip stones and rock faces: object-space position / normal in metres (no swimming when a boulder moves,
 // no stretching on the rounded ends); colour + roughness blended by |n|^4; normals: UDN blend of the 3 projections, object ->
@@ -124,7 +142,7 @@ const TRI_MAP = `vec3 tN = normalize(vON), bw = pow(max(abs(tN) - 0.2, 0.0), vec
   float macro = 1.0 + ((gNoise(vOP.xz * 0.9 + vOP.y) - 0.5) + (gNoise(vOP.zy * 2.3) - 0.5) * 0.5) * gMacro;
   diffuseColor.rgb *= tc * vGcA * macro;`;
 const TRI_ROUGH = `vec4 nX = texture2D(gNrmA, ux), nY = texture2D(gNrmA, uy), nZ = texture2D(gNrmA, uz);
-  float roughnessFactor = clamp(roughness * dot(bw, vec3(nX.b, nY.b, nZ.b)) * vGw.y, 0.05, 1.0);`;
+  float roughnessFactor = clamp(roughness * dot(bw, vec3(nX.b, nY.b, nZ.b)) * mix(1.0, vGw.y, gWet), 0.05, 1.0);`;
 const TRI_NORMAL = `{ vec2 tx = (nX.xy * 2.0 - 1.0) * gNrmS, ty = (nY.xy * 2.0 - 1.0) * gNrmS, tz = (nZ.xy * 2.0 - 1.0) * gNrmS;
   vec3 wx = vec3(tx.xy + tN.zy, abs(tN.x) * sign(tN.x)).zyx, wy = vec3(ty.xy + tN.xz, tN.y).xzy, wz = vec3(tz.xy + tN.xy, tN.z);
   vec3 on = normalize(wx * bw.x + wy * bw.y + wz * bw.z);
@@ -132,6 +150,9 @@ const TRI_NORMAL = `{ vec2 tx = (nX.xy * 2.0 - 1.0) * gNrmS, ty = (nY.xy * 2.0 -
 
 // sun shadow term x (1 - gsh)
 const SUN_SHADOW = THREE.ShaderChunk.lights_fragment_begin.replace('directionalLightShadow.shadowIntensity', 'directionalLightShadow.shadowIntensity * (1.0 - vGsh)');
+/** Wet ground knobs shared by every ground material: gWet (0 on LOW graphics: no wet patches / puddles / wet roughness),
+ *  gSky (sky light colour x intensity, renderer _light). */
+export const GROUND_WET = { gWet: { value: 1 }, gSky: { value: new THREE.Color(0, 0, 0) } };
 /** Ground material (MeshStandard, metalness 0): textures of class a + class b (T[c] = {c: colour, n: normal xy + roughness}),
  *  uv in world metres (attribute guv) x 1 / tile metres (sa, sb). Vertex attributes: gcA / gcB = tint x shade per class, gw =
  *  (B weight, roughness scale), gsh (front faces only, unset = 0) = how far the sun shadow is faded out. One shader program for every ground material. */
@@ -141,12 +162,12 @@ export function groundMaterial(T, a, b, sa, sb, o = {}) {
     gScA: { value: 1 / sa }, gScB: { value: 1 / sb }, gNrmS: { value: o.normal ?? 1 }, gMacro: { value: o.macro ?? 0.22 }, gStoch: { value: 0 }, gMacroL: { value: 0 } };
   m.userData.ground = U; m.userData.stochOK = !!o.stoch && !o.tri;   // stochastic tiling allowed (ground classes; never planks / bark: their grain has a direction)
   m.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, U);
+    Object.assign(sh.uniforms, U, GROUND_WET);
     const T3 = !!o.tri, ST = !T3 && !!o.steep, OP = T3 || ST;          // OP: object-space position / normal varyings
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + VERT_PARS + (OP ? TRI_VERT : ''))
       .replace('#include <uv_vertex>', '#include <uv_vertex>\nvGuv = guv; vGcA = gcA; vGcB = gcB; vGw = gw; vGsh = gsh;' + (OP ? TRI_VERT_MAIN : ''));
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + FRAG_PARS + (OP ? TRI_FRAG : ''))
-      .replace('#include <map_fragment>', T3 ? TRI_MAP : ST ? STEEP_MAP : FRAG_MAP).replace('#include <roughnessmap_fragment>', T3 ? TRI_ROUGH : ST ? STEEP_ROUGH : FRAG_ROUGH)
+      .replace('#include <map_fragment>', T3 ? TRI_MAP : (ST ? STEEP_MAP : FRAG_MAP) + WET_MAP).replace('#include <roughnessmap_fragment>', T3 ? TRI_ROUGH : (ST ? STEEP_ROUGH : FRAG_ROUGH) + WET_ROUGH)
       .replace('#include <lights_fragment_begin>', SUN_SHADOW).replace('#include <normal_fragment_maps>', T3 ? TRI_NORMAL : ST ? STEEP_NORMAL : FRAG_NORMAL);
   };
   m.customProgramCacheKey = () => 'o2d-ground' + (o.flat ? '-flat' : '') + (o.tri ? '-tri' : o.steep ? '-steep' : '');

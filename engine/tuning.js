@@ -47,15 +47,28 @@ export const TUNING = {
       // never inside it); crumble ribbon column step (m) + ragged bottom depth (m) + overhang (m); shades (top / crumbled rim / under
       // the tip / crumble face / fresh spill); rates per metre (x density); density per texture class (grass, roots, debris, twigs)
       // and for stones; LOW share; grass on the near face share; wind per atmosphere (sway, x 0.16 m at a tip); tints / tones
-      props: { section: 24, edgeMin: 0.0, edgeMax: 0.035, crumbleDx: 0.06, crumbleD: 0.12, crumbleJag: 0.03, overhang: 0.025,
+      props: { section: 24, edgeMin: 0.0, edgeMax: 0.035,
+        // drawn edge line (EdgeLine): tyreZ = the widest rig's outer tyre edge from its centre (test: >= every truck), inward <=
+        // gap - inKeep, outward <= out, notch depth, no-inward pad (clear) + fade (m) round things at the edge
+        line: { tyreZ: 1.30, inKeep: 0.15, out: 0.25, clear: 0.8, fade: 1.2, notch: 0.035 }, crumbleDx: 0.06, crumbleD: 0.12, crumbleJag: 0.03, overhang: 0.025,
         shTop: 0.9, shRim: 1.15, shUnder: 0.25, shFace: 1.6, shSpill: 0.9, bite: 0.05, rockK: 0.5,
-        rate: { spill: 0.55, stoneLip: 2.6, stoneFace: 1.6, grass: 0.45, rootHang: 0.28, rootSide: 0.12, twigFace: 0.2, twigTop: 0.12, debris: 0.22, stump: 1 / 50 },
+        rate: { spill: 0.55, stoneLip: 0.75, stoneFace: 0.5, grass: 0.45, rootHang: 0.42, rootSide: 0.18, twigFace: 0.2, twigTop: 0.12, debris: 0.44, stump: 1 / 50 },
+        // stoneLip / stoneFace = groups per m (n stones each: radius r (skewed small), smallShare of them small); grass = clumps per
+        // m per side, in clusters of grassN with gaps between, bankShare of them as far-bank tufts bankZ m behind the rim (0: past the far
+        // rim is the drop + haze: they floated); rootW = root card width (m)
+        stoneGroup: { n: [3, 6], r: [0.025, 0.075], skew: 1.4, small: [0.01, 0.022], smallShare: 0.3 }, grassN: [2, 4], grassS: [0.6, 1.4], grassLean: 0.35, bankShare: 0, bankZ: [0.3, 1.5], rootW: [0.35, 0.7], debrisRim: 0.35, shHi: 1.3,
         dens: { dirt: 1, grassdirt: 1.25, mud: 0.55, clay: 0.6, gravel: 0.55, rock: 0.2 }, stoneDens: { dirt: 0.8, grassdirt: 0.7, mud: 0.35, clay: 0.5, gravel: 1.6, rock: 1.8 },
         lowShare: 0.4, grassFace: 0, grassCrop: 0.16, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
-        rootTints: [[1.5, 1.42, 1.32], [1.3, 1.18, 1.05], [1.15, 1.08, 1.0], [1.45, 1.28, 1.08]],
+        rootTints: [[1.22, 1.18, 1.12], [1.1, 1.04, 0.98], [1.0, 0.97, 0.92], [1.18, 1.1, 1.0]],
+        // debris / lying-twig decals: saturation, contrast toward mid (art colour), alpha, surface tint share (was 0.3: reddish)
+        decal: { sat: 0.65, con: 0.65, mid: [0.2, 0.14, 0.09], alpha: 0.85, tint: 0.1 },
         stoneCol: { rock: [0.62, 0.62, 0.62], gravel: [0.7, 0.69, 0.66], dirt: [0.62, 0.55, 0.46], grassdirt: [0.6, 0.54, 0.45], mud: [0.45, 0.38, 0.3], clay: [0.62, 0.5, 0.4] },
         clodCol: [0.62, 0.48, 0.36] },
-      water: { shallow: '#6e5a3a', deep: '#2c2216', foam: '#8a7a5c', deepD: 0.6, fadeD: 0.12, foamD: 0.07, shallowA: 0.5, deepA: 0.93, bank: 0.06, wetH: 0.12, wetA: 0.38, faceD: 0.35, faceTopA: 0.45, faceA: 0.94, nTile: 2.4, nStr: 0.06, swellL: 2.6, swellA: 0.16, rough: 0.55, env: 1.0, ford: 0.05, fordLook: 0.35, fordFade: 1.0, fordWet: 0.6, fordCol: '#5e4b32', dry: 25, splash: '#5e4c34' },
+      water: { shallow: '#6e5a3a', deep: '#2c2216', foam: '#8a7a5c', deepD: 0.6, fadeD: 0.12, foamD: 0.07, shallowA: 0.5, deepA: 0.93, bank: 0.06, wetH: 0.12, wetA: 0.38, faceD: 0.35, faceTopA: 0.45, faceA: 0.94, nTile: 2.4, nStr: 0.06, swellL: 2.6, swellA: 0.16, rough: 0.55, env: 1.0, ford: 0.05, fordLook: 0.35, fordFade: 1.0, fordWet: 0.6, fordCol: '#5e4b32', dry: 25, splash: '#5e4c34',
+        // gorge rivers (river pack): tile m of the primary / detail layers, flow m/s across the trail, sideways drift, normal strength,
+        // detail share, crest / trough shade (+-), foam on the crests (height foam0..foam1, alpha), sky reflection, foam + body (murky
+        // water) lit by the sky; h0..h1 = the height map's value range (normalized)
+        river: { pack: true, shallow: '#357f8c', deep: '#1a4650', foam: '#c4dcdc', tile1: 3.4, tile2: 1.6, flow: 0.35, drift: 0.01, str: 0.22, detail: 0.5, shade: 0.3, foam0: 0.8, foam1: 0.98, foamA: 0.5, sky: 0.05, foamSky: 0.2, body: 0.55, minD: 0.3, maxD: 0.45, h0: 0.05, h1: 0.76 } },
       deck: { board: 0.22, gap: 0.014, chamfer: 0.011, variants: 3, nrm: 1.4, seams: { plank_h: { off: 0.039, n: 13 }, plank_v: { off: 0, n: 10 } } },
       // displacement (assets/gl/*_disp.bin, gl-detail.js; once at build): amplitude (m) off the contact zone; the contact zone
       // (tyre / chassis) stays within gl-detail TOL (−7 % / +2 % of the physics radius); faceTop: no displacement this far (m)
@@ -90,7 +103,7 @@ export const TUNING = {
       // log variety: second-bark patch weight cap (mixed barks)
       barkMix: 0.75,
       logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)
-      wet: { slick: 0.42, ford: 0.5, mud: 0.78 }, berm: 0.86,
+      wet: { slick: 0.42, ford: 0.5, mud: 0.6, clay: 0.75 }, berm: 0.86,
       faceK: 0.64, lipK: 0.4, lipH: 0.07, faceFade: 4.5, faceDark: 0.3, faceSun: 0.8, boulderJit: 0.035, seatIn: 0.02, blobRock: 0.55, blobTruck: 0.62,
       shadow: { map: 1024, span: 9, bias: -0.0004, normalBias: 0.025 },
       // parallax layers far -> near: [parallax, top, height (fractions of the view height), haze at the top, haze at the foot,

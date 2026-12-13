@@ -25,7 +25,7 @@ GL look pass 2 (branch `webgl-proto`). Camera, interface, truck rig, pose: rende
 - Tile size (`TUNING.render.gl.texM`, m per repeat): dirt 2.0, gravel 1.6, mud 2.4, rock 3.0, clay 2.4, grassdirt 2.0, boulder 1.6 (gravel stones 1-3 cm next to the 0.46 m tyre radius). Anisotropy `aniso` 8 on ground textures (4 elsewhere).
 - Stochastic tiling (`gStoch`, `_stochAll`): ground classes (not bark / planks / boulder) sample on a world triangle grid (cells ≈ 0.64 tile), each grid vertex a random rotation + offset, 3 `textureGrad` taps blended barycentric^5 x luminance (seams follow the texture), normal xy rotated back; + a ~22 m macro brightness term. LOW quality = plain tiling (one tap). Validate edits with `glslangValidator` (stub harness; headless WebGL can't draw).
 - Gravel = grey stone (process mean 0.44/0.44/0.43, sat 0.5; was warm 0.46/0.43/0.38 and read as dirt under the warm sun).
-- Wet shine (`wet`): roughness x 0.42 for `slick*`, 0.5 ford, 0.78 mud.
+- Wet shine (`wet`): roughness x 0.42 for `slick*`, 0.5 ford, 0.6 mud, 0.75 clay. Wet ground (`gl-ground` WET_*, any vGw.y < 1): darker damp patches (soft world noise, roughness x 0.45), flat glossy puddle decals on flat tops only (roughness 0.08, flat normal, + `gSky` = hemi sky x intensity as a faint reflection; the oblique view breaks three's env map). `GROUND_WET.gWet` 0 on LOW: no patches, puddles or wet roughness.
 - Upload: at `setLevel` the level's classes are `initTexture`d + `compile`d (no first-sight hitch; unused classes never reach the GPU).
 
 ## Trail top + transitions

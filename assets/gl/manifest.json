@@ -1143,5 +1143,23 @@
     "len": 0.236
    }
   ]
+ },
+ "tex_river_n1": {
+  "src": "river/normal-primary-opengl.png",
+  "kind": "normal",
+  "file": "water/river_n1.webp",
+  "bytes": 85556
+ },
+ "tex_river_n2": {
+  "src": "river/normal-detail-opengl.png",
+  "kind": "normal",
+  "file": "water/river_n2.webp",
+  "bytes": 141130
+ },
+ "tex_river_h": {
+  "src": "river/height.png",
+  "kind": "height",
+  "file": "water/river_h.webp",
+  "bytes": 56830
  }
 }

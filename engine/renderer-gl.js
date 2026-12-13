@@ -11,16 +11,16 @@ import { TUNING } from './tuning.js';
 import { BRIDGE } from './physics.js';
 import { createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
 import { edgeDrop, ropeHull, ropeRowZ, ropeEndZ } from './trail.js';
-import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30 } from './render-math.js';
+import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30, gorgeRivers } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
 import { waterGeometry, bankGeometry, wetBandGeometry, fordShore, fordWetGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
 import { Spotter } from './spotter.js';
-import { EdgeProps } from './gl-props.js';
+import { EdgeProps, EdgeLine } from './gl-props.js';
 import { paintIcon } from './icons.js';
 import { str } from './strings.js';
-import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, creaseNormals, blobTexture, fbm } from './gl-ground.js';
+import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, creaseNormals, blobTexture, fbm, GROUND_WET } from './gl-ground.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -468,9 +468,11 @@ export class RendererGL {
     // displacement maps (*_disp.bin, DISP² bytes): applied once to meshes at build (gl-detail.js), never per frame
     const disp = man => Promise.all(DISP_CLASSES.map(c => { const e = man['tex_' + c]; return e && e.disp ? fetch(ART + e.disp).then(r => r.arrayBuffer()).then(b => [c, dispMap(new Uint8Array(b), e.dispN)]) : [c, null]; }))
       .then(L => Object.fromEntries(L.filter(e => e[1])));
-    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), man.tex_water ? get(man, 'tex_water_n') : null, man.props ? get(man, 'props') : null, ...names.map(n => get(man, n))])).then(([man, D, wn, pa, ...tx]) => {
+    this.artReady = fetch(ART + 'manifest.json').then(r => r.json()).then(man => Promise.all([man, disp(man), man.tex_water ? get(man, 'tex_water_n') : null, man.props ? get(man, 'props') : null,
+      Promise.all(['tex_river_n1', 'tex_river_n2', 'tex_river_h'].map(n => man[n] ? get(man, n) : null)), ...names.map(n => get(man, n))])).then(([man, D, wn, pa, rv, ...tx]) => {
       const T = {}; names.forEach((n, i) => { T[n] = tx[i]; });
       if (wn) { wn.wrapS = wn.wrapT = THREE.RepeatWrapping; T.tex_water_n = wn; }   // water ripple normals (optional asset)
+      if (rv.every(t => t)) { for (const t of rv) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.NoColorSpace; } [T.tex_river_n1, T.tex_river_n2, T.tex_river_h] = rv; }   // gorge river pack (optional)
       if (pa) T.props = pa;                                            // trail-edge props atlas (gl-props.js)
       for (const n of LAYER_ART) T[n].wrapS = THREE.RepeatWrapping;
       for (const n of names) if (n.startsWith('tex_') || n.startsWith('wheel_tread')) T[n].wrapS = T[n].wrapT = THREE.RepeatWrapping;
@@ -525,8 +527,12 @@ export class RendererGL {
     this.q.dpr = this.q.mode === 'auto' ? Math.min(dev, 1.5) : Math.min(dev, QMODES[this.q.mode]);
     this._stochAll();
     if (this.props) this.props.setLow(this.q.mode === 'low');
+    this._riverQ();
+    GROUND_WET.gWet.value = this.q.mode === 'low' ? 0 : 1;                 // LOW: no wet patches / puddles / wet roughness on mud
     this.resize();
   }
+  /** Gorge river material per quality: the river pack (normals + height) except on LOW. */
+  _riverQ() { for (const o of this.waterObjs || []) if (o.userData.river) o.material = o.userData.river[this.q && this.q.mode === 'low' ? 1 : 0]; }
   /** Stochastic (hex) ground tiling on every ground material that allows it, except on LOW quality (plain tiling: cheaper). */
   _stochAll() { if (this._gmats) for (const m of this._gmats.values()) this._stochSet(m); }
   /** Ground material quality knobs: stochastic tiling (gStoch) + the ~22 m macro term (gMacroL, 1.1 x gMacro), off on LOW. */
@@ -579,6 +585,7 @@ export class RendererGL {
     this.sun.color.set(A.sun); this.sun.intensity = A.si;
     this.amb.color.set(A.amb); this.amb.intensity = A.ai;
     this.rim.color.set(A.rim || '#ffffff'); this.rim.intensity = A.ri || 0;
+    GROUND_WET.gSky.value.copy(this.hemi.color).multiplyScalar(this.hemi.intensity);   // wet ground: sky light to reflect
     if (this.gl) this.gl.toneMappingExposure = A.exp;
   }
   setShowroom(on = true) { this.showroom = !!on; }
@@ -628,6 +635,7 @@ export class RendererGL {
     this.zf = zAll.filter(z => z >= rim - 1e-6);                         // near rim drop + floor: the front face
     // surface transitions: a run's neighbour = the run that starts / ends at its first / last column (other surface); chunks
     // break where the blend zone (G.blendM m along the arc, ≤ half the run) ends, so a chunk blends toward ONE neighbour
+    this.edgeL = new EdgeLine(level, TR);                                 // drawn edge line (visual only): the mesh, crumble + props follow it
     const runs = TR.ground.filter(g => g.base.length >= 2), near = (a, b) => Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.3;
     for (const g of runs) {
       const n = g.base.length, arc = this._arcOf(g), L = arc[n - 1];
@@ -652,7 +660,7 @@ export class RendererGL {
     this._bridges(level);
     this._anchors(level);
     this._polygons(level);
-    this._sceneLevel(level);
+    this._sceneLevel(level); this._riverQ();
     this.logDefs = level.logDefs || [];
     { const ys = []; for (const g of TR.ground) for (const p of g.base) ys.push(p[1]); ys.sort((a, b) => a - b); this.bg.yRef = ys.length ? ys[ys.length >> 1] : 0; }
     // no first-sight hitch: upload this level's ground textures + compile the programs now (a class entering the view mid-drive
@@ -680,6 +688,25 @@ export class RendererGL {
       if (this.art) { const b = new THREE.Mesh(bankGeometry(q, gA, rim, W.bank), this._gmat('dirt', 'mud')); b.castShadow = b.receiveShadow = true; b.userData.kind = 'bank'; this.world.add(b); }   // far earth bank holds it
       const wb = new THREE.Mesh(wetBandGeometry(q, gA, rim, W.wetH, W.wetA), this._wetBandM || (this._wetBandM = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })));
       wb.renderOrder = 1; wb.userData.kind = 'wetband'; this.world.add(wb);   // damp earth above the waterline
+    }
+    // gorge rivers under the bridges (as the canvas renderer: render-math gorgeRivers): the band water look, no earth bank
+    this.rivers = gorgeRivers(level.bridges, x => this.terrain.groundY(x));
+    // teal like the canvas river (water.river colours); the surface runs back to the gorge wall (no cut-off edge over the drop),
+    // its depth fades out toward the span ends past the far rim (soft ends), a wet band + foam at the wall (_gorgeWall / shader)
+    const A = this.art && this.art.T, Rv = W.river, zBack = -(rim + (T.dropW || 0.3) + 3) + 0.12;
+    const pack = Rv.pack && A && A.tex_river_n1 ? { n1: A.tex_river_n1, n2: A.tex_river_n2, h: A.tex_river_h, back: zBack } : null;
+    if (this._rMat && this._rMat.userData.pack !== !!pack) this._rMat = null;   // built before the art loaded: rebuild with the pack
+    const rTop = this.rivers.length ? (this._rMat || (this._rMat = waterMaterial(nrm, false, pack || { back: zBack }))) : top; rTop.userData.pack = !!pack;
+    const rFace = this.rivers.length ? (this._rFace || (this._rFace = waterMaterial(nrm, true))) : face;
+    const rLow = this.rivers.length && pack ? (this._rMatLow || (this._rMatLow = waterMaterial(nrm, false, { back: zBack }))) : null;   // LOW graphics: no pack
+    for (const m of [rTop, rFace, rLow]) { if (!m) continue; const U = m.userData.water, S = top.userData.water; U.uT = S.uT; U.uSky = S.uSky; U.uRip = S.uRip; U.uNrm = S.uNrm; U.uHasN = S.uHasN; U.uShal.value = lin(Rv.shallow); U.uDeep.value = lin(Rv.deep); U.uFoam.value = lin(Rv.foam); }   // shared per-frame uniforms, own colours
+    for (const q of this.rivers) {
+      const G = waterGeometry(q, gA, rim, 0.2, null, zBack), P = G.top.attributes.position, D = G.top.attributes.wd;
+      for (let k = 0; k < D.count; k++) { const x = P.getX(k), z = P.getZ(k); const ed = Math.min(x - q.x0, q.x1 - x); D.setX(k, Math.min(Math.max(D.getX(k), Math.min(Rv.minD, ed * 0.45)), Rv.maxD)); if (z >= -rim) continue;   // shade depth in minD..maxD away from the span ends (the lip ridges under it read as lines); past the far rim: soft ends
+        const e = Math.min(x - q.x0, q.x1 - x) * 0.45 - 0.04 + 0.05 * Math.sin(x * 3.1 + z * 2.3) + 0.03 * Math.sin(z * 7.7 - x * 1.3); D.setX(k, Math.min(D.getX(k), e)); }
+      const o = add(G.top, rTop); o.userData.river = [rTop, rLow || rTop]; add(G.face, rFace);
+      const wb = new THREE.Mesh(wetBandGeometry(q, gA, rim, W.wetH, W.wetA), this._wetBandM || (this._wetBandM = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })));
+      wb.renderOrder = 1; wb.userData.kind = 'wetband'; this.world.add(wb);
     }
     // fords (ground runs on a water surface): a thin sheet W.ford over the drawn ground, its depth breathing a little (ripples / sheen)
     for (const g of this.terrain.ground) if (isWater(g.surface) && g.base.length >= 2) {
@@ -885,7 +912,7 @@ export class RendererGL {
     const A = geo.attributes, t = c.fTint[0];
     for (let i = 0; i < nx; i++) for (let j = 0; j < nr; j++) {
       const floor = j === nr - 1, d = floor ? dH : dep[j], k = i * nr + j;
-      let x = X[i], y = Y[i] - d, z = floor ? rim + dW + 3 : Zd[j];
+      let x = X[i], y = Y[i] - d, z = (floor ? rim + dW + 3 : Zd[j]) + (this.edgeL ? this.edgeL.off(X[i], 1) : 0);
       // displacement fades out over 0.4 m at the chunk's end columns (shared with the neighbour chunk: no crack at the joint)
       const fe = clamp(Math.min(X[i] - X[0], X[nx - 1] - X[i]) / 0.4, 0, 1);
       const f = floor ? 0 : clamp((d - GD.faceTop) / (GD.faceFull - GD.faceTop), 0, 1) * fe * fe * (3 - 2 * fe);
@@ -951,25 +978,26 @@ export class RendererGL {
     const FP = FA && FA.position.array, FU = FA && FA.uv.array, FC = FA && FA.color.array;
     const art = this.art, arc = this._arcOf(c.g), GU = art && c.geo.attributes.guv.array, FG = art && FA && FA.guv.array;
     const fA = art && FA && FA.gcA.array, fB = art && FA && FA.gcB.array;
+    const EL = this.edgeL;
     for (let i = c.i0; i <= c.i1; i++) {
-      const x = c.g.base[i][0], ii = i - c.i0;
+      const x = c.g.base[i][0], ii = i - c.i0, oN = EL ? EL.off(x, 1) : 0, oF = EL ? EL.off(x, -1) : 0;
       for (let j = 0; j < nz; j++) {
         const z = zs[j], az = Math.abs(z), k = ii * nz + j;
         const y = TR.nodeY(c.g, i, az > rim ? Math.sign(z) * rim : z) - (az > rim ? edgeDrop(T, z) : 0);
-        P[3 * k] = x; P[3 * k + 1] = y; P[3 * k + 2] = z;
+        P[3 * k] = x; P[3 * k + 1] = y; P[3 * k + 2] = EL ? EL.warp(z, z > 0 ? oN : oF) : z;
         U[2 * k] = x * 0.45; U[2 * k + 1] = z * 0.45 + y * 0.45;
         if (art) { GU[2 * k] = arc[i]; GU[2 * k + 1] = z; }               // world metres (arc along the slope, depth)
       }
       // front face: rim row = the trail top edge, then down the drop; world-space uv = (x, y) metres (dense rock face: built once)
       if (c.dense) continue;
-      const yTop = TR.nodeY(c.g, i, rim);
+      const yTop = TR.nodeY(c.g, i, rim), lipD = EL ? EL.lipDark(x, 1) : 1, G0 = TUNING.render.gl;
       for (let j = 0; j < nf; j++) {
         const z = zf[j], k = ii * nf + j, y = yTop - edgeDrop(T, z), d = yTop - y;
-        FP[3 * k] = x; FP[3 * k + 1] = y; FP[3 * k + 2] = z;
+        FP[3 * k] = x; FP[3 * k + 1] = y; FP[3 * k + 2] = EL ? EL.warp(z, oN) : z;
         FU[2 * k] = x * 0.45; FU[2 * k + 1] = y * 0.45; FC[3 * k] = c.wall.r; FC[3 * k + 1] = c.wall.g; FC[3 * k + 2] = c.wall.b;
         if (art) {
           FG[2 * k] = x; FG[2 * k + 1] = y;
-          const sh = this._faceShade(d), [a, b] = c.fTint; FA.gsh.array[k] = this._faceSun(d);
+          const sh0 = this._faceShade(d), sh = d < G0.lipH * 3 ? lerp(G0.faceK, sh0, lipD) : sh0, [a, b] = c.fTint; FA.gsh.array[k] = this._faceSun(d);   // patchy lip strip
           fA[3 * k] = a.r * sh; fA[3 * k + 1] = a.g * sh; fA[3 * k + 2] = a.b * sh; fB[3 * k] = b.r * sh; fB[3 * k + 1] = b.g * sh; fB[3 * k + 2] = b.b * sh;
         }
       }
@@ -1390,7 +1418,9 @@ export class RendererGL {
   }
   /** Drawn ground at (x, z): the shared surface (render-math) + the rim drop past the rim (as the mesh). */
   _groundAt(x, z) {
-    const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, az = Math.abs(z);
+    const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, EL = this.edgeL;
+    if (EL) z = EL.unwarp(z, EL.off(x, z > 0 ? 1 : -1));                 // drawn edge line: the physics row under drawn z
+    const az = Math.abs(z);
     return az > rim ? TR.surfY(x, Math.sign(z) * rim) - edgeDrop(T, z) : TR.surfY(x, z);
   }
   /** Tyre squash: the physics tyre is a soft contact (its rigid circle sinks a few cm into the ground at rest); the drawn tyre
@@ -1936,7 +1966,8 @@ export class RendererGL {
     let fy = Infinity; for (let x = def.from[0]; x <= def.to[0]; x += 0.5) { const y = this.terrain.surfY(x, 0); if (Number.isFinite(y)) fy = Math.min(fy, y); }
     if (!Number.isFinite(fy)) return;
     const yb = fy - (T.dropH || 8), yt = Math.min(def.from[1], def.to[1]) - 0.2 + z0 * S30,   // top seen just under the deck (oblique lift −z·sin30)
-      nx = Math.max(2, Math.round((xb - xa) / 0.3)), ny = Math.max(2, Math.round((yt - yb) / 0.3));
+      nx = Math.max(2, Math.round((xb - xa) / 0.3)), ny = Math.max(2, Math.round((yt - yb) / 0.15));
+    const rv = gorgeRivers([def], x => this.terrain.groundY(x))[0], wl = rv ? rv.y : -Infinity;   // its river: wet band at the waterline
     const geo = new THREE.PlaneGeometry(xb - xa, yt - yb, nx, ny); geo.translate((xa + xb) / 2, (yt + yb) / 2, z0);
     const P = geo.attributes.position, D = this.art && this.art.disp.rock, n = P.count;
     if (this.art) groundAttrs(geo, n);
@@ -1944,7 +1975,7 @@ export class RendererGL {
     for (let k = 0; k < n; k++) {
       const x = P.getX(k), y = P.getY(k), edge = Math.min(1, Math.min(x - xa, xb - x) / 1.2);
       P.setZ(k, z0 + (D ? triDisp(D, x, y, z0, 0, 0, 1, 3, 1) * 0.5 : 0) - (1 - edge) * 0.6);
-      if (this.art) { const sh = 0.55 * clamp((y - yb) / (yt - yb), 0.25, 1); geo.attributes.guv.setXY(k, x, y); geo.attributes.gcA.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); geo.attributes.gcB.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); geo.attributes.gw.setXY(k, 0, 1); }
+      if (this.art) { const wet = y > wl - 0.3 ? 1 - 0.5 * clamp(1 - (y - wl) / 0.45, 0, 1) : 0.5, sh = 0.55 * clamp((y - yb) / (yt - yb), 0.25, 1) * wet; geo.attributes.guv.setXY(k, x, y); geo.attributes.gcA.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); geo.attributes.gcB.setXYZ(k, t.r * sh, t.g * sh, t.b * sh); geo.attributes.gw.setXY(k, 0, 1); }
     }
     geo.computeVertexNormals();
     const m = new THREE.Mesh(geo, this.art ? this._gmat('rock', 'rock') : this.faceMat); m.receiveShadow = true; m.userData.kind = 'gorge';

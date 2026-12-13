@@ -146,6 +146,24 @@ export class Terrain {
 
 /** Rock lump layout of one log def (2.5D look): a partial boulder = a row of round lumps across [z0, z1] (ending at the edge
  *  lip), a full-width ridge = a row of irregular blocks. Calls out(key, cz, rz, box) per lump. */
+/** Gorge rivers under the bridges (both renderers): a deck >= 0.8 m over the gorge floor gets water at the floor + min(0.5 m,
+ *  35 % of the drop), over the x where the ground lies below it. groundY(x): the drawn ground at z 0. -> [{x0, x1, y, lo}] */
+export function gorgeRivers(bridges, groundY) {
+  const out = [];
+  for (const br of bridges || []) {
+    if (!br.from || !br.to) continue;
+    let lo = Infinity; const xa = br.from[0], xb = br.to[0];
+    for (let x = xa; x <= xb; x += 0.1) lo = Math.min(lo, groundY(x));
+    const deck = Math.min(br.from[1], br.to[1]);
+    if (!(deck - lo > 0.8)) continue;
+    const wl = lo + Math.min(0.5, (deck - lo) * 0.35);
+    let a = xa, b = xb;
+    while (a < xb && groundY(a) > wl) a += 0.05;
+    while (b > a && groundY(b) > wl) b -= 0.05;
+    if (b - a > 0.3) out.push({ x0: a - 0.05, x1: b + 0.05, y: wl, lo });
+  }
+  return out;
+}
 export function lumpLayout(T, d, i, l, out) {
   const part = d.z0 != null || d.z1 != null, LW = T.rim ?? T.edge + T.bermW + 0.4;
   const RW = T.lipZ ? T.lipZ - T.lipW * 0.4 : LW;
