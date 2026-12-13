@@ -120,7 +120,7 @@ float wSwell(vec2 p) { return wNoise(p * ${(1 / TUNING.render.gl.water.swellL).t
  *  trail (+z), the two normal layers panning opposite ways (whiteout blend), troughs darker / crests lighter + foam streaks. */
 export function waterMaterial(nrm, face = false, riv = null) {
   const W = TUNING.render.gl.water;
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: W.rough, metalness: 0, envMapIntensity: 0, transparent: true, depthWrite: false, side: face ? THREE.DoubleSide : THREE.FrontSide });
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: W.rough, metalness: 0, envMapIntensity: 0, transparent: true, depthWrite: false, side: face ? THREE.DoubleSide : THREE.FrontSide, forceSinglePass: true });
   const U = { uT: { value: 0 }, uNrm: { value: nrm || null }, uHasN: { value: nrm ? 1 : 0 }, uRip: { value: [0, 1, 2, 3].map(() => new THREE.Vector4()) },
     uShal: { value: lin(W.shallow) }, uSky: { value: new THREE.Color(0.5, 0.55, 0.6) }, uDeep: { value: lin(W.deep) }, uFoam: { value: lin(W.foam) }, uFace: { value: face ? 1 : 0 },
     uBack: { value: riv && riv.back != null ? riv.back : -99 }, uN1: { value: riv ? riv.n1 : null }, uN2: { value: riv ? riv.n2 : null }, uH: { value: riv ? riv.h : null } };

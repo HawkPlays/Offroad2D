@@ -43,22 +43,22 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 
 ## Docs index (docs/, read only what the task needs)
 - `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for glue / flow changes.
-- `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for anything about driving or the engine.
+- `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for driving / the engine.
 - `holds-braking.md`: engine braking (engDrag), gas-off start/flat/edge holds, stiction slope hold. Read for creep, holds, descents.
-- `physics-tuning.md`: TUNING keys, stepping, patched planck, tyres, suspension, weight transfer, ruts, logs, bridges, water physics. Read before touching physics numbers.
-- `steering-trail.md`: 2.5D lateral trail, steering + heading limit, edge lip and falls. Read for steering, z or falling off.
-- `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for collisions across the trail.
-- `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before editing or adding a level.
-- `vehicles.md`: truck list, truck JSON, per-truck tuning, showroom. Read before editing or adding a truck.
-- `renderer-painter.md`: 2.5D depth-sorted painter and the full draw order. Read for any draw-order / occlusion work.
+- `physics-tuning.md`: TUNING keys, stepping, patched planck, tyres, suspension, weight transfer, ruts, logs, bridges, water physics. Read before physics numbers.
+- `steering-trail.md`: 2.5D lateral trail, steering + heading limit, edge lip and falls. Read for steering, z, falls.
+- `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for cross-trail collisions.
+- `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before editing / adding a level.
+- `vehicles.md`: truck list, truck JSON, per-truck tuning, showroom. Read before editing / adding a truck.
+- `renderer-painter.md`: 2.5D depth-sorted painter and the full draw order. Read for draw-order / occlusion work.
 - `renderer-gl.md`: WebGL renderer (default; `?r=canvas` fallback, FPS overlay), shared render-math, camera match, pose, squash, wheels. Read for any GL work.
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet look, signs, flags, spotter, shake, falls.
-- `renderer-gl-props.md`: trail-edge props + atlas.
+- `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
 - `renderer-gl-detail.md`: GL meshes: displacement, logs, stones, bridges, anchors, tyres.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows, `tools/gl-luma.mjs`. Read for GL look work.
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay. Read for visual work.
-- `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, new HUD actions.
-- `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD or input work.
+- `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.
+- `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD / input.
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns. Read for sound work.
 - `tests-render.md`: render-angle harness (static + live phone-size checks). Read for render tests.
 - `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules. Read before tests.

@@ -88,6 +88,16 @@ export class Terrain {
     }
   }
 
+  /** edgeNoise at a base vertex x, depth z, with a 2-entry cache for the last z (a run of probes at one depth along x reuses
+   *  the same two base vertices: tyre squash, blobs). Pure function: same numbers as edgeNoise. */
+  _en(T, x, z) {
+    const C = this._enC || (this._enC = [NaN, NaN, 0, NaN, 0]);
+    if (C[1] !== z) { C[1] = z; C[0] = C[3] = NaN; }
+    if (C[0] === x) return C[2];
+    if (C[3] === x) return C[4];
+    const v = edgeNoise(T, x, z); C[3] = C[0]; C[4] = C[2]; C[0] = x; C[2] = v; return v;
+  }
+
   /** Drawn terrain top at (x, z): max over ground runs. z == null → the 2D side-view profile (points), else the
    *  3D surface (base + berms / zone dy − ruts + rough at z). */
   surfY(x, z) {
@@ -104,7 +114,7 @@ export class Terrain {
       else {
         const by = lerp(b[lo][1], b[hi][1], t);
         v = by + laneOffset(T, this.dyZones, x, by, z) - (g.d ? lerp(rutAt(T, g.d, lo, z), rutAt(T, g.d, hi, z), t) : 0) + (this.rough ? roughAt(this.rough, x, z) : 0)
-          + lerp(edgeNoise(T, b[lo][0], z), edgeNoise(T, b[hi][0], z), t);   // physics lane micro-noise: per lane vertex (the base points), linear between
+          + lerp(this._en(T, b[lo][0], z), this._en(T, b[hi][0], z), t);   // physics lane micro-noise: per lane vertex (the base points), linear between
       }
       if (v > y) y = v;
     }

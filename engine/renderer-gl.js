@@ -17,6 +17,7 @@ import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
 import { waterGeometry, bankGeometry, wetBandGeometry, fordShore, fordWetGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
 import { Spotter } from './spotter.js';
+import { createGlAuto } from './gl-auto.js';
 import { EdgeProps, EdgeLine } from './gl-props.js';
 import { paintIcon } from './icons.js';
 import { str } from './strings.js';
@@ -252,7 +253,7 @@ class Backdrop {
       const g = new THREE.BufferGeometry(), P = new Float32Array(n * 3), C = new Float32Array(n * 4);
       g.setAttribute('position', new THREE.BufferAttribute(P, 3).setUsage(THREE.DynamicDrawUsage));
       g.setAttribute('color', new THREE.BufferAttribute(C, 4).setUsage(THREE.DynamicDrawUsage));
-      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: alpha, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }));
+      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: alpha, depthTest: false, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, forceSinglePass: true }));
       m.frustumCulled = false; m.renderOrder = this.scene.children.length; this.scene.add(m);
       return { m, g, P, C, n: 0, max: n };
     };
@@ -427,7 +428,7 @@ export class RendererGL {
     this.zoom = 1; this.cam = { x: 0, y: 0, ready: false }; this.t = 0;
     this.shakeScale = opts.shake ?? (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.3 : 1);
     this.shake = createShake(); this.cps = []; this.spotter = new Spotter();
-    this.q = { mode: 'auto', dpr: 1.5, detail: true, lite: false, cap: 0 };
+    this.q = { mode: 'auto', dpr: 1.5, tier: 'med', T: TUNING.render.gl.tiers.med, cap: 0 };   // setQuality (glue) picks the real one
     this.autoMemory = null; this.onAutoMemory = null; this.onKick = null;
     this.level = null; this.terrain = null; this.shape = null; this.showroom = false; this._lampK = 0;
     this.scene = new THREE.Scene();
@@ -504,39 +505,87 @@ export class RendererGL {
     this.dust.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, DUSTC, 0.01, 0.05); this.smoke.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
     this.flame.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
     for (const p of [this.dust, this.smoke, this.flame]) p.step(0, () => -1e9);
-    const wasW = this.world.visible; this.world.visible = true;
+    // everything hidden right now (winch rope, contact blobs, flags, …) shown for the compile + draw, so its programs (+ shadow
+    // depth variants) are built here, not at its first use mid-drive
+    const hid = []; this.scene.traverse(o => { if (!o.visible && o !== this.scene) { hid.push(o); o.visible = true; } });
     gl.compile(this.scene, cam);
     const rt = this._pwRT || (this._pwRT = new THREE.WebGLRenderTarget(64, 64)), prev = gl.getRenderTarget();
     gl.setRenderTarget(rt); gl.clear(); gl.render(this.scene, cam);
     if (this.bg) { this.bg.sky25(64, 64, this.ppm || 40, this.cam, 1); gl.render(this.bg.scene, this.bg.camera); }
-    gl.setRenderTarget(prev); this.world.visible = wasW;
+    gl.setRenderTarget(prev); for (const o of hid) o.visible = false;
+    if (this.atmoName && (!this.q.T || this.q.T.env)) this._env(this.atmoName);   // rim env map (PMREM) of this atmosphere: built now, not in the first frame
     this.clearFx();
     this._np = gl.info.programs ? gl.info.programs.length : 0;
     if (this.stutter) this.stutter.note(`gl prewarm ${this._np} programs ${Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - t0)} ms`);
     return this._np;
   }
 
+  /** Run start, after prewarm (glue start(), behind the menu / at the respawn): n real frames at full size with dt 0 (nothing moves),
+   *  each GPU-finished (1-px readback): the full-size shadow pass, env map, first presents and any lazy upload happen here, not in
+   *  the first driven frames (stutter log: 178 / 284 ms draws after the prewarm). Returns ms. */
+  warmFrames(frame, n = 3) {
+    if (!this.gl || !this.terrain) return 0;
+    const t0 = performance.now(), gl = this.gl.getContext(), px = new Uint8Array(4); this.resize();
+    for (let i = 0; i < n; i++) { this.draw({ ...frame, dt: 0 }); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+    const ms = Math.round(performance.now() - t0); if (this.stutter) this.stutter.note(`warm frames ${n} ${ms} ms`); return ms;
+  }
+
   // -- interface (renderer.js parity) --------------------------------------------------------------------------------------
-  get frameCap() { return 0; }
+  /** Frame-rate cap the glue honours (0 = none, 30 = AUTO's last resort). */
+  get frameCap() { return this.q.cap || 0; }
   /** ?fps=1 overlay: last frame's draw calls + triangles. */
   stats() { const r = this.gl && this.gl.info.render; return r ? { calls: r.calls, tris: r.triangles } : null; }
-  get quality() { return { mode: this.q.mode, dpr: this.dpr, detail: true, lite: false, cap: 0, fps: null, gl: true }; }
+  /** MENU readout + stutter log: mode, actual canvas scale, the tier in use, AUTO step / cap / last window fps. */
+  get quality() {
+    const A = this._auto;
+    return { mode: this.q.mode, dpr: this.dpr, tier: this.q.tier, detail: this.q.tier !== 'low', lite: this.q.tier === 'low', cap: this.q.cap || 0,
+      step: A ? A.step : null, fps: A && A.mean ? Math.round(1000 / A.mean) : null, gl: true };
+  }
+  /** Graphics: 'auto' (default) | 'low' | 'med' | 'high' (TUNING.render.gl.tiers). AUTO (engine/gl-auto.js) walks the
+   *  `auto.steps` ladder from the measured frame interval; it starts at the device's saved step (autoMemory.gl) or the top. */
   setQuality(mode = 'auto') {
-    const dev = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    this.q.mode = mode in QMODES || mode === 'auto' ? mode : 'auto';
-    this.q.dpr = this.q.mode === 'auto' ? Math.min(dev, 1.5) : Math.min(dev, QMODES[this.q.mode]);
+    mode = mode in QMODES || mode === 'auto' ? mode : 'auto';
+    if (mode === 'auto' && this._auto) return;                       // already adapting: keep its state (no reset, no jump)
+    this.q.mode = mode;
+    if (mode === 'auto') {
+      const m = this.autoMemory && this.autoMemory.gl;
+      this._auto = createGlAuto(TUNING.render.gl.auto, m);
+      this._autoLast = 0;
+      if (m) this._autoSave();                                       // aged / relaxed memory written back
+      this._autoApply();
+    } else { this._auto = null; this.q.cap = 0; this._tier(mode, QMODES[mode]); }
+  }
+  _autoApply() { const A = this._auto, [t, d] = TUNING.render.gl.auto.steps[A.step]; this.q.cap = A.cap; this._tier(t, d); }
+  _autoSave() { const m = { ...(this.autoMemory || {}), gl: this._auto.mem() }; this.autoMemory = m; try { this.onAutoMemory?.(m); } catch (_) {} }
+  /** AUTO: one run frame (not the showroom, not dt 0): the interval since the last one; a step change re-tiers before this draw. */
+  _autoTick() {
+    const A = this._auto, now = performance.now(), dt = this._autoLast ? now - this._autoLast : 0; this._autoLast = now;
+    const d = A.tick(dt); if (!d) return;
+    if (typeof console !== 'undefined') console.log(`[auto] step ${d < 0 ? 'DOWN' : 'up'} -> ${A.step}${A.cap ? ' (30 fps cap)' : ''}: ${A.log[A.log.length - 1]}`);
+    if (this.stutter) this.stutter.note(`auto ${d < 0 ? 'down' : 'up'} -> ${A.step}${A.cap ? ' cap30' : ''} (mean ${A.mean.toFixed(1)} ms)`);
+    this._autoSave(); this._autoApply();
+  }
+  /** Apply tier `name` (TUNING.render.gl.tiers) at canvas scale cap `dpr`: every GL cost knob (see tuning.js tiers). */
+  _tier(name, dpr) {
+    const T = TUNING.render.gl.tiers[name], dev = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, was = this.q.tier;
+    this.q.tier = name; this.q.T = T; this.q.dpr = Math.min(dev, dpr);
     this._stochAll();
-    if (this.props) this.props.setLow(this.q.mode === 'low');
+    if (this.props) this.props.setLow(!T.props);
     this._riverQ();
-    GROUND_WET.gWet.value = this.q.mode === 'low' ? 0 : 1;                 // LOW: no wet patches / puddles / wet roughness on mud
+    GROUND_WET.gWet.value = T.wet ? 1 : 0; GROUND_WET.gDet.value = T.detail ? 1 : 0;
+    if (this.sun) {                                                    // shadow map: size per tier, none on LOW (a program change: once per switch)
+      const on = T.shadow > 0; if (this.sun.castShadow !== on) this.sun.castShadow = on;
+      if (on && this.sun.shadow.mapSize.x !== T.shadow) { this.sun.shadow.mapSize.set(T.shadow, T.shadow); if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; } }
+    }
+    if (was !== name) this._envOn = null;                             // rim env map on / off: re-applied next frame
     this.resize();
   }
-  /** Gorge river material per quality: the river pack (normals + height) except on LOW. */
-  _riverQ() { for (const o of this.waterObjs || []) if (o.userData.river) o.material = o.userData.river[this.q && this.q.mode === 'low' ? 1 : 0]; }
-  /** Stochastic (hex) ground tiling on every ground material that allows it, except on LOW quality (plain tiling: cheaper). */
+  /** Gorge river material per quality: the river pack (normals + height) except where the tier has no `river`. */
+  _riverQ() { for (const o of this.waterObjs || []) if (o.userData.river) o.material = o.userData.river[this.q && this.q.T && !this.q.T.river ? 1 : 0]; }
+  /** Stochastic (hex) ground tiling on every ground material that allows it, where the tier has `stoch` (else plain tiling: cheaper). */
   _stochAll() { if (this._gmats) for (const m of this._gmats.values()) this._stochSet(m); }
-  /** Ground material quality knobs: stochastic tiling (gStoch) + the ~22 m macro term (gMacroL, 1.1 x gMacro), off on LOW. */
-  _stochSet(m) { if (!m.userData.stochOK) return; const on = this.q && this.q.mode === 'low' ? 0 : 1; m.userData.ground.gStoch.value = on; m.userData.ground.gMacroL.value = 1.1 * on; }
+  /** Ground material quality knobs: stochastic tiling (gStoch) + the ~22 m macro term (gMacroL, 1.1 x gMacro), off without `stoch`. */
+  _stochSet(m) { if (!m.userData.stochOK) return; const on = this.q && this.q.T && !this.q.T.stoch ? 0 : 1; m.userData.ground.gStoch.value = on; m.userData.ground.gMacroL.value = 1.1 * on; }
   resize() {
     const c = this.canvas, dpr = Math.max(0.5, Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, this.q.dpr));
     const w = Math.max(1, Math.round((c.clientWidth || 800) * dpr)), h = Math.max(1, Math.round((c.clientHeight || 450) * dpr));
@@ -575,7 +624,7 @@ export class RendererGL {
   _applyEnv(key) {
     const ck = key + (this.art ? '|art' : '');
     if (this._envOn === ck || !this._tyreMats) return;
-    this._envOn = ck; const e = this._env(key), k = TUNING.render.gl.rimEnv[key] ?? 1;
+    this._envOn = ck; const on = !this.q.T || this.q.T.env, e = on ? this._env(key) : null, k = TUNING.render.gl.rimEnv[key] ?? 1;   // tier without env: plain rims
     for (const M of this._tyreMats) { M.rim.envMap = e; M.rim.envMapIntensity = k; M.rim.needsUpdate = true; }
   }
   _light(A) {
@@ -635,8 +684,11 @@ export class RendererGL {
     this.zf = zAll.filter(z => z >= rim - 1e-6);                         // near rim drop + floor: the front face
     // surface transitions: a run's neighbour = the run that starts / ends at its first / last column (other surface); chunks
     // break where the blend zone (G.blendM m along the arc, ≤ half the run) ends, so a chunk blends toward ONE neighbour
-    this.edgeL = new EdgeLine(level, TR);                                 // drawn edge line (visual only): the mesh, crumble + props follow it
-    const runs = TR.ground.filter(g => g.base.length >= 2), near = (a, b) => Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.3;
+    // start-screen showroom level (glue preview: level.showroom): draw() hides the world there (platform + backdrop + rig only), so
+    // no ground chunks / edge props / compile are built for it (returning to the menu cost a ~300 ms frame on an A07 building them)
+    const SRL = !!level.showroom;
+    this.edgeL = SRL ? null : new EdgeLine(level, TR);                    // drawn edge line (visual only): the mesh, crumble + props follow it
+    const runs = SRL ? [] : TR.ground.filter(g => g.base.length >= 2), near = (a, b) => Math.abs(a[0] - b[0]) < 0.05 && Math.abs(a[1] - b[1]) < 0.3;
     for (const g of runs) {
       const n = g.base.length, arc = this._arcOf(g), L = arc[n - 1];
       const prev = runs.find(h => h !== g && h.surface !== g.surface && near(h.base[h.base.length - 1], g.base[0]));
@@ -655,8 +707,8 @@ export class RendererGL {
       }
     }
     for (const c of this.chunks) { this.world.add(c.mesh, c.fmesh); c.mesh.receiveShadow = c.fmesh.receiveShadow = true; }
-    this.props = new EdgeProps(this).build(level, this.art && this.art.T.props, this.art ? this.art.man.props : this._propsMan);   // trail-edge dressing (visual only)
-    this.props.setLow(this.q && this.q.mode === 'low'); this.world.add(this.props.group);
+    this.props = SRL ? null : new EdgeProps(this).build(level, this.art && this.art.T.props, this.art ? this.art.man.props : this._propsMan);   // trail-edge dressing (visual only)
+    if (this.props) { this.props.setLow(!!(this.q && this.q.T && !this.q.T.props)); this.world.add(this.props.group); }
     this._bridges(level);
     this._anchors(level);
     this._polygons(level);
@@ -665,7 +717,7 @@ export class RendererGL {
     { const ys = []; for (const g of TR.ground) for (const p of g.base) ys.push(p[1]); ys.sort((a, b) => a - b); this.bg.yRef = ys.length ? ys[ys.length >> 1] : 0; }
     // no first-sight hitch: upload this level's ground textures + compile the programs now (a class entering the view mid-drive
     // cost one ~80 ms frame on the phone); unused classes (e.g. grassdirt) are never uploaded
-    if (this.gl && this.art) {
+    if (this.gl && this.art && !SRL) {
       if (this.logDefs.some(d => isRock(d.surface) && (d.z0 != null || d.z1 != null))) this._gmat('boulder', 'boulder', true);
       if (this.logDefs.some(d => isRock(d.surface) && d.z0 == null && d.z1 == null)) this._gmat('boulder', 'rock', true);   // rock strips
       for (const d of this.logDefs) if (!isRock(d.surface)) { const v = woodTex(d); this._gmat(v, v); }
@@ -1428,16 +1480,28 @@ export class RendererGL {
   _squash(v, o, U) {
     let pen = 0, ang = 0;
     if (this.terrain && !this.showroom && o.grounded && o.contacts.length && o.contacts.every(c => c.terrain)) {
-      const P = [o.x, o.y, o.z], r = o.radius, hw = Math.max(0, (this.truck.tw || 0.4) / 2 - (this.terrain.trail.treadIn || 0));   // flat tread (rounded shoulders: trail.js edgeEnv)
-      let d = Infinity, bx = 0, by = -1;
-      const probe = x => {
-        let y = -Infinity; for (let k = -2; k <= 2; k++) y = Math.max(y, this._groundAt(x, P[2] + k * hw / 2));
-        const q = Math.hypot(x - P[0], y - P[1]); if (q < d) { d = q; bx = x - P[0]; by = y - P[1]; }
-      };
-      for (let x = P[0] - r * 1.2; x <= P[0] + r * 1.2; x += 0.03) probe(x);   // coarse, then refine around the nearest point
-      for (let x0 = P[0] + bx, x = x0 - 0.03; x <= x0 + 0.03; x += 0.005) probe(x);
-      pen = clamp(r - d, 0, 0.16 * r);
-      ang = Math.atan2(by, bx) + Math.PI / 2 - v.angle;                // contact direction (down = 0) in the pitched chassis frame
+      const P0 = o.x, P1 = o.y, P2 = o.z, r = o.radius, hw = Math.max(0, (this.truck.tw || 0.4) / 2 - (this.terrain.trail.treadIn || 0));   // flat tread (rounded shoulders: trail.js edgeEnv)
+      const C = U._sqc || (U._sqc = [NaN, 0, 0, 0, 0, -1, 0, 0, 0]), rv = this.terrain.rutVer;
+      if (U._sqT !== this.terrain || C[0] !== P0 || C[1] !== P1 || C[2] !== P2 || C[3] !== r || C[4] !== hw || C[5] !== rv) {   // parked / unchanged: last result
+        // nearest drawn-ground point to the hub (max over 5 depths across the tread): coarse 3 cm, then 5 mm around the best. Only
+        // probes with |dx| <= r can be inside the tyre (d >= |dx|): the others are skipped. Depth-outer order: surfY's edge-noise
+        // vertex cache hits (same z, same base vertices) -- same numbers, ~4x fewer noise evaluations.
+        const X = this._sqX || (this._sqX = new Float64Array(96)), Y = this._sqY || (this._sqY = new Float64Array(96));
+        let d = Infinity, bx = 0, by = -1;
+        const pass = n => {
+          for (let i = 0; i < n; i++) Y[i] = -Infinity;
+          for (let k = -2; k <= 2; k++) { const z = P2 + k * hw / 2; for (let i = 0; i < n; i++) { const y = this._groundAt(X[i], z); if (y > Y[i]) Y[i] = y; } }
+          for (let i = 0; i < n; i++) { const q = Math.hypot(X[i] - P0, Y[i] - P1); if (q < d) { d = q; bx = X[i] - P0; by = Y[i] - P1; } }
+        };
+        let n = 0;
+        for (let x = P0 - r * 1.2; x <= P0 + r * 1.2 && n < 96; x += 0.03) if (Math.abs(x - P0) <= r) X[n++] = x;
+        pass(n); n = 0;
+        for (let x0 = P0 + bx, x = x0 - 0.03; x <= x0 + 0.03 && n < 96; x += 0.005) X[n++] = x;
+        pass(n);
+        U._sqT = this.terrain; C[0] = P0; C[1] = P1; C[2] = P2; C[3] = r; C[4] = hw; C[5] = rv; C[6] = d; C[7] = bx; C[8] = by;
+      }
+      pen = clamp(r - C[6], 0, 0.16 * r);
+      ang = Math.atan2(C[8], C[7]) + Math.PI / 2 - v.angle;            // contact direction (down = 0) in the pitched chassis frame
     }
     U.pen = pen;
     const r = o.radius, k = (2 * r - pen) / (2 * r);
@@ -1449,8 +1513,11 @@ export class RendererGL {
    *  viewOrigin -> oblique camera; backdrop pass (2.5D sky / showroom) then the lit world. */
   draw(frame) {
     const v0 = frame.vehicle, dt = clamp(frame.dt || 0, 0, 0.05), G = TUNING.render.gl;
+    this._P = this.stutter && this.stutter.on ? this.stutter.sys : null; if (this._P) this._pt = performance.now();   // stutter columns: per-section ms
     if (this.props) this.props.tick(dt, this.atmoName);
+    this._mark('scene');
     const SR = this.showroom && frame.showroom;
+    if (this._auto) { if (!SR && frame.dt > 0) this._autoTick(); else this._autoLast = 0; }   // AUTO: run frames only (a step re-tiers before this draw)
     const v = v0 && !SR ? { ...v0, angle: camPitch(v0) } : v0;       // render-only body pitch (renderer.js draw: pitchGain on pitchDyn)
     this._v = v;
     this.world.visible = !SR; this.dust.obj.visible = this.smoke.obj.visible = this.flame.obj.visible = !SR;
@@ -1470,6 +1537,7 @@ export class RendererGL {
     this._ox = ox; this._oy = oy;
     this._placeCamera(ox, oy, v ? v.z || 0 : 0);
     this._light(SR ? ATMOS.showroom : this.atmo);
+    this._mark('cam');
     if (v && this.truck) {
       if (!SR) {                                                      // fx body: the stall lurch + engine-start twist are drawn here (render only)
         const bf = this._bfx || (this._bfx = createBodyFx()), I = this._bfI || (this._bfI = {});
@@ -1482,8 +1550,8 @@ export class RendererGL {
       const A = this.atmo, lk = this._lampK * (0.35 + 0.65 * A.night);
       this.truck.spot.intensity = this._lampK * lerp(G.lampI, G.lampNightI, A.night);
       this.truck.lampM.color.setRGB(0.25 + lk * 0.75, 0.24 + lk * 0.7, 0.2 + lk * 0.55);
-      this._rope(v);
-      this._tyreLight(v, SR);
+      this._mark('rig'); this._rope(v); this._mark('rope');
+      this._tyreLight(v, SR); this._mark('rig');
     }
     if (!SR && this.terrain) {
       const dyn = frame.dyn;
@@ -1495,13 +1563,15 @@ export class RendererGL {
         }
         this._logs(dyn.logs || []); this._planks(dyn.planks || []);
       }
+      this._mark('chunk');
       if (v && dt > 0) this._emit(v, dt);
       const floor = x => this.terrain.gy(x) - 0.3;
-      if (v && dt > 0 && this.truck && this.q.mode !== 'low' && this.dust.n) {   // LOW graphics: the dust just hangs
+      if (v && dt > 0 && this.truck && this.q.T.dust && this.dust.n) {   // LOW graphics: the dust just hangs
         const w = this._wake || (this._wake = {}), r = this.truck.r || 0.5; w.x = v.x; w.y = Infinity; for (const o of v.wheels) w.y = Math.min(w.y, o.y - r); w.z = v.z || 0; w.vx = v.vx || 0; w.vz = v.vz || 0; w.L = 1.9; w.B = this.truck.B + 0.3; w.H = 1.6;
         this._stirred = this.dust.stir(dt, w);
       }
       this.dust.step(dt, floor); this.smoke.rim = this.terrain.trail.rim; this.smoke.step(dt, x => this.terrain.gy(x)); this.flame.step(dt, () => -1e9);
+      this._mark('fx');
     }
     // sun (directional: only its direction matters) follows the truck
     // sun: direction per atmosphere, shadow box centred on the view (half span ≥ half the view width), rim light from behind
@@ -1536,6 +1606,7 @@ export class RendererGL {
     else this.bg.sky25(this.w, this.h, this.ppm, this.cam, this.dpr);
     this.t += dt;
     if (!SR) this._sceneTick(v, dt);
+    this._mark('scene');
     if (this.gl) {
       this.gl.clear();
       this.gl.render(this.bg.scene, this.bg.camera);
@@ -1546,8 +1617,12 @@ export class RendererGL {
         if (np !== this._np) { this.stutter.note(`shader +${np - (this._np || 0)} (${np})`); this._np = np; }
       }
     }
+    this._mark('gl');
     this._spot(SR ? null : v, frame, dt);
+    this._mark('spot'); this._P = null;
   }
+  /** Stutter columns: ms since the last mark -> section k (only while the stutter overlay is on). */
+  _mark(k) { const P = this._P; if (!P) return; const n = performance.now(); P[k] += n - this._pt; this._pt = n; }
 
   /** 2.5D oblique parallel projection (renderer.js): device px = (ox + (x + z·C30)·ppm, oy − (y − z·S30)·ppm). View space =
    *  world shifted to an eye at z = zRef + 40 looking down −z, so depth (= nearer along the projection ray) is −z_view. */
@@ -1573,18 +1648,28 @@ export class RendererGL {
    *  cluster across the trail (lumpLayout, unchanged); a partial rock log (z0 / z1: boulder) = boulderGeometry (the circle swept
    *  over its z span, jittered, triplanar boulder texture) + a contact blob; anything else (no surface = physics 'wood') = a bark
    *  cylinder (bark from the log's own `wood` key: woodTex, darker end caps). */
+  /** Re-seat gate for a built rock strip / boulder that moved off its built pose: while it is still moving it just follows
+   *  rigidly (seating a falling / rolling log is wasted work: the run-start settle re-built every strip each frame = a 150 ms
+   *  frame on the S23U); once still for G.reseat.still frames it re-seats, at most G.reseat.perFrame per draw (the rest wait). */
+  _reseatOK(u, l) {
+    const mv = !(Math.abs(u.px - l.x) < 0.002 && Math.abs(u.py - l.y) < 0.002 && Math.abs(u.pa - l.a) < 0.002);
+    u.px = l.x; u.py = l.y; u.pa = l.a; u.still = mv ? 0 : (u.still || 0) + 1;
+    const R = TUNING.render.gl.reseat; if (u.still < R.still || this._reseatN >= R.perFrame) return false;
+    this._reseatN++; return true;
+  }
   _logs(logs) {
     this._logsNow = logs;                                              // live poses (winch rope drapes over them)
     const T = this.terrain.trail, G = TUNING.render.gl, DS = this.art ? this.art.disp : {}, GD = G.disp;
+    this._reseatN = 0;
     for (let i = 0; i < logs.length; i++) {
       const l = logs[i], d = this.logDefs[i] || {}, rock = isRock(d.surface), strip = rock && d.z0 == null && d.z1 == null;
       let o = this.logObjs[i];
       if (strip && this.art) {                                         // rock strip: varied stones (gl-detail lumpStone), one mesh
         const u = o && o.userData;
-        if (o && Math.abs(u.x - l.x) < 0.01 && Math.abs(u.y - l.y) < 0.01 && Math.abs(u.a - l.a) < 0.01) { o.position.set(l.x, l.y, 0); o.rotation.set(0, 0, l.a); continue; }
+        if (o && ((Math.abs(u.x - l.x) < 0.01 && Math.abs(u.y - l.y) < 0.01 && Math.abs(u.a - l.a) < 0.01) || !this._reseatOK(u, l))) { o.position.set(l.x, l.y, 0); o.rotation.set(0, 0, l.a); continue; }
         if (o) { this.world.remove(o); o.geometry.dispose(); }
         o = this.logObjs[i] = this._stripMesh(i, l, d); this.world.add(o);
-        Object.assign(o.userData, { x: l.x, y: l.y, a: l.a, kind: 'log', idx: i });
+        Object.assign(o.userData, { x: l.x, y: l.y, a: l.a, px: l.x, py: l.y, pa: l.a, still: 0, kind: 'log', idx: i });
         const SB = this._stripBlobs || (this._stripBlobs = []), sb = SB[i] || (SB[i] = this._blob(10, 24, G.strip.blob));   // contact shadow under the strip
         this._blobPlace(sb, l.x, 0, l.r * G.strip.blobW, T.rim ?? 2.85, 0, G.strip.blob);
         o.position.set(l.x, l.y, 0); o.rotation.set(0, 0, l.a);
@@ -1646,8 +1731,8 @@ export class RendererGL {
         this.logObjs[i] = o; this.world.add(o);
       }
       o.position.set(l.x, l.y, 0); o.rotation.set(0, 0, l.a);
-      const b = o.userData.blob;
-      if (b && (Math.abs(b.userData.x - l.x) > 0.01 || Math.abs(b.userData.y - l.y) > 0.01 || Math.abs(b.userData.a - l.a) > 0.01)) {   // moved: re-seat
+      const b = o.userData.blob, fresh = b && b.userData.x === Infinity;   // never seated: now
+      if (b && (Math.abs(b.userData.x - l.x) > 0.01 || Math.abs(b.userData.y - l.y) > 0.01 || Math.abs(b.userData.a - l.a) > 0.01) && (fresh || this._reseatOK(o.userData, l))) {   // moved (and still): re-seat
         b.userData.x = l.x; b.userData.y = l.y; b.userData.a = l.a;
         this._seatBoulder(o, l);
         const [z0, z1] = o.userData.span, gy = this.terrain.surfY(l.x, (z0 + z1) / 2), seat = clamp(1 - (l.y - l.r - gy) / (0.6 * l.r), 0, 1);
@@ -1710,13 +1795,17 @@ export class RendererGL {
   /** Contact-shadow blob: a ground-hugging grid (nx x nz) with the soft blob texture, dark, drawn over the terrain. */
   _blob(nx, nz, op, parent = this.world) {
     const geo = new THREE.PlaneGeometry(1, 1, nx, nz), m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x000000, map: this.blobTex || (this.blobTex = blobTexture()),
-      transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, toneMapped: false }));
+      transparent: true, opacity: op, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, toneMapped: false, forceSinglePass: true }));   // one pass: three draws a transparent DoubleSide twice (back, front) and re-derives its program each time
     m.frustumCulled = false; m.renderOrder = 1; m.userData = { nx, nz, x: Infinity, y: Infinity, a: Infinity }; parent.add(m);
     return m;
   }
   /** Lay blob b on the drawn ground: centre (x, z), half sizes hx (along x) / hz (z), yaw (rad), opacity. It ends at the trail rim:
    *  past it the grid would hang down the front face as thin dark triangles (its rows are coarser than the drop). */
   _blobPlace(b, x, z, hx, hz, yaw, op) {
+    const D = b.userData.pc || (b.userData.pc = {}), rv = this.terrain.rutVer;   // unchanged placement (parked): keep the grid
+    b.material.opacity = op; b.visible = op > 0.01;
+    if (D.T === this.terrain && D.x === x && D.z === z && D.hx === hx && D.hz === hz && D.a === yaw && D.rv === rv) return;
+    D.T = this.terrain; D.x = x; D.z = z; D.hx = hx; D.hz = hz; D.a = yaw; D.rv = rv;
     const P = b.geometry.attributes.position, T = b.geometry.attributes.uv, { nx, nz } = b.userData, c = Math.cos(yaw), s = Math.sin(yaw), rim = this.terrain.trail.rim ?? 2.85;
     for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
       const u = (i / nx * 2 - 1) * hx, w = (j / nz * 2 - 1) * hz, X = x + u * c - w * s, Z0 = z + u * s + w * c, Z = clamp(Z0, -rim, rim), k = j * (nx + 1) + i;

@@ -550,6 +550,8 @@ export class PhysicsWorld {
       let i = 0, hi = n;
       while (i < hi) { const m = (i + hi) >> 1; if (x[m] < xl) i = m + 1; else hi = m; }
       const V = c.shape.m_vertices, P = c.patch, NZ = c.nz || (c.nz = new Float64Array(n)), NZz = c.nzZ || (c.nzZ = new Float64Array(n).fill(NaN)), NZs = c.nzS || (c.nzS = new Float64Array(n));
+      if (c.eKey !== w + '|' + (lane.rv || rs) + '|' + Z.length) { c.eKey = w + '|' + (lane.rv || rs) + '|' + Z.length; c.eZ = new Float64Array(n).fill(NaN); c.eQ = new Float64Array(n); c.eLO = new Float64Array(n); c.eEV = new Float64Array(n); }   // per-vertex zone / edge cache (see below)
+      const EZ = c.eZ, EQ = c.eQ, ELO = c.eLO, EEV = c.eEV;
       let lo = n, top = -1;
       for (i = Math.max(0, i - 1); i < n; i++) {   // + the vertex on each side: a long edge through the window moves whole
         const zq = th ? z + Math.max(-lr, Math.min(lr, x[i] - lx)) * th : z;
@@ -564,7 +566,10 @@ export class PhysicsWorld {
         // per vertex (value + z slope, used to first order) while the lane z stays within LANE_DZ of where they were computed: no
         // flat-then-jump stair as the lane creeps sideways
         if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = this._noiseAt(x[i], z); NZs[i] = (this._noiseAt(x[i], z + NOISE_DZ) - NZ[i]) / NOISE_DZ; NZz[i] = z; }
-        const y = c.y0[i] + laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT, false) + edgeEnv(T, Z.edges, x[i], z, zq, w / 2, rs, 0, ENV0, lane.rv || rs) - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i] + (z - NZz[i]) * NZs[i];
+        // zone offset + edge envelope: pure functions of (x, z, zq, section): kept per vertex and reused while the lane's z / zq
+        // are exactly the same as last time (parked, straight running): same numbers, no re-search of the edge envelope
+        if (EZ[i] !== z || EQ[i] !== zq) { EZ[i] = z; EQ[i] = zq; ELO[i] = laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT, false); EEV[i] = edgeEnv(T, Z.edges, x[i], z, zq, w / 2, rs, 0, ENV0, lane.rv || rs); }
+        const y = c.y0[i] + ELO[i] + EEV[i] - (P && P.cap[i] > 0 ? rutUnder(T, P.d, i, z, w) : 0) + NZ[i] + (z - NZz[i]) * NZs[i];
         if (Math.abs(V[i].y - y) > 1e-7) { V[i].y = y; if (i < lo) lo = i; top = i; }
         if (x[i] > xr) break;
       }

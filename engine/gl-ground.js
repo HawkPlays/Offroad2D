@@ -20,7 +20,7 @@ export const TEX_CLASSES = ['dirt', 'mud', 'rock', 'gravel', 'clay', 'grassdirt'
 
 const VERT_PARS = `attribute vec2 guv; attribute vec3 gcA; attribute vec3 gcB; attribute vec2 gw; attribute float gsh;
 varying float vGsh; varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw;`;
-const FRAG_PARS = `uniform sampler2D gMapA, gNrmA, gMapB, gNrmB; uniform float gScA, gScB, gNrmS, gMacro, gWet; uniform vec3 gSky;
+const FRAG_PARS = `uniform sampler2D gMapA, gNrmA, gMapB, gNrmB; uniform float gScA, gScB, gNrmS, gMacro, gWet, gDet; uniform vec3 gSky;
 varying vec2 vGuv; varying vec3 vGcA; varying vec3 vGcB; varying vec2 vGw; varying float vGsh;
 float gHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float gNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -86,10 +86,12 @@ const FRAG_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
     + (gNoise(vGuv * 1.3) - 0.5) * 0.5 + (gNoise(vGuv * 4.1) - 0.5) * 0.2, 0.0, 1.0);
   float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gMacroL;
   diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
-const FRAG_ROUGH = `vec4 nA, nB; if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
+// gDet 0 (low tier): no normal-map reads: flat normal xy, mid roughness (GDET_N)
+const GDET_N = 'vec4(0.5, 0.5, 0.85, 1.0)';
+const FRAG_ROUGH = `vec4 nA, nB; if (gDet < 0.5) { nA = nB = ${GDET_N}; } else if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
   float roughnessFactor = clamp(roughness * mix(nA.b, nB.b, gB) * mix(1.0, vGw.y, gWet), 0.05, 1.0);`;
 const FRAG_NORMAL = `{ vec3 gN0 = normal; vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
-  normal = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy)))));` + WET_NORMAL + ` }`;
+  if (gDet > 0.5) normal = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy)))));` + WET_NORMAL + ` }`;
 
 // steep variant (trail top, o.steep): the top uv (arc along the run, z) smears into streaks on the near-vertical sides of zone
 // steps / blocks (a side zone's walls face z, and its x-facing ends rise inside one arc step). Where the mesh normal is steep
@@ -110,15 +112,15 @@ const STEEP_MAP = `vec2 uA = vGuv * gScA, uB = vGuv * gScB; vec3 cA, cB;
   float macro = 1.0 + ((gNoise(vGuv * 0.19) - 0.5) + (gNoise(vGuv * 0.61 + 7.3) - 0.5) * 0.5) * gMacro + (gNoise(vGuv * 0.045 + 3.1) - 0.5) * gMacro * gMacroL;
   diffuseColor.rgb *= mix(cA * vGcA, cB * vGcB, gB) * macro;`;
 const STEEP_ROUGH = `vec4 nA, nB, nWX = vec4(0.5, 0.5, 1.0, 1.0), nWZ = nWX;
-  if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
-  if (gSt > 0.001) {
+  if (gDet < 0.5) { nA = nB = ${GDET_N}; nWX = nWZ = nA; } else if (gStoch > 0.5) { nA = gNrmH(gNrmA, uA); nB = gNrmH(gNrmB, uB); } else { nA = texture2D(gNrmA, uA); nB = texture2D(gNrmB, uB); }
+  if (gSt > 0.001 && gDet > 0.5) {
     nWX = mix(texture2D(gNrmA, uWX * gScA), texture2D(gNrmB, uWX * gScB), gB);
     nWZ = mix(texture2D(gNrmA, uWZ * gScA), texture2D(gNrmB, uWZ * gScB), gB);
   }
   float roughnessFactor = clamp(roughness * mix(mix(nA.b, nB.b, gB), nWX.b * wbw.x + nWZ.b * wbw.y, gSt) * mix(1.0, vGw.y, gWet), 0.05, 1.0);`;
 const STEEP_NORMAL = `{ vec3 gN0 = normal; vec2 nxy = (mix(nA.xy, nB.xy, gB) * 2.0 - 1.0) * gNrmS;
-  vec3 nTop = normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy)))));
-  if (gSt > 0.001) {
+  vec3 nTop = gDet > 0.5 ? normalize(gTBN(-vViewPosition, normal, uA) * vec3(nxy, sqrt(max(0.0, 1.0 - dot(nxy, nxy))))) : normal;
+  if (gSt > 0.001 && gDet > 0.5) {
     vec2 tx = (nWX.xy * 2.0 - 1.0) * gNrmS, tz = (nWZ.xy * 2.0 - 1.0) * gNrmS;
     vec3 wx = vec3(tx.xy + gN.zy, gN.x).zyx, wz = vec3(tz.xy + gN.xy, gN.z);
     nTop = normalize(mix(nTop, normalize(mat3(vTX, vTY, vTZ) * normalize(wx * wbw.x + wz * wbw.y)), gSt));
@@ -136,12 +138,12 @@ const TRI_FRAG = `varying vec3 vOP; varying vec3 vON; varying vec3 vTX; varying 
 const TRI_MAP = `vec3 tN = normalize(vON), bw = pow(max(abs(tN) - 0.2, 0.0), vec3(3.0)); bw /= bw.x + bw.y + bw.z + 1e-5;
   vec2 ux = vOP.zy * gScA, uy = vOP.xz * gScA, uz = vOP.xy * gScA, uA = uz; float gB = 0.0;
   vec3 tc = texture2D(gMapA, ux).rgb * bw.x + texture2D(gMapA, uy).rgb * bw.y + texture2D(gMapA, uz).rgb * bw.z;
-  vec3 td = texture2D(gMapA, ux * 2.7 + 0.31).rgb * bw.x + texture2D(gMapA, uy * 2.7 + 0.53).rgb * bw.y + texture2D(gMapA, uz * 2.7 + 0.17).rgb * bw.z;
-  // detail layer (2.7x, offset): 30 % brightness modulation, so a 2 m boulder never shows one tile's pattern
-  tc = mix(tc, tc * (0.6 + 0.8 * dot(td, vec3(0.2126, 0.7152, 0.0722)) / max(0.02, dot(tc, vec3(0.2126, 0.7152, 0.0722)))), 0.3);
+  // detail layer (2.7x, offset): 30 % brightness modulation, so a 2 m boulder never shows one tile's pattern (not with gDet 0)
+  if (gDet > 0.5) { vec3 td = texture2D(gMapA, ux * 2.7 + 0.31).rgb * bw.x + texture2D(gMapA, uy * 2.7 + 0.53).rgb * bw.y + texture2D(gMapA, uz * 2.7 + 0.17).rgb * bw.z;
+    tc = mix(tc, tc * (0.6 + 0.8 * dot(td, vec3(0.2126, 0.7152, 0.0722)) / max(0.02, dot(tc, vec3(0.2126, 0.7152, 0.0722)))), 0.3); }
   float macro = 1.0 + ((gNoise(vOP.xz * 0.9 + vOP.y) - 0.5) + (gNoise(vOP.zy * 2.3) - 0.5) * 0.5) * gMacro;
   diffuseColor.rgb *= tc * vGcA * macro;`;
-const TRI_ROUGH = `vec4 nX = texture2D(gNrmA, ux), nY = texture2D(gNrmA, uy), nZ = texture2D(gNrmA, uz);
+const TRI_ROUGH = `vec4 nX = ${GDET_N}, nY = nX, nZ = nX; if (gDet > 0.5) { nX = texture2D(gNrmA, ux); nY = texture2D(gNrmA, uy); nZ = texture2D(gNrmA, uz); }
   float roughnessFactor = clamp(roughness * dot(bw, vec3(nX.b, nY.b, nZ.b)) * mix(1.0, vGw.y, gWet), 0.05, 1.0);`;
 const TRI_NORMAL = `{ vec2 tx = (nX.xy * 2.0 - 1.0) * gNrmS, ty = (nY.xy * 2.0 - 1.0) * gNrmS, tz = (nZ.xy * 2.0 - 1.0) * gNrmS;
   vec3 wx = vec3(tx.xy + tN.zy, abs(tN.x) * sign(tN.x)).zyx, wy = vec3(ty.xy + tN.xz, tN.y).xzy, wz = vec3(tz.xy + tN.xy, tN.z);
@@ -151,8 +153,8 @@ const TRI_NORMAL = `{ vec2 tx = (nX.xy * 2.0 - 1.0) * gNrmS, ty = (nY.xy * 2.0 -
 // sun shadow term x (1 - gsh)
 const SUN_SHADOW = THREE.ShaderChunk.lights_fragment_begin.replace('directionalLightShadow.shadowIntensity', 'directionalLightShadow.shadowIntensity * (1.0 - vGsh)');
 /** Wet ground knobs shared by every ground material: gWet (0 on LOW graphics: no wet patches / puddles / wet roughness),
- *  gSky (sky light colour x intensity, renderer _light). */
-export const GROUND_WET = { gWet: { value: 1 }, gSky: { value: new THREE.Color(0, 0, 0) } };
+ *  gSky (sky light colour x intensity, renderer _light), gDet (0 on tiers without `detail`: no normal-map / detail-layer reads). */
+export const GROUND_WET = { gWet: { value: 1 }, gSky: { value: new THREE.Color(0, 0, 0) }, gDet: { value: 1 } };
 /** Ground material (MeshStandard, metalness 0): textures of class a + class b (T[c] = {c: colour, n: normal xy + roughness}),
  *  uv in world metres (attribute guv) x 1 / tile metres (sa, sb). Vertex attributes: gcA / gcB = tint x shade per class, gw =
  *  (B weight, roughness scale), gsh (front faces only, unset = 0) = how far the sun shadow is faded out. One shader program for every ground material. */

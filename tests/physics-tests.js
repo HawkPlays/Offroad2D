@@ -1119,6 +1119,30 @@ const LINT_DATA = { manifest: MANIFEST, fallback: FALLBACK_MANIFEST, levels: LEV
 test('lint: manifest mirror, trucks, strings, every MANIFEST level (tools/level-lint.js)', ['content', 'lint'], check => {
   for (const r of LINT.lintAll(LINT_DATA)) check(`${r.scope}: ${r.rule}`, r.ok, r.detail);
 });
+const GLAUTO = await import('../engine/gl-auto.js'), STUT = await import('../engine/stutter.js');
+test('gl auto: steps down on sustained lag (two when far over), never flaps, ceiling + memory relax, 30 fps last resort; stutter columns', ['render', 'lint'], check => {
+  const P = TUNING.render.gl.auto, top = P.steps.length - 1, feed = (A, ms, s) => { const ch = []; for (let i = 0; i < Math.round(s * 1000 / ms); i++) { const d = A.tick(ms); if (d) ch.push([d, A.step, A.cap]); } return ch; };
+  check('ladder cheapest first, ends at med 1.5', P.steps[0][0] === 'low' && P.steps[top][0] === 'med' && P.steps[top][1] === 1.5, JSON.stringify(P.steps));
+  for (const k of ['low', 'med', 'high']) check(`tier ${k} has every knob`, ['dpr', 'shadow', 'env', 'stoch', 'detail', 'wet', 'river', 'props', 'dust'].every(n => n in TUNING.render.gl.tiers[k]));
+  let A = GLAUTO.createGlAuto(P);
+  check('steady 60 fps: no step in 60 s', feed(A, 16.7, 60).length === 0 && A.step === top);
+  A = GLAUTO.createGlAuto(P); const c1 = feed(A, 16.7, 3).concat(feed(A, 21, 20));
+  check('~48 fps: one step at a time, first within 8 s of lag', c1.length >= 1 && c1[0][1] === top - 1, JSON.stringify(c1));
+  A = GLAUTO.createGlAuto(P); feed(A, 16.7, 3); const c2 = feed(A, 33.4, 12);
+  check('30 fps from 60: two steps at once', c2.length >= 1 && c2[0][1] === top - 2, JSON.stringify(c2));
+  A = GLAUTO.createGlAuto(P); feed(A, 16.7, 3); feed(A, 21, 8); const st = A.step, ce = A.ceil; const c3 = feed(A, 16.7, 60);
+  check('recovers below the ceiling only, never above it (no flapping)', A.step <= ce && ce === st && c3.every(c => c[0] > 0), `step ${A.step} ceil ${ce} ${JSON.stringify(c3)}`);
+  A = GLAUTO.createGlAuto(P); feed(A, 16.7, 3); feed(A, 40, 120);
+  check('below step 0: 30 fps cap', A.step === 0 && A.cap === 30, `${A.step} ${A.cap}`);
+  const m = A.mem(); let B = GLAUTO.createGlAuto(P, m); check('memory: next launch starts at the saved step', B.step === 0 && B.cap === 30);
+  for (let i = 0; i < P.relax; i++) B = GLAUTO.createGlAuto(P, B.mem());
+  check('memory relax: the cap is undone after `relax` launches', B.cap === 0, JSON.stringify(B.mem()));
+  check('pauses (> 100 ms) are not frames', GLAUTO.createGlAuto(P).tick(500) === 0);
+  const S = STUT.createStutter(); S.on = true; S.pin(); S.begin(0, 2); S.end({ now: 10, end: 5, physMs: 1, drawMs: 1, scene: 'run' });
+  S.begin(50, 55); S.sys.hud = 2; S.sys.gl = 0.5; S.end({ now: 50, end: 70, steps: 4, physMs: 3, drawMs: 4, scene: 'run' });
+  const r = S.pinned[0]; check('stutter: late = vsync -> callback, work from the callback, other = work - phys - draw - glue keys, run start pinned',
+    r && r.late === 5 && r.work === 15 && r.other === 6 && r.sys[STUT.SYS.indexOf('hud')] === 2 && S.rows.length === 0, JSON.stringify(r));
+});
 const FS_ = await import('node:fs');
 test('lint: every sfx file named in engine/audio.js exists (sfx/<category>/...)', ['content', 'lint'], check => {
   const src = FS_.readFileSync(new URL('../engine/audio.js', import.meta.url), 'utf8');

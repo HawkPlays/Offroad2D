@@ -106,6 +106,21 @@ export const TUNING = {
       wet: { slick: 0.42, ford: 0.5, mud: 0.6, clay: 0.75 }, berm: 0.86,
       faceK: 0.64, lipK: 0.4, lipH: 0.07, faceFade: 4.5, faceDark: 0.3, faceSun: 0.8, boulderJit: 0.035, seatIn: 0.02, blobRock: 0.55, blobTruck: 0.62,
       shadow: { map: 1024, span: 9, bias: -0.0004, normalBias: 0.025 },
+      reseat: { still: 8, perFrame: 2 },   // rock strip / boulder re-seat after a move: once still this many frames, at most perFrame per draw (renderer-gl _reseatOK)
+      // graphics tiers (MENU -> GRAPHICS low / med / high; AUTO walks `auto.steps`): dpr = canvas scale cap (x CSS px, never above
+      // the screen's), shadow = sun shadow map px (0 = no sun shadow: contact blobs only), env = rim env map (PMREM), stoch = hex
+      // ground tiling + macro term, detail = ground / steep / boulder normal maps + the boulder detail layer (0: colour only, mid
+      // roughness), wet = wet mud patches + puddles, river = gorge river pack, props = full trail-edge dressing + grass sway
+      // (0: the lowShare core, still), dust = dust stirred by the truck's wake. docs/renderer-gl.md "Graphics tiers".
+      tiers: {
+        low: { dpr: 1, shadow: 0, env: 0, stoch: 0, detail: 0, wet: 0, river: 0, props: 0, dust: 0 },
+        med: { dpr: 1.5, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
+        high: { dpr: 2, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
+      },
+      // AUTO (engine/gl-auto.js): [tier, dpr] cheapest first, starts at the top (or the device's saved step); windows of `win`
+      // frames, lag / smooth / worse = mean interval ratios to the draw interval, cool / warm s, relax launches
+      auto: { steps: [['low', 1], ['med', 1], ['med', 1.25], ['med', 1.5]], win: 60, lag: 1.06, smooth: 1.025, worse: 1.6, downAfter: 2, upAfter: 10,
+        cool: 4, warm: 2.5, relax: 3, minHz: 55 },
       // parallax layers far -> near: [parallax, top, height (fractions of the view height), haze at the top, haze at the foot,
       // foot darkening]; near bushes: small for their depth (a ~1.5 m bush 40+ m back), foot sinks into shade
       layers: [[0.03, 0.06, 0.40, 0.16, 0.5], [0.07, 0.17, 0.34, 0.1, 0.42], [0.14, 0.33, 0.16, 0.02, 0.12, 0.35]],

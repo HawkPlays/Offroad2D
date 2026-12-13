@@ -11,7 +11,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 - `QUALITY` tiers {dpr cap low 1/med 1.5/high 2, detail, fx cap 70/130/180}.
 - AUTO `_autoTick`: 60-frame windows vs ref = lowest median clamped to [1/60, 1/`minHz` 55] s. The 16.7 ms floor matters: glue draws ≤ 60 fps, so on 90/120 Hz screens the raw lowest median was the vsync interval and every window read 'lagging' (stuck on LOW).
 - 2 lagging windows (mean > 1.06× refresh) = one `NOTCHES` step down + that notch becomes the ceiling; 10 smooth windows = step up below it; 4 s cooldown; gaps > 100 ms ignored.
-- Memory `o2d.gfx2` {dpr, ceil, lite, cap, age} (`autoMemory`/`onAutoMemory`); every `relax` 3 launches without a step down undoes one step (cap → lite → ceiling). At 1× it sheds detail once (`q.lite`: fx 70, thinned flora; manual LOW = lite), then `q.cap` 30 fps. Mid-run = resolution/detail only.
+- (Canvas renderer. GL tiers + AUTO: renderer-gl-perf.md, memory in `o2d.gfx2.gl`.) Memory `o2d.gfx2` {dpr, ceil, lite, cap, age} (`autoMemory`/`onAutoMemory`); every `relax` 3 launches without a step down undoes one step (cap → lite → ceiling). At 1× it sheds detail once (`q.lite`: fx 70, thinned flora; manual LOW = lite), then `q.cap` 30 fps. Mid-run = resolution/detail only.
 - Logs `[auto]` per window (first 12 + bad ones); `renderer.autoLog` last 40.
 - Hot paths: batched paths (one fill per colour), no per-frame garbage (typed hull buffers, `groundY` binary search, `_slabDetail` bitmask), per-slab profile `g.pb`, cached sky gradients `_skyG`. No per-frame gradients/shadowBlur/filters in lights.
 

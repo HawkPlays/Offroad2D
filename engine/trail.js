@@ -175,6 +175,18 @@ function golden(T, E, x, z, zq, lo, hi, a, hw, rs, rv, tilt) {
 export function edgeEnv(T, E, x, z, zq = z, hw = 0, rs = 0, tilt = 0, arg = ENV, rv = rs) {
   arg.u = 0;
   if (!tilt && Math.abs(z) + hw < T.edge && Math.abs(zq) + hw < (T.rim ?? 9)) return 0;
+  // whole section inside the berm foot (a tilted belly mid-trail): every term but −secLift(u) + u·tilt is exactly 0 for any x, z
+  // (berm smooth(≤ 0) = 0, lip 0 below lipZ − lipW, drop 0 inside the rim, edge types blend 0 into 0, no critical point within
+  // hw), so the search below returns the same numbers for any x, z: reuse the last result for the same section + tilt
+  const inner = Math.abs(z) + hw <= T.edge && Math.abs(zq) + hw <= T.edge && T.edge <= (T.lipZ ?? 99) - (T.lipW || 0.25) && T.edge <= (T.rim ?? 9);
+  const M = ENV_MEMO;
+  if (inner && M.T === T && M.hw === hw && M.rs === rs && M.rv === rv && M.tilt === tilt) { arg.u = M.u; return M.v; }
+  const v = edgeEnvSearch(T, E, x, z, zq, hw, rs, tilt, arg, rv);
+  if (inner) { M.T = T; M.hw = hw; M.rs = rs; M.rv = rv; M.tilt = tilt; M.v = v; M.u = arg.u; }
+  return v;
+}
+const ENV_MEMO = { T: null, hw: NaN, rs: NaN, rv: NaN, tilt: NaN, v: 0, u: 0 };
+function edgeEnvSearch(T, E, x, z, zq, hw, rs, tilt, arg, rv) {
   const a = hw - rs, rim = T.rim ?? 9, N = SEC_U.length, F = SEC_F;
   let best = -Infinity;
   // exact critical points: a lip crest under the section (a flat tread resting on the ridge top) and the rim corner under the tread
