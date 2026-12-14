@@ -117,6 +117,8 @@ export const TUNING = {
         med: { dpr: 1.5, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
         high: { dpr: 2, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
       },
+      warmBatch: 4, warmSliceMs: 24,                    // loading-screen warm-up: objects per first-draw step; ms of CPU chunks before yielding a frame
+      settle: { frames: 12, gapMs: 50, maxMs: 6000 },    // loading screen stays until this many showroom frames in a row came within gapMs
       // AUTO (engine/gl-auto.js, docs/renderer-gl-perf.md): [tier, dpr] cheapest first; starts at the device's saved step, else its
       // benchmark pick, else `start`; windows of `win` frames (trim = worst intervals dropped), lag / smooth / worse = trimmed-mean
       // ratios to the draw interval, capMed = median ratio of a "slow" window (capAfter s of them in a row at step 0 -> 30 fps cap, lifted

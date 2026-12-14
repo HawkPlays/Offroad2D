@@ -352,6 +352,8 @@
       'rollover': () => ({ icon: 'roll', tone: 'bad', label: 'rollover' }),
       'damage': e => (e.body + e.shock > 0.08 ? { icon: 'impact', badge: e.stalled ? 'stall' : null, tone: 'bad', label: e.stalled ? 'heavy impact · engine stalled' : 'heavy impact' } : null),
     };
+    // stutter log: HUD pop-ups are first-time DOM rasters too
+    for (const k of ['toast', 'hint']) { const f = hud[k]; hud[k] = (...a) => { if (a[0]) stut.note(`hud ${k} ${a[0].label || a[0].icon || ''}`); return f(...a); }; }
     // phone haptics per physics event (hud.haptic -> engine/haptics.js; kinds rank + cool down there)
     const HAPTIC = {
       'damage': e => e.stalled ? ['crashStall'] : e.body + e.shock > 0.08 ? ['crash', Math.min(1, (e.body + e.shock) * 4)] : null,
@@ -426,6 +428,9 @@
       const t0 = performance.now(), step = p => { o2dLoad.set(p); return new Promise(r => setTimeout(r, 30)); };
       const within = (pr, ms) => Promise.race([pr, new Promise(r => setTimeout(r, ms))]);
       const part = async f => { try { await f(); } catch (e) { console.warn('[warm-up]', e); } };
+      // one real frame between chunks of GPU work (the wheel is a compositor animation; the queue drains here)
+      const frameGap = () => new Promise(r => { const t = setTimeout(r, 100); requestAnimationFrame(() => { clearTimeout(t); setTimeout(r, 0); }); });
+      const drain = async it => { for (let t = performance.now(); ;) { const r = it.next(); if (r.done) return r.value; if (performance.now() - t > TUNING.render.gl.warmSliceMs) { await frameGap(); t = performance.now(); } } };
       const sel = menu.selection, V = id => loadEntry(manifest.vehicles, id, 'vehicles');
       await step(0.15);
       await part(async () => audio.preload(sel.vehicle, await V(sel.vehicle)));
@@ -435,11 +440,15 @@
         await part(async () => {
           const lv = await loadEntry(manifest.levels, sel.level, 'levels'), c = await V(sel.vehicle), ph = new PhysicsWorld(lv), tmp = new Vehicle(ph, c, lv.spawn);
           const tl = performance.now();
-          renderer.setLevel({ ...ph.getStatic(), key: sel.level, logDefs: lv.logs || [], bridges: lv.bridges || [] });   // kept (parked by the showroom) for PLAY
+          await drain(renderer.levelSteps({ ...ph.getStatic(), key: sel.level, logDefs: lv.logs || [], bridges: lv.bridges || [] }));   // kept (parked by the showroom) for PLAY
+          await frameGap();
           renderer.setVehicle({ ...tmp.getShape(), paint: c.paint, look: c.look });
-          renderer.prewarm(settledDyn(lv, sel.level));               // settled poses (cached for the run)
-          // AUTO, first launch on this device only: GPU benchmark of this real scene (behind the loading screen) -> start step
-          if (renderer.needsBench) { await step(0.6); renderer.bench({ vehicle: tmp.getState(), dyn: ph.getDynamic(), cam: '2.5D', info: {} }); }
+          await frameGap();
+          const dynW = settledDyn(lv, sel.level);                    // settled poses (cached for the run)
+          await frameGap();
+          await drain(renderer.prewarmSteps(dynW, true));
+          // first launch on this device only (any graphics mode): GPU benchmark of this real scene -> AUTO's start step
+          if (renderer.needsBench) { await step(0.6); await drain(renderer.benchSteps({ vehicle: tmp.getState(), dyn: ph.getDynamic(), cam: '2.5D', info: {} })); }
           tmp.destroy(); { const lm = renderer.loadMs || {}, P = lm.prewarm || {}; stut.load(`warm-up level ${sel.level} ${Math.round(performance.now() - tl)}: gl level ${lm.level ? lm.level.ms : '?'}, prewarm ${P.ms} (logs ${P.logs}, compile ${P.compile}, draw ${P.draw}, env ${P.env})${renderer.needsBench === false && stut.info.bench ? ', ' + stut.info.bench : ''}`); }
         });
         await step(0.65);
@@ -453,7 +462,10 @@
       const S = audio.samples; for (let t = 0; t < 60 && S.loaded.length + S.failed.length < S.total; t++) await new Promise(r => setTimeout(r, 100));
       await step(0.97);
       await part(() => preview(menu.selection));
-      await new Promise(r => setTimeout(r, 120));                   // the showroom has drawn
+      // the loading screen stays until the showroom behind it draws smoothly (first full-size draws, GPU work still queued)
+      for (let ok = 0, t = performance.now(), end = t + TUNING.render.gl.settle.maxMs; ok < TUNING.render.gl.settle.frames && t < end;) {
+        await frameGap(); const n = performance.now(); ok = n - t < TUNING.render.gl.settle.gapMs ? ok + 1 : 0; t = n;
+      }
       stut.note(`warm-up ${Math.round(performance.now() - t0)} ms`); console.log(`[warm-up] ${Math.round(performance.now() - t0)} ms, samples ${S.loaded.length}/${S.total}`);
     }
     warmUp().catch(e => console.warn('[warm-up]', e)).finally(() => { if (!shown) preview(menu.selection); o2dLoad.done(); });
@@ -557,6 +569,7 @@
       const steps = failed && failed.shown ? 0 : phys.step(dt);    // fixed 1/120 s steps (2 world sub-steps each), frame dt clamped (frozen behind LEVEL FAILED)
       physLog(FS.physMs = performance.now() - pt0); FS.steps = steps;   // physics ms per frame (budget PHYS_BUDGET 4 ms)
       for (const e of phys.events.splice(0)) {
+        if (e.type !== 'impact') stut.note(`event ${e.type}`);
         if (e.type === 'fell-off' && !failed && !finished) failed = { at: phys.time, x: e.x, side: e.side, shown: false };
         if (e.type === 'bridge-break') broke = { y: e.y, x: e.x };
         const t = TOAST[e.type] && TOAST[e.type](e); if (t) hud.toast(t);

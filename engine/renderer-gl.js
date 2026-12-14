@@ -496,17 +496,24 @@ export class RendererGL {
   /** Pre-warm (level load, and again when the art arrives): compile every program, upload every texture, and draw the whole
    *  level + truck + particle pools + backdrop once into a 64² target through a camera spanning the level, so no shader, texture
    *  or mesh buffer is first met mid-drive (stutter log: first-use events). Returns the program count. */
-  prewarm(dyn) {
+  prewarm(dyn) { const it = this.prewarmSteps(dyn); for (;;) { const r = it.next(); if (r.done) return r.value; } }
+  /** prewarm in pieces: `split` (loading screen) = logs one by one, a texture per step and the first draw a few objects at a
+   *  time, each yield = one frame for the glue; else the whole level in one draw. */
+  *prewarmSteps(dyn, split = false) {
     const t0 = performance.now();
+    if (split && dyn && this.terrain) for (let i = 1; i < (dyn.logs || []).length; i++) { this._logs(dyn.logs.slice(0, i)); yield; }
     if (dyn && this.terrain) { this._logs(dyn.logs || []); this._planks(dyn.planks || []); this._dynWarm = dyn; }   // logs / stones / decks built now, not in the first frame
     else if (this._dynWarm && this.terrain) { this._logs(this._dynWarm.logs || []); this._planks(this._dynWarm.planks || []); }
     const gl = this.gl; if (!gl || !this.terrain) return 0;
+    if (this.stutter) { this._traceDraws(); this._drawLog = false; }
     const tLogs = performance.now() - t0;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const g of this.terrain.ground) for (const p of g.base) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
     if (!(x1 > x0)) return 0;
     const cam = new THREE.OrthographicCamera(x0 - 5, x1 + 5, y1 + 12, y0 - 12, -200, 200); cam.position.set(0, 0, 100); cam.updateMatrixWorld(true);
-    const tt = performance.now(); if (this.art) for (const k in this.art.T) gl.initTexture(this.art.T[k]); const tTex = performance.now() - tt;
+    let tTex = 0;
+    if (this.art) for (const k in this.art.T) { const tt = performance.now(); gl.initTexture(this.art.T[k]); tTex += performance.now() - tt; if (split) yield; }
+    if (split) yield;
     // particle pools: one live particle each so their programs compile + draw
     this.dust.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, DUSTC, 0.01, 0.05); this.smoke.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
     this.flame.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
@@ -524,16 +531,28 @@ export class RendererGL {
     sun.target.position.set(mx, my, 0); sun.position.set(mx + sd.x * 300, my + sd.y * 300, sd.z * 300); sun.target.updateMatrixWorld(); sun.updateMatrixWorld();
     Object.assign(sc, { left: -hs, right: hs, top: hs, bottom: -hs, near: 1, far: 700 }); sc.updateProjectionMatrix();
     const td = performance.now(), prev = gl.getRenderTarget(), vp = gl.getViewport(new THREE.Vector4());
-    gl.setRenderTarget(null); gl.setViewport(0, 0, 64, 64); gl.clear(); gl.render(this.scene, cam);
+    // split: objects join the draw a few per step (their program links / buffer uploads land in that step), the rest sit on an
+    // unused layer (layers, not `visible`: a hidden parent would hide its children too)
+    const objs = []; if (split) this.scene.traverse(o => { if (o.isMesh || o.isPoints || o.isLine || o.isSprite) objs.push([o, o.layers.mask]); });
+    for (const [o] of objs) o.layers.set(31);
+    const PB = TUNING.render.gl.warmBatch;
+    for (let i = 0; ; i += PB) {
+      for (const [o, m] of objs.slice(i, i + PB)) o.layers.mask = m;
+      gl.setRenderTarget(null); gl.setViewport(0, 0, 64, 64); gl.clear(); gl.render(this.scene, cam);
+      if (i + PB >= objs.length) break;
+      this._finish(); gl.setRenderTarget(prev); gl.setViewport(vp); yield;
+    }
     if (this.bg) { this.bg.sky25(64, 64, this.ppm || 40, this.cam, 1); gl.render(this.bg.scene, this.bg.camera); }
     gl.setRenderTarget(prev); gl.setViewport(vp);
     [sc.left, sc.right, sc.top, sc.bottom, sc.near, sc.far] = keep; sc.updateProjectionMatrix();
     for (const o of hid) o.visible = false; for (const o of cul) o.frustumCulled = true;
-    const tDraw = performance.now() - td, te = performance.now();
+    const tDraw = performance.now() - td;
+    if (split) { this._finish(); yield; }
+    const te0 = performance.now();
     if (this.atmoName && (!this.q.T || this.q.T.env)) this._env(this.atmoName);   // rim env map (PMREM) of this atmosphere: built now, not in the first frame
     this.clearFx();
     this._np = gl.info.programs ? gl.info.programs.length : 0; this._gpuMark();
-    const ms = Math.round(performance.now() - t0), r = Math.round, P = this.loadMs.prewarm = { ms, logs: r(tLogs), tex: r(tTex), compile: r(tCompile), draw: r(tDraw), env: r(performance.now() - te) };
+    const ms = Math.round(performance.now() - t0), r = Math.round, P = this.loadMs.prewarm = { ms, logs: r(tLogs), tex: r(tTex), compile: r(tCompile), draw: r(tDraw), env: r(performance.now() - te0) };
     if (this.stutter) this.stutter.note(`gl prewarm ${this._np} programs ${ms} ms (logs ${P.logs}, tex ${P.tex}, compile ${P.compile}, draw ${P.draw}, env ${P.env})`);
     return this._np;
   }
@@ -555,29 +574,51 @@ export class RendererGL {
    *  read 2-5x slow), then each ladder step from the top down: 1 frame (re-tier), then `batches` x `frames` frames back to back
    *  + one readback each = the pipelined frame cost (CPU submit or GPU, whichever is slower); the best batch counts (stray
    *  stalls). Picks the first step within `budget` ms (step 0 if none, or when `maxMs` runs out). Saved; AUTO starts there. */
-  bench(frame) {
-    const A = this._auto; if (!A || !this.gl || !this.terrain) return null;
+  bench(frame) { const it = this.benchSteps(frame); for (;;) { const r = it.next(); if (r.done) return r.value; } }
+  /** bench in pieces (a yield between ladder steps). Also with a fixed graphics mode selected: a throwaway AUTO takes the
+   *  result (saved for when AUTO is picked), then the fixed tier is put back. */
+  *benchSteps(frame) {
+    if (!this.gl || !this.terrain) return null;
+    const fixed = this._auto ? null : { tier: this.q.tier, dpr: this.q.dpr };
+    const A = this._auto || (this._auto = createGlAuto(TUNING.render.gl.auto, this.autoMemory && this.autoMemory.gl2));
     const P = TUNING.render.gl.auto, S = P.steps, B = P.bench, gl = this.gl.getContext(), px = new Uint8Array(4), ms = [], t0 = performance.now();
     const W = this._dynWarm, f0 = { ...frame, dt: 0, dyn: W && frame.dyn ? { ...frame.dyn, logs: W.logs, planks: W.planks } : frame.dyn };   // settled poses: no re-seat at stray poses
     const fin = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), draw = () => this.draw(f0);
     this._tier(S[S.length - 1][0], S[S.length - 1][1]);
     for (let k = 0; k < B.warm; k++) { draw(); if (k % 4 === 3) fin(); }
     fin();
-    let pick = 0;
+    let pick = 0, waited = 0;
     for (let i = S.length - 1; i >= 0; i--) {
+      { const w = performance.now(); yield; waited += performance.now() - w; }
       this._tier(S[i][0], S[i][1]); draw(); fin();
       let best = Infinity;
       for (let b = 0; b < B.batches; b++) { const t = performance.now(); for (let k = 0; k < B.frames; k++) draw(); fin(); best = Math.min(best, (performance.now() - t) / B.frames); }
       ms[i] = +best.toFixed(1);
       if (best <= B.budget) { pick = i; break; }
-      if (performance.now() - t0 > B.maxMs) { pick = Math.max(0, i - 1); break; }
+      if (performance.now() - t0 - waited > B.maxMs) { pick = Math.max(0, i - 1); break; }
     }
     A.bench = { pick, ms, v: 2 }; A.step = pick; A.ceil = Math.min(S.length - 1, pick + 1); A.cap = A.lock ? 30 : 0;
-    this._autoSave(); this._autoApply();
+    this._autoSave();
+    if (fixed) { this._auto = null; this.q.cap = 0; this._tier(fixed.tier, fixed.dpr); } else this._autoApply();
     const tot = Math.round(performance.now() - t0), txt = `bench ${ms.map((m, i) => m == null ? '' : `${S[i][0][0]}${S[i][1]} ${m}`).filter(Boolean).reverse().join(', ')} -> step ${pick} (${tot} ms)`;
     if (this.stutter) { this.stutter.note(txt); this.stutter.info.bench = txt; }
     console.log('[auto] ' + txt);
     return A.bench;
+  }
+  /** Wait for the GPU (1-px readback): chunked warm-up work does not pile up behind a frame. */
+  _finish() { const gl = this.gl.getContext(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, this._px || (this._px = new Uint8Array(4))); }
+  /** Stutter log: every object + material's FIRST draw (main and shadow pass) and every texture re-upload, noted in the frame it
+   *  happens (renderer.info counters only see new programs / textures / geometries). Draws before `_drawLog` only mark. */
+  _traceDraws() {
+    const gl = this.gl; if (!gl || this._traced || !gl.renderBufferDirect) return; this._traced = true;
+    const seen = new WeakMap(), vers = new WeakMap(), draw = gl.renderBufferDirect;
+    const name = (o, m) => `${o.name || (o.userData && o.userData.kind) || (o.parent && o.parent.name) || o.type}/${m.name || m.type}${m.transparent ? ' t' : ''}`;
+    gl.renderBufferDirect = (cam, scene, geo, m, o, group) => {
+      let S = seen.get(o); if (!S) seen.set(o, S = new Set());
+      if (!S.has(m)) { S.add(m); if (this._drawLog && this.stutter) this.stutter.note(`first draw ${name(o, m)}${m.isMeshDepthMaterial || m.isMeshDistanceMaterial ? ' (shadow)' : ''} ${geo.attributes.position ? geo.attributes.position.count : 0}v`); }
+      const t = m.map; if (t) { const v = vers.get(t); if (v !== t.version) { vers.set(t, t.version); if (v !== undefined && this._drawLog && this.stutter) this.stutter.note(`reupload ${name(o, m)}`); } }
+      return draw.call(gl, cam, scene, geo, m, o, group);
+    };
   }
   /** GPU resources now (programs, textures, geometries): the baseline for the "after prewarm" log in draw(). */
   _gpuMark() { const I = this.gl && this.gl.info; if (I) this._gpuN = { p: I.programs ? I.programs.length : 0, t: I.memory.textures, g: I.memory.geometries }; }
@@ -612,7 +653,7 @@ export class RendererGL {
   /** Stutter log header: AUTO memory + its last windows. */
   autoInfo() { const A = this._auto; return A ? `auto ${JSON.stringify(A.mem())}\nauto windows:\n  ${A.log.slice(-12).join('\n  ')}` : `gfx ${this.q.mode}`; }
   /** AUTO without a benchmark yet on this device (glue: run bench() once, behind the loading screen). */
-  get needsBench() { return !!(this._auto && !this._auto.bench && this.gl); }
+  get needsBench() { const m = this._auto || (this.autoMemory && this.autoMemory.gl2); return !!(this.gl && !(m && m.bench)); }
   /** AUTO: one run frame (not the showroom, not dt 0): the interval since the last one; a step change re-tiers before this draw. */
   _autoTick() {
     const A = this._auto, now = performance.now(), dt = this._autoLast ? now - this._autoLast : 0; this._autoLast = now;
@@ -716,7 +757,9 @@ export class RendererGL {
   /** Level build (or reuse). level.key (glue: the level id) names a built scene: the same key again (REPLAY, restart, respawn
    *  after a finish) keeps the built scene and only resets its run state (ruts, moved logs, fx, wet look, camera); the showroom
    *  (level.showroom) parks the built level aside, so PLAY on the same level after the menu restores it (no rebuild). */
-  setLevel(level) {
+  setLevel(level) { for (const _ of this.levelSteps(level)); }
+  /** setLevel in pieces (the loading screen's warm-up yields a frame between them; setLevel runs them in one go). */
+  *levelSteps(level) {
     this.loadMs = {};
     const t0 = performance.now(), key = level.key && !level.showroom ? level.key + (this.art ? '|art' : '') : null;
     if (key && this.level && this._lvKey === key) { this._levelReset(); this.loadMs.level = { ms: Math.round(performance.now() - t0), reuse: 'kept' }; return; }
@@ -771,13 +814,14 @@ export class RendererGL {
         const i0 = cs[k], i1 = cs[k + 1];
         if (i1 <= i0) continue;
         const blend = bs && arc[i0] < bs - 1e-6 ? { side: -1, h: prev, bw: bs } : be && arc[i1] > L - be + 1e-6 ? { side: 1, h: next, bw: be } : null;
-        this.chunks.push(this._chunk(g, i0, i1, blend));
+        this.chunks.push(this._chunk(g, i0, i1, blend)); yield;
       }
     }
     for (const c of this.chunks) { this.world.add(c.mesh, c.fmesh); c.mesh.receiveShadow = c.fmesh.receiveShadow = true; }
     this.props = SRL ? null : new EdgeProps(this).build(level, this.art && this.art.T.props, this.art ? this.art.man.props : this._propsMan);   // trail-edge dressing (visual only)
     if (this.props) { this.props.setLow(!!(this.q && this.q.T && !this.q.T.props)); this.world.add(this.props.group); }
-    this._bridges(level);
+    yield;
+    this._bridges(level); yield;
     this._anchors(level);
     this._polygons(level);
     this._sceneLevel(level); this._riverQ();
@@ -1724,6 +1768,7 @@ export class RendererGL {
     if (!SR) this._sceneTick(v, dt);
     this._mark('scene');
     if (this.gl) {
+      if (this.stutter) { this._traceDraws(); this._drawLog = !SR && frame.dt > 0; }
       this.gl.clear();
       this.gl.render(this.bg.scene, this.bg.camera);
       this.gl.clearDepth();
