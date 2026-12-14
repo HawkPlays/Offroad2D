@@ -36,20 +36,36 @@ So LOW at dpr 1 costs ~47 % of MED at 1.5 (an A07 at ~30 fps on MED lands near 6
 A tier switch re-sizes the canvas; switching shadows on / off changes every lit program (a one-off compile hitch, logged as `shader +N`).
 
 ## AUTO (`engine/gl-auto.js`, `TUNING.render.gl.auto`)
-- Ladder `steps` [tier, dpr], cheapest first: low@1, med@1, med@1.25, med@1.5 (AUTO never goes above med@1.5; HIGH is a manual pick).
-- Measures run frames only (`draw` with dt > 0, not the showroom): intervals in windows of 60; gaps > 100 ms (pauses, loads) skipped.
-- Window BAD: mean > ref x 1.06; GOOD: mean <= ref x 1.025 (ref = lowest window median, clamped to [16.7, 1000/55] ms; 33.3 when capped).
-- 2 bad windows in a row -> one step down (two when the mean > ref x 1.6); the failed step becomes the ceiling. 10 good windows -> one step up, never above the ceiling. 4 s cool-down between steps, 2.5 s of learning after one. Below step 0: 30 fps cap (`frameCap`). No flapping: a failed step is not retried this launch.
-- Memory: `o2d.gfx2.gl` {step, ceil, cap, age} (glue localStorage, shared key with the canvas renderer's own fields); the next launch starts there; every 3 launches without a step down undo one step (cap, then one ceiling step).
-- Logs: console `[auto] step DOWN -> n`, stutter event `auto down -> n`, `A.log` (last 40 windows), perf rows' `gfx` column (`a3` = AUTO step 3, `c` = capped, `l` / `m` / `h` = manual).
-- Why AUTO never stepped down before (A07 log, 30 fps on AUTO): the GL renderer had no AUTO stepping at all (auto = a fixed min(DPR, 1.5)).
+- Ladder `steps` [tier, dpr], cheapest first: low@0.75, low@0.85, low@1, med@1, med@1.25, med@1.5 (HIGH is a manual pick only).
+- Start: the device's saved step, else its benchmark pick, else `start` (low@1). Never the top on an unknown device.
+- Benchmark (`RendererGL.bench`, glue warm-up behind the loading screen, first launch per device only, ~0.5 s S23U / ≤ 1.8 s): the selected level's real scene at the spawn view, full size. 12 frames at the top step first (shader variants + GPU clocks: a cold GPU read 2-5x slow), then top-down per step: 1 re-tier frame, 3 batches x 5 frames back to back + one 1-px readback; best batch = ms / frame (pipelined: CPU submit or GPU, the slower). Pick = first step ≤ `budget` 14 ms; ceiling = pick + 1. S23U: med@1.5 11.4 ms -> top.
+- Windows of `win` 30 frames (0.5 s), measured on run frames only (dt > 0, not the showroom; gaps > 100 ms skipped). Trimmed mean (2 worst dropped: one GC / upload hitch is not a trend). BAD: > ref x 1.06, GOOD: ≤ ref x 1.025; ref = lowest window median clamped to [16.7, 1000/55] ms (33.3 while capped).
+- Down fast: 1 bad window -> one step, two when > ref x 1.6; 1 s between steps down; the failed step becomes the ceiling. Up slowly: 24 good windows (12 s) -> one step, never above the ceiling. The first 0.6 s after a step / run start only learn (`hold()` in warmFrames).
+- 30 fps cap (`c` in the log's gfx column): only at step 0, only when windows whose MEDIAN misses vsync by > 12 % (most frames late, not a few hitches) last 3 s in a row. Lifted for a 60 fps retry after 20 s (40, 80, 160 after failed retries).
+- CPU lock (`lock`): the glue feeds each run frame's CPU ms as a 60 fps frame (`cpu60` = physics ms per step x 2 + the rest of the frame's JS). Median > 13 ms for 5 s -> 30 fps for good on this device (saved, never retried or relaxed); the graphics steps still adapt under the cap.
+- Memory: `o2d.gfx2.gl2` {step, ceil, cap, age, lock, bench} (the older `gl` field is dropped: every device benchmarks once after this update); every 3 launches without a step down undo one step (cap, then one ceiling step); lock + bench stay.
+- Logs: stutter header `bench …` + `auto {mem}` + the last 12 windows (med / mean / ref / cpu / bad / good / slow); events `auto down -> n (window)`; perf rows' `gfx` (`a3` = step 3, `c` = capped, `l` / `m` / `h` = manual).
+- Why A07 log 2026-12-14 capped at 57.6 s (`a0c`): the old rule capped after two 1 s windows whose MEAN was > 6 % over 16.7 ms, and never retried. At a0 the `late` column was already 18-23 ms (the GPU one frame behind: GPU-bound at the limit), so one 83 ms hitch window + one more tipped it. Work stayed 6-12 ms (not CPU). `late` grew 2 -> 19 ms over 25 s at the same or a lighter tier (a1 at 24 s, a0 at 37 s): the GPU got slower with time, which points to thermal throttling (GPU clocks), not the scene. The new ladder goes below x1 before any cap.
 
 ## Showroom on LOW
 Start-screen 3D showroom on LOW (or AUTO at step 0): once the parked rig has been still 1.2 s (`SR_STILL`), no sim and no draw (the canvas keeps its last frame); a truck pick / parade / resize / menu open wakes it. The GL showroom level (`level.showroom`) builds no ground chunks / edge props / compile: the world is hidden there.
 
-## Prewarm + run-start warm frames
-- `prewarm(dyn)` (level load + art arrival): logs / stones / decks built, every texture `initTexture`d, the whole level + rig + particle pools + backdrop compiled and drawn into a 64² target through a camera spanning the level, with everything hidden made visible for it (winch rope, contact blobs, flags: their programs + shadow-depth variants), + the atmosphere's rim env map (PMREM).
-- `warmFrames(frame, 3)` (glue `start()`, behind the menu / at a respawn): 3 real frames at full size with dt 0, each GPU-finished (1-px readback): the full-size shadow pass, env map, first presents. Stutter event `warm frames 3 N ms`.
+## Prewarm, warm frames, kept scenes, loads
+- `prewarm(dyn)` (level load + art arrival): logs / stones / decks built at the settled poses, every texture `initTexture`d, particle pools spawned, everything hidden shown and frustum culling off, `compile`, then one draw of the whole level into a 64² corner of the REAL canvas framebuffer (not a render target: the A07 still stalled 800 ms at the first sight of an object after a 64² RT prewarm; GPU drivers build per-target pipelines / variants), with the sun shadow box widened over the whole level (every caster's depth pass), + the rim env map (PMREM).
+- `warmFrames(frame, n)` (glue `start()`: 2, 1 for a kept scene): real full-size frames at dt 0, GPU-finished; then the spotter inset drawn once at full strength and cleared (its first fade-in was a 29 ms draw + 132 / 203 ms GPU stalls at 122 s in the A07 log); AUTO `hold()`.
+- After the prewarm every frame logs `shader +N` (program compiled), `upload tex +N geo +N` (texture / geometry first used: reseats too) in the stutter events.
+- Spotter overlay: the full-screen 2D canvas is only cleared when the spotter drew last frame (faded out = no raster each frame).
+- Kept scenes (`setLevel({key})`, glue key = level id): the same key again (REPLAY, restart, broken-bridge restart) keeps the scene and resets run state (`_levelReset`: ruts gone + rutted chunks re-shaped, logs moved by the run rebuilt at the settled poses, fx, wet look, ripples, spotter, camera). The showroom parks the level (`_park`: world children + `LEVEL_FIELDS`), PLAY on the same level restores it (`_unpark`); another level drops it. Programs / textures stay alive (materials are never disposed).
+- Load lines (stutter `loads (ms)`): PLAY / REPLAY / MENU / warm-up: fetch, phys, level, rig, settle, prewarm (logs, tex, compile, draw, env), audio, warm, total to the first frame.
+
+| load (ms to first frame) | S23U | S23U CPU x5 | S23U CPU x8 |
+|---|---|---|---|
+| PLAY (level parked by the menu) | 116-231 | 327-584 | 616-966 |
+| REPLAY | 90-127 | 359 | 762 |
+| MENU | 24-39 | 141 | 261 |
+| PLAY another level (full build, HIGH) | 1000-1350 | - | - |
+
+A full build is mostly `setLevel` (chunks, props: ~300 ms S23U), log / boulder meshes (~375-500 ms) and the prewarm draw (~400 ms at HIGH: first GPU upload of every buffer). The warm-up (loading screen) builds the selected level once, so the first PLAY is a kept-scene load.
 
 ## Stutter log (`engine/stutter.js`, with the FPS overlay)
 - Slow frames (rAF gap > 25 ms), ≤ 300 in a ring + the first 40 of each run (`pin()` at `start()`: 10 s) kept apart, so level-start hitches survive.
@@ -66,4 +82,4 @@ Start-screen 3D showroom on LOW (or AUTO at step 0): once the parked rig has bee
 ## Physics (A04: ~4.5 ms per 1/120 s step)
 - Exact caches only (determinism hash unchanged on L01 / L02 / L03 / L05): lanes-walls.md "Exact caches". Straight running: the edge-envelope search drops from ~19 % of a step to ~1 %; steering along an edge it still costs ~20 %.
 - Profile of a step (node, L01, steering along the edges): edge envelope 19-22 %, planck solver ~15 %, broadphase ~8 %, laneOffset 4-6 %, `_laneFill` 4 %, GC 2-5 %.
-- Minimum spec: the physics rate is fixed (120 Hz, 2 world sub-steps), so a device needs ~4 steps per 30 fps frame: the A04 (~18 ms physics at 30 fps) leaves ~15 ms for LOW rendering + glue: 30 fps (AUTO's cap) is its ceiling, not 60.
+- Minimum spec (2026-12-14): 60 fps needs the CPU part of a frame (2 physics steps + glue + draw JS) under ~13 ms; AUTO measures it (`cpu60`) and locks 30 fps for good below that. A04-class (~4.5 ms per step: ~9 ms physics alone per 60 fps frame + draw) = locked 30 fps at LOW. A07-class (CPU fine, GPU-bound) = 60 fps at low@0.75-1 / med@1, 30 only on a sustained GPU drop (thermal) with retries. Anything slower than an A04 is below the minimum spec.

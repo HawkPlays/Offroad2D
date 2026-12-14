@@ -15,12 +15,14 @@ export function createStutter(o = {}) {
   const slowMs = o.slowMs ?? 25, max = o.max ?? 300, maxPerf = o.maxPerf ?? 240, pinMs = o.pinMs ?? 10000, pinMax = o.pinMax ?? 40;
   const mem = () => (typeof performance !== 'undefined' && performance.memory ? performance.memory.usedJSHeapSize : 0);
   const S = {
-    slowMs, rows: [], pinned: [], perfs: [], events: [], seen: new Set(), n: 0, frames: 0, last: 0, t0: 0, info: o.info || {}, pinT: -1,
+    slowMs, rows: [], pinned: [], perfs: [], loads: [], events: [], seen: new Set(), n: 0, frames: 0, last: 0, t0: 0, info: o.info || {}, pinT: -1,
     /** Per-frame system ms (glue + renderer add to it; zeroed by end()). */
     sys: Object.fromEntries(SYS.map(k => [k, 0])),
     acc: { n: 0, late: 0, work: 0, phys: 0, draw: 0, other: 0 }, heap: 0, late: 0,
     /** Event during the current frame (tag text). */
     note(tag) { if (S.events.length < 40) S.events.push(tag); },
+    /** Load breakdown line (PLAY / REPLAY / MENU / warm-up: where the time went); the last 12 are kept. */
+    load(line) { if (S.loads.length >= 12) S.loads.shift(); S.loads.push(line); S.note(line); },
     /** First use of kind:name (noted once per session). */
     first(kind, name) { const k = kind + ':' + name; if (S.seen.has(k)) return false; S.seen.add(k); S.note('first ' + k); return true; },
     /** Run start: the slow frames of the next pinMs are kept apart (never pushed out of the ring). */
@@ -57,13 +59,14 @@ export function createStutter(o = {}) {
     skip() { S.last = 0; S.events.length = 0; },
     text() {
       const I = S.info, head = [`O2D stutter log  ${new Date().toISOString()}`, `ua ${I.ua || ''}`, `renderer ${I.renderer || ''}  dpr ${I.dpr || ''}  level ${I.level || ''}  truck ${I.truck || ''}  atmo ${I.atmo || ''}  gfx ${I.gfx || ''}`,
-        `frames ${S.frames}  slow (> ${slowMs} ms) ${S.n}  kept ${S.rows.length} + run start ${S.pinned.length}`];
+        `frames ${S.frames}  slow (> ${slowMs} ms) ${S.n}  kept ${S.rows.length} + run start ${S.pinned.length}`, ...(I.bench ? [I.bench] : []), ...(I.auto ? [I.auto] : []),
+        ...(S.loads.length ? ['loads (ms)', ...S.loads] : [])];
       const cols = `t_s gap_ms late_ms work_ms steps phys_ms draw_ms ${SYS.join(' ')} other gc_mb contacts scene | events`;
       const line = r => `${r.t} ${r.gap} ${r.late} ${r.work} ${r.steps} ${r.phys} ${r.draw} ${r.sys.join(' ')} ${r.other} ${r.gc} ${r.contacts} ${r.scene} | ${r.ev.join('; ')}`;
       return head.concat(S.pinned.length ? ['run start (first slow frames)', cols, ...S.pinned.map(line), 'later'] : [], cols, S.rows.map(line),
         't_s fps avg_ms worst_ms scale draw_calls tris late work phys draw other gfx', S.perfs).join('\n');
     },
-    clear() { S.rows.length = 0; S.pinned.length = 0; S.perfs.length = 0; S.n = 0; S.frames = 0; },
+    clear() { S.loads.length = 0; S.rows.length = 0; S.pinned.length = 0; S.perfs.length = 0; S.n = 0; S.frames = 0; },
   };
   return S;
 }

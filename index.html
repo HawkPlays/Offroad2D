@@ -106,7 +106,7 @@
       const b = Object.assign(fpsBar.appendChild(document.createElement('button')), { id: 'fpsCopy', textContent: '⧉', title: 'copy log' });
       b.style.cssText = 'pointer-events:auto;font:600 13px monospace;line-height:1;color:#fff;opacity:0.75;text-shadow:0 1px 2px #000;background:none;border:0;padding:2px 8px 6px';
       b.addEventListener('pointerup', e => {
-        e.stopPropagation(); const txt = stut.text(), ok = () => { b.textContent = '✓'; setTimeout(() => { b.textContent = '⧉'; }, 1500); };
+        e.stopPropagation(); stut.info.auto = renderer.autoInfo ? renderer.autoInfo() : ''; const txt = stut.text(), ok = () => { b.textContent = '✓'; setTimeout(() => { b.textContent = '⧉'; }, 1500); };
         const fall = () => { const t = Object.assign(document.body.appendChild(document.createElement('textarea')), { value: txt }); t.select(); try { document.execCommand('copy'); ok(); } catch (_) {} t.remove(); };
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(ok, fall); else fall();
       });
@@ -174,25 +174,36 @@
     // poses, from a throwaway truck-less world stepped SETTLE_F frames (cached per level; the real sim is never touched; the poses
     // match the run's exactly), so no rock strip / boulder is re-seated as the run starts (was a 150 ms frame on the S23U)
     const SETTLE_F = 36, settled = new Map();
+    // load breakdown (stutter log 'loads'): ms per part of a PLAY / REPLAY / MENU load; finished at the first frame drawn after it
+    const loadT = label => { let t = performance.now(); const T = { label, t0: t, parts: [], m(k) { const n = performance.now(); T.parts.push(`${k} ${Math.round(n - t)}`); t = n; } }; return T; };
+    let loadPend = null;                                            // { label, t0, parts }: logged with 'first frame' at the next drawn frame
+    const loadDone = () => { if (!loadPend) return; const L = loadPend; loadPend = null; const lm = renderer.loadMs || {};
+      stut.load(`${L.label} ${cur.level || ''}: ${L.parts.join(', ')} | total ${Math.round(performance.now() - L.t0)} to the first frame${lm.level ? ` | gl level ${lm.level.ms}${lm.level.reuse ? ' (' + lm.level.reuse + ')' : ''}` : ''}${lm.prewarm ? `, prewarm ${lm.prewarm.ms} (logs ${lm.prewarm.logs}, tex ${lm.prewarm.tex}, compile ${lm.prewarm.compile}, draw ${lm.prewarm.draw}, env ${lm.prewarm.env})` : ''}`); };
     function settledDyn(lv, id) {
       if (settled.has(id)) return settled.get(id);
       const w = new PhysicsWorld(lv); for (let i = 0; i < SETTLE_F; i++) { w.step(1 / 60); w.events.length = 0; }
       const d = w.getDynamic(), out = { logs: d.logs.map(l => ({ ...l })), planks: d.planks.map(p => ({ ...p })) };
       settled.set(id, out); return out;
     }
-    function build() {                                              // fresh world + truck + renderer scene (run start and the start-screen preview)
+    function build(L) {                                             // fresh world + truck + renderer scene (run start); L = load timer
       if (car) car.destroy();
       phys = new PhysicsWorld(level);
       impactFx.reset();
       car = new Vehicle(phys, cfg, level.spawn);
-      dyn = phys.getDynamic();
+      dyn = phys.getDynamic(); L.m('phys');
       runAtmo = renderer.setAtmosphere(q.get('atmo') || runAtmo);    // day / dusk / overcast / night: random each playthrough (?atmo= pins), kept by a restart
-      renderer.setLevel({ ...phys.getStatic(), logDefs: level.logs || [], bridges: level.bridges || [] });   // logDefs: boulder vs log; bridges: posts, ropes, rivers
+      L.m('atmo');
+      // key = level id: the GL renderer keeps a built scene for the same key (REPLAY / restart reset it; the menu parks it)
+      renderer.setLevel({ ...phys.getStatic(), key: cur.level, logDefs: level.logs || [], bridges: level.bridges || [] });   // logDefs: boulder vs log; bridges: posts, ropes, rivers
+      L.m('level');
       audio.setAmbient(level, renderer.atmoName);                    // wind bed + birds by biome (scenery.pal), no birds at night
       hud.setRig(cfg);                                              // per-rig steering wheel art (look.style) + badge tint
       renderer.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });   // optional JSON paint {body, bed, frame, trim, accent} + render-only look {}
+      L.m('rig');
       // pre-warm: every material / shader / texture / mesh buffer drawn once offscreen (GL), every one-shot sample played once silent
-      const pw = renderer.prewarm ? renderer.prewarm(renderer.kind === 'gl' ? settledDyn(level, cur.level) : phys.getDynamic()) : 0, pa = audio.prewarm ? audio.prewarm() : 0;
+      const sd = renderer.kind === 'gl' ? settledDyn(level, cur.level) : phys.getDynamic(); L.m('settle');
+      const pw = renderer.prewarm ? renderer.prewarm(sd) : 0; L.m('prewarm');
+      const pa = audio.prewarm ? audio.prewarm() : 0; L.m('audio');
       { stut.note(`level load + prewarm (${pw} gl, ${pa} snd)`); Object.assign(stut.info, { renderer: renderer.kind || '2d', dpr: renderer.dpr, level: cur.level, truck: cur.vehicle, atmo: renderer.atmoName }); }
     }
     // RESET tap = FIELD REPAIR kit: recover (flipped / stuck / off the edge) + heal TUNING.run.heal of body / shock / axle-stress damage
@@ -227,19 +238,21 @@
       save.bump('tows'); if (t.fee) save.bump('towFees', t.fee);
       hud.toast({ icon: 'tow', badge: 'flag', label: 'towed to checkpoint' });
     }
-    function start() {
+    function start(L = loadT('replay')) {
       if (finished) runAtmo = null;                                 // a finished run played again rolls a new time of day; a retry keeps it
       hud.resetControls();                                          // every run / truck change starts 2WD · H · lockers open (before the first tick syncs controls)
       locks = new ControlLocks(level.controls, save.unlocked(cur.level));
       hud.setLocked(locks.snapshot());                              // dims locked controls; forces any engaged one off (safety)
       const g0 = hud.startGate();                                   // N when the shifter is unlocked (auto hold until the first gear), else H
-      build();
+      build(L);
       car.controls.gate = g0;
       locks.enforce(car.controls);
       rules = new RunRules(level, car, { getExtra: () => ({ locked: locks.snapshot() }) });   // snapshot at the spawn: nothing passed yet
       renderer.setCheckpoints?.(rules.cps);
       hud.setKits(rules.kitLeft, rules.kitMax); hud.setTow(rules.canTow());
-      renderer.warmFrames?.({ vehicle: car.getState(), dyn: phys.getDynamic(dyn), cam: hud.state.cam, info: {} }, 3);   // full-size hidden frames (GL): first-frame uploads / env / shadow pass here
+      const kept = renderer.loadMs && renderer.loadMs.level && renderer.loadMs.level.reuse;
+      renderer.warmFrames?.({ vehicle: car.getState(), dyn: phys.getDynamic(dyn), cam: hud.state.cam, spot: hud.spot, info: {} }, kept ? 1 : 2);   // full-size hidden frames (GL): first-frame uploads / env / shadow pass + spotter here
+      L.m('warm');
       stut.pin(); stut.info.gfx = renderer.quality.mode;            // stutter log: this run's first slow frames are kept apart
       save.bump('runs');
       finished = false; failed = null; broke = null; bridgeTip = false; tipped.clear(); throttle = 0; stageIdx = -1; prog = -1e9; stuckT = 0;
@@ -247,7 +260,8 @@
       hud.hideFinish();
       if (level.glow) hud.glow(g0 === 'N' ? [...level.glow, 'shifter'] : level.glow);                         // tutorial: the KEY glows at spawn (engine is off)
       audio.setVehicle(cur.vehicle, cfg);                           // per-truck engine voice (+ optional sound.files overrides)
-      audio.reset();
+      audio.reset(); L.m('hud+audio');
+      loadPend = L;
     }
     // start screen = showroom: the selected truck parked on a glass platform in its own flat world (engine off, no input).
     // First show: the truck drops SHOW_DROP m onto the glass. Picking another truck (a tap = audio gesture): the parked one
@@ -266,21 +280,23 @@
       renderer.setVehicle({ ...sh, paint: c.paint, look: c.look }); hud.setRig(c);
       return sh;
     };
-    async function preview(sel, gesture = false) {
+    async function preview(sel, gesture = false, L = null) {
       if (sel.vehicle === shown) return;                            // level picks don't touch the showroom
       const tok = ++previewTok;
       try {
-        const c = await loadEntry(manifest.vehicles, sel.vehicle, 'vehicles');
-        audio.preload(sel.vehicle, c);                              // fetch + decode every sample + this truck's engine now (suspended context): the first tap only resumes it
+        const c = await loadEntry(manifest.vehicles, sel.vehicle, 'vehicles'); L?.m('fetch');
+        audio.preload(sel.vehicle, c); L?.m('audio');                              // fetch + decode every sample + this truck's engine now (suspended context): the first tap only resumes it
         if (tok !== previewTok || running) return;
         if (!shown || !car || !phys || !gesture) {                  // first show (or no tap): drop it onto the glass
           phys = new PhysicsWorld(SHOWROOM);
-          renderer.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [], showroom: true });   // showroom: GL builds no ground / props for it
+          renderer.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [], showroom: true });   // showroom: GL builds no ground / props for it (parks the level)
+          L?.m('showroom');
           renderer.setShowroom(true); audio.setAmbient(null);
           if (shown) renderer.showroomSwap();
           const sh = showVehicle(c, 0, SHOW_DROP), st = car.getState();
           frameBox = frameOf();
-          shown = sel.vehicle; parade = null; srStill = 0; audio.stageFade(1); renderer.resize();
+          shown = sel.vehicle; parade = null; srStill = 0; audio.stageFade(1); renderer.resize(); L?.m('rig');
+          if (L) loadPend = L;
           warmRigs();
           return;
         }
@@ -376,6 +392,7 @@
         try { if (!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (_) {} };
       document.addEventListener('pointerdown', fs, { capture: true, passive: true }); document.addEventListener('touchstart', fs, { capture: true, passive: true }); }
     async function launch(sel) {
+      const L = loadT('play');
       audio.unlock();                                               // the START tap is the gesture that may start audio
       try { document.fullscreenElement || document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {}); } catch (_) {}
       try { screen.orientation.lock('landscape').catch(() => {}); } catch (_) {}
@@ -386,6 +403,7 @@
         const rig = pickRig(lv, sel.vehicle, vIds);                 // level rigs (NEXT / ?vehicle= can ask for a disallowed one)
         if (rig !== sel.vehicle) { sel = { ...sel, vehicle: rig }; c = await loadEntry(manifest.vehicles, rig, 'vehicles'); }
       } catch (e) { menu.setStatus('Load failed: ' + e.message); if (!running) return; hud.toast('Load failed: ' + e.message); return; }
+      L.m('fetch');
       runAtmo = null; level = lv; cfg = c; parade = null; audio.stageFade(1, 0.01);   // a run never inherits a parade distance fade
       store.set('o2d.level', sel.level); store.set('o2d.vehicle', sel.vehicle);
       menu.select?.('level', sel.level); menu.select?.('vehicle', sel.vehicle); applyRigs(sel.level);
@@ -393,7 +411,7 @@
         levelName: (manifest.levels.find(x => x.id === sel.level) || {}).name || level.name || sel.level };
       menu.setStatus('');
       previewTok++; shown = null;                                   // drop any in-flight preview build; START = fresh world
-      start();
+      start(L);
       menu.hide(); document.body.classList.remove('menu-open');
       running = true; last = performance.now();
       renderer.resize();
@@ -416,9 +434,13 @@
       if (renderer.prewarmRig) {
         await part(async () => {
           const lv = await loadEntry(manifest.levels, sel.level, 'levels'), c = await V(sel.vehicle), ph = new PhysicsWorld(lv), tmp = new Vehicle(ph, c, lv.spawn);
-          renderer.setLevel({ ...ph.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] });
+          const tl = performance.now();
+          renderer.setLevel({ ...ph.getStatic(), key: sel.level, logDefs: lv.logs || [], bridges: lv.bridges || [] });   // kept (parked by the showroom) for PLAY
           renderer.setVehicle({ ...tmp.getShape(), paint: c.paint, look: c.look });
-          renderer.prewarm(settledDyn(lv, sel.level)); tmp.destroy();   // settled poses (cached for the run)
+          renderer.prewarm(settledDyn(lv, sel.level));               // settled poses (cached for the run)
+          // AUTO, first launch on this device only: GPU benchmark of this real scene (behind the loading screen) -> start step
+          if (renderer.needsBench) { await step(0.6); renderer.bench({ vehicle: tmp.getState(), dyn: ph.getDynamic(), cam: '2.5D', info: {} }); }
+          tmp.destroy(); { const lm = renderer.loadMs || {}, P = lm.prewarm || {}; stut.load(`warm-up level ${sel.level} ${Math.round(performance.now() - tl)}: gl level ${lm.level ? lm.level.ms : '?'}, prewarm ${P.ms} (logs ${P.logs}, compile ${P.compile}, draw ${P.draw}, env ${P.env})${renderer.needsBench === false && stut.info.bench ? ', ' + stut.info.bench : ''}`); }
         });
         await step(0.65);
         rigsWarm = true;                                            // done here, not in the background later
@@ -435,8 +457,8 @@
       stut.note(`warm-up ${Math.round(performance.now() - t0)} ms`); console.log(`[warm-up] ${Math.round(performance.now() - t0)} ms, samples ${S.loaded.length}/${S.total}`);
     }
     warmUp().catch(e => console.warn('[warm-up]', e)).finally(() => { if (!shown) preview(menu.selection); o2dLoad.done(); });
-    function openMenu() { running = false; hud.pause(false); audio.setMuted(true);   // menu / showroom: silent (tick re-applies MUTE on START)
-      hud.hideFinish(); menu.setBests?.(save.bests()); menu.show(); document.body.classList.add('menu-open'); srStill = 0; preview(menu.selection); }
+    function openMenu() { const L = loadT('menu'); running = false; hud.pause(false); audio.setMuted(true);   // menu / showroom: silent (tick re-applies MUTE on START)
+      hud.hideFinish(); menu.setBests?.(save.bests()); menu.show(); document.body.classList.add('menu-open'); srStill = 0; L.m('ui'); preview(menu.selection, false, L); }
 
     addEventListener('resize', () => { renderer.resize(); srStill = 0; });
     addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 250));
@@ -456,6 +478,10 @@
     function frame(now) {                                           // frame + stutter log (slow frames with their events)
       FS.ran = false; FS.steps = 0; FS.physMs = 0; FS.drawMs = 0;
       frameBody(now);
+      if (FS.ran && running && !paused) {                           // AUTO: this frame's CPU ms as a 60 fps frame (2 physics steps): the 30 fps lock test
+        const w = performance.now() - FS.tb; renderer.cpu60 = FS.steps > 0 ? FS.physMs / FS.steps * 2 + Math.max(0, w - FS.physMs) : w;
+      }
+      if (loadPend && FS.ran) loadDone();
       if (fpsOn && FS.ran) stut.end({ now, end: performance.now(), steps: FS.steps, physMs: FS.physMs, drawMs: FS.drawMs, contacts: phys ? phys.world.m_contactCount | 0 : 0,
         scene: running ? (paused ? 'pause' : 'run') : 'menu' });
     }
@@ -465,7 +491,7 @@
       // screens only alternated 0 / 1 steps = judder); AUTO last resort caps 30 (skip callbacks; dt spans the skipped ones)
       const cap = renderer.frameCap || 60;
       if (now - last < 1000 / cap - 6) return;                      // -6 ms: 120 Hz -> every 2nd vsync, 90 Hz still draws each one
-      const tb = performance.now(); fpsTick(now); FS.ran = true; if (fpsOn) stut.begin(now, tb);
+      const tb = FS.tb = performance.now(); fpsTick(now); FS.ran = true; if (fpsOn) stut.begin(now, tb);
       let dt = Math.min(TUNING.sim.maxFrameDt, (now - last) / 1000); last = now;   // frame dt clamp (0.05 s): a hitch slows the sim, never explodes it
       // vsync snap: rAF timestamps wobble around 16.7 ms; unsnapped the step accumulator sometimes ran 1 then 3 steps =
       // a visible hitch at speed. Within ±2.5 ms per frame of a whole number of 1/60 s frames -> exactly 2 base steps (120 Hz) each
@@ -615,7 +641,7 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) { last = performance.now(); if (phys) phys.accumulator = 0; stut.skip(); } });
 
     for (const type of ['pointerup', 'keydown']) addEventListener(type, () => { if (running) audio.unlock(); });   // re-resume after interruptions
-    window.offroad = { stutter: stut, get phys() { return phys; }, get car() { return car; }, get physMs() { return { ema: pm.ema, avg: pm.avg, peak: pm.peak }; }, renderer, hud, audio, menu, manifest };   // console debugging
+    window.offroad = { stutter: stut, get phys() { return phys; }, get car() { return car; }, get physMs() { return { ema: pm.ema, avg: pm.avg, peak: pm.peak }; }, renderer, hud, audio, menu, manifest, save, start, openMenu, launch };   // console debugging (start = REPLAY, openMenu, launch({level, vehicle}))
   </script>
 </body>
 </html>

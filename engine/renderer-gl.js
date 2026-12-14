@@ -408,6 +408,10 @@ class Backdrop {
   }
 }
 
+// renderer fields that belong to the built level (setLevel + helpers): parked together for the showroom (_park / _unpark)
+const LEVEL_FIELDS = ['level', 'terrain', 'surfaces', 'chunks', 'logObjs', '_stripBlobs', '_gmats', '_tints', 'topMat', 'faceMat', '_arc', 'rockMat', 'zs', 'zf',
+  'edgeL', 'props', 'logDefs', 'flags', 'rivers', 'waterObjs', '_cpObjs', 'bridgeObjs', 'anchorObjs', 'rope', 'polyObjs', '_dynWarm', 'cps'];
+
 export class RendererGL {
   static ATMOS = ATMOS;                                                // tools/gl-compare.html light sweeps
   constructor(canvas, opts = {}) {
@@ -430,6 +434,7 @@ export class RendererGL {
     this.shake = createShake(); this.cps = []; this.spotter = new Spotter();
     this.q = { mode: 'auto', dpr: 1.5, tier: 'med', T: TUNING.render.gl.tiers.med, cap: 0 };   // setQuality (glue) picks the real one
     this.autoMemory = null; this.onAutoMemory = null; this.onKick = null;
+    this.loadMs = {}; this.cpu60 = 0;                                  // load breakdown (stutter log 'loads'); glue: last frame's CPU ms per 60 fps frame (AUTO lock)
     this.level = null; this.terrain = null; this.shape = null; this.showroom = false; this._lampK = 0;
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 100);   // projection set per frame (_placeCamera: 2.5D oblique)
@@ -492,31 +497,44 @@ export class RendererGL {
    *  level + truck + particle pools + backdrop once into a 64² target through a camera spanning the level, so no shader, texture
    *  or mesh buffer is first met mid-drive (stutter log: first-use events). Returns the program count. */
   prewarm(dyn) {
+    const t0 = performance.now();
     if (dyn && this.terrain) { this._logs(dyn.logs || []); this._planks(dyn.planks || []); this._dynWarm = dyn; }   // logs / stones / decks built now, not in the first frame
     else if (this._dynWarm && this.terrain) { this._logs(this._dynWarm.logs || []); this._planks(this._dynWarm.planks || []); }
     const gl = this.gl; if (!gl || !this.terrain) return 0;
-    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    const tLogs = performance.now() - t0;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const g of this.terrain.ground) for (const p of g.base) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
     if (!(x1 > x0)) return 0;
     const cam = new THREE.OrthographicCamera(x0 - 5, x1 + 5, y1 + 12, y0 - 12, -200, 200); cam.position.set(0, 0, 100); cam.updateMatrixWorld(true);
-    if (this.art) for (const k in this.art.T) gl.initTexture(this.art.T[k]);
+    const tt = performance.now(); if (this.art) for (const k in this.art.T) gl.initTexture(this.art.T[k]); const tTex = performance.now() - tt;
     // particle pools: one live particle each so their programs compile + draw
     this.dust.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, DUSTC, 0.01, 0.05); this.smoke.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
     this.flame.spawn((x0 + x1) / 2, y1, 0, 0, 0, 0, SMOKEC, 0.01, 0.05);
     for (const p of [this.dust, this.smoke, this.flame]) p.step(0, () => -1e9);
     // everything hidden right now (winch rope, contact blobs, flags, …) shown for the compile + draw, so its programs (+ shadow
     // depth variants) are built here, not at its first use mid-drive
-    const hid = []; this.scene.traverse(o => { if (!o.visible && o !== this.scene) { hid.push(o); o.visible = true; } });
-    gl.compile(this.scene, cam);
-    const rt = this._pwRT || (this._pwRT = new THREE.WebGLRenderTarget(64, 64)), prev = gl.getRenderTarget();
-    gl.setRenderTarget(rt); gl.clear(); gl.render(this.scene, cam);
+    // frustum culling off: every object of the level is drawn (and every shadow caster rendered into the sun map) once
+    const hid = [], cul = []; this.scene.traverse(o => { if (!o.visible && o !== this.scene) { hid.push(o); o.visible = true; } if (o.frustumCulled) { cul.push(o); o.frustumCulled = false; } });
+    const tc = performance.now(); gl.compile(this.scene, cam); const tCompile = performance.now() - tc;
+    // drawn into the real canvas framebuffer (a 64² corner of it; the next frame overwrites it before anything is shown): the GPU
+    // driver builds its per-target pipeline / shader variants here. A 64² render target was a different target: the A07 still
+    // hitched 800 ms on the first sight of an object after it. Sun shadow box over the whole level: every caster's depth pass.
+    const sun = this.sun, sc = sun.shadow.camera, keep = [sc.left, sc.right, sc.top, sc.bottom, sc.near, sc.far], A = this.atmo || {};
+    const sd = new THREE.Vector3(...(A.sd || [0.3, 1, 0.3])).normalize(), mx = (x0 + x1) / 2, my = (y0 + y1) / 2, hs = (x1 - x0) / 2 + 12;
+    sun.target.position.set(mx, my, 0); sun.position.set(mx + sd.x * 300, my + sd.y * 300, sd.z * 300); sun.target.updateMatrixWorld(); sun.updateMatrixWorld();
+    Object.assign(sc, { left: -hs, right: hs, top: hs, bottom: -hs, near: 1, far: 700 }); sc.updateProjectionMatrix();
+    const td = performance.now(), prev = gl.getRenderTarget(), vp = gl.getViewport(new THREE.Vector4());
+    gl.setRenderTarget(null); gl.setViewport(0, 0, 64, 64); gl.clear(); gl.render(this.scene, cam);
     if (this.bg) { this.bg.sky25(64, 64, this.ppm || 40, this.cam, 1); gl.render(this.bg.scene, this.bg.camera); }
-    gl.setRenderTarget(prev); for (const o of hid) o.visible = false;
+    gl.setRenderTarget(prev); gl.setViewport(vp);
+    [sc.left, sc.right, sc.top, sc.bottom, sc.near, sc.far] = keep; sc.updateProjectionMatrix();
+    for (const o of hid) o.visible = false; for (const o of cul) o.frustumCulled = true;
+    const tDraw = performance.now() - td, te = performance.now();
     if (this.atmoName && (!this.q.T || this.q.T.env)) this._env(this.atmoName);   // rim env map (PMREM) of this atmosphere: built now, not in the first frame
     this.clearFx();
-    this._np = gl.info.programs ? gl.info.programs.length : 0;
-    if (this.stutter) this.stutter.note(`gl prewarm ${this._np} programs ${Math.round((typeof performance !== 'undefined' ? performance.now() : 0) - t0)} ms`);
+    this._np = gl.info.programs ? gl.info.programs.length : 0; this._gpuMark();
+    const ms = Math.round(performance.now() - t0), r = Math.round, P = this.loadMs.prewarm = { ms, logs: r(tLogs), tex: r(tTex), compile: r(tCompile), draw: r(tDraw), env: r(performance.now() - te) };
+    if (this.stutter) this.stutter.note(`gl prewarm ${this._np} programs ${ms} ms (logs ${P.logs}, tex ${P.tex}, compile ${P.compile}, draw ${P.draw}, env ${P.env})`);
     return this._np;
   }
 
@@ -527,8 +545,42 @@ export class RendererGL {
     if (!this.gl || !this.terrain) return 0;
     const t0 = performance.now(), gl = this.gl.getContext(), px = new Uint8Array(4); this.resize();
     for (let i = 0; i < n; i++) { this.draw({ ...frame, dt: 0 }); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); }
+    this._spotWarm(frame);                                             // spotter inset: first 2D draw + raster here, not mid-drive
+    if (this._auto) this._auto.hold();                                 // AUTO: the run's first frames only learn
+    this._gpuMark();
     const ms = Math.round(performance.now() - t0); if (this.stutter) this.stutter.note(`warm frames ${n} ${ms} ms`); return ms;
   }
+  /** First-launch GPU benchmark (AUTO, once per device; glue warm-up behind the loading screen, the selected level built): the
+   *  real scene at the spawn view, full size. `warm` frames at the top step first (shader variants + GPU clocks up: a cold GPU
+   *  read 2-5x slow), then each ladder step from the top down: 1 frame (re-tier), then `batches` x `frames` frames back to back
+   *  + one readback each = the pipelined frame cost (CPU submit or GPU, whichever is slower); the best batch counts (stray
+   *  stalls). Picks the first step within `budget` ms (step 0 if none, or when `maxMs` runs out). Saved; AUTO starts there. */
+  bench(frame) {
+    const A = this._auto; if (!A || !this.gl || !this.terrain) return null;
+    const P = TUNING.render.gl.auto, S = P.steps, B = P.bench, gl = this.gl.getContext(), px = new Uint8Array(4), ms = [], t0 = performance.now();
+    const W = this._dynWarm, f0 = { ...frame, dt: 0, dyn: W && frame.dyn ? { ...frame.dyn, logs: W.logs, planks: W.planks } : frame.dyn };   // settled poses: no re-seat at stray poses
+    const fin = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), draw = () => this.draw(f0);
+    this._tier(S[S.length - 1][0], S[S.length - 1][1]);
+    for (let k = 0; k < B.warm; k++) { draw(); if (k % 4 === 3) fin(); }
+    fin();
+    let pick = 0;
+    for (let i = S.length - 1; i >= 0; i--) {
+      this._tier(S[i][0], S[i][1]); draw(); fin();
+      let best = Infinity;
+      for (let b = 0; b < B.batches; b++) { const t = performance.now(); for (let k = 0; k < B.frames; k++) draw(); fin(); best = Math.min(best, (performance.now() - t) / B.frames); }
+      ms[i] = +best.toFixed(1);
+      if (best <= B.budget) { pick = i; break; }
+      if (performance.now() - t0 > B.maxMs) { pick = Math.max(0, i - 1); break; }
+    }
+    A.bench = { pick, ms, v: 2 }; A.step = pick; A.ceil = Math.min(S.length - 1, pick + 1); A.cap = A.lock ? 30 : 0;
+    this._autoSave(); this._autoApply();
+    const tot = Math.round(performance.now() - t0), txt = `bench ${ms.map((m, i) => m == null ? '' : `${S[i][0][0]}${S[i][1]} ${m}`).filter(Boolean).reverse().join(', ')} -> step ${pick} (${tot} ms)`;
+    if (this.stutter) { this.stutter.note(txt); this.stutter.info.bench = txt; }
+    console.log('[auto] ' + txt);
+    return A.bench;
+  }
+  /** GPU resources now (programs, textures, geometries): the baseline for the "after prewarm" log in draw(). */
+  _gpuMark() { const I = this.gl && this.gl.info; if (I) this._gpuN = { p: I.programs ? I.programs.length : 0, t: I.memory.textures, g: I.memory.geometries }; }
 
   // -- interface (renderer.js parity) --------------------------------------------------------------------------------------
   /** Frame-rate cap the glue honours (0 = none, 30 = AUTO's last resort). */
@@ -539,7 +591,7 @@ export class RendererGL {
   get quality() {
     const A = this._auto;
     return { mode: this.q.mode, dpr: this.dpr, tier: this.q.tier, detail: this.q.tier !== 'low', lite: this.q.tier === 'low', cap: this.q.cap || 0,
-      step: A ? A.step : null, fps: A && A.mean ? Math.round(1000 / A.mean) : null, gl: true };
+      step: A ? A.step : null, lock: A ? A.lock : 0, fps: A && A.mean ? Math.round(1000 / A.mean) : null, gl: true };
   }
   /** Graphics: 'auto' (default) | 'low' | 'med' | 'high' (TUNING.render.gl.tiers). AUTO (engine/gl-auto.js) walks the
    *  `auto.steps` ladder from the measured frame interval; it starts at the device's saved step (autoMemory.gl) or the top. */
@@ -548,7 +600,7 @@ export class RendererGL {
     if (mode === 'auto' && this._auto) return;                       // already adapting: keep its state (no reset, no jump)
     this.q.mode = mode;
     if (mode === 'auto') {
-      const m = this.autoMemory && this.autoMemory.gl;
+      const m = this.autoMemory && this.autoMemory.gl2;                // gl2: ladder + benchmark of 2026-12-14 (older 'gl' memory ignored)
       this._auto = createGlAuto(TUNING.render.gl.auto, m);
       this._autoLast = 0;
       if (m) this._autoSave();                                       // aged / relaxed memory written back
@@ -556,13 +608,17 @@ export class RendererGL {
     } else { this._auto = null; this.q.cap = 0; this._tier(mode, QMODES[mode]); }
   }
   _autoApply() { const A = this._auto, [t, d] = TUNING.render.gl.auto.steps[A.step]; this.q.cap = A.cap; this._tier(t, d); }
-  _autoSave() { const m = { ...(this.autoMemory || {}), gl: this._auto.mem() }; this.autoMemory = m; try { this.onAutoMemory?.(m); } catch (_) {} }
+  _autoSave() { const m = { ...(this.autoMemory || {}), gl2: this._auto.mem() }; delete m.gl; this.autoMemory = m; try { this.onAutoMemory?.(m); } catch (_) {} }
+  /** Stutter log header: AUTO memory + its last windows. */
+  autoInfo() { const A = this._auto; return A ? `auto ${JSON.stringify(A.mem())}\nauto windows:\n  ${A.log.slice(-12).join('\n  ')}` : `gfx ${this.q.mode}`; }
+  /** AUTO without a benchmark yet on this device (glue: run bench() once, behind the loading screen). */
+  get needsBench() { return !!(this._auto && !this._auto.bench && this.gl); }
   /** AUTO: one run frame (not the showroom, not dt 0): the interval since the last one; a step change re-tiers before this draw. */
   _autoTick() {
     const A = this._auto, now = performance.now(), dt = this._autoLast ? now - this._autoLast : 0; this._autoLast = now;
-    const d = A.tick(dt); if (!d) return;
+    const d = A.tick(dt, this.cpu60); if (!d) return;
     if (typeof console !== 'undefined') console.log(`[auto] step ${d < 0 ? 'DOWN' : 'up'} -> ${A.step}${A.cap ? ' (30 fps cap)' : ''}: ${A.log[A.log.length - 1]}`);
-    if (this.stutter) this.stutter.note(`auto ${d < 0 ? 'down' : 'up'} -> ${A.step}${A.cap ? ' cap30' : ''} (mean ${A.mean.toFixed(1)} ms)`);
+    if (this.stutter) this.stutter.note(`auto ${d < 0 ? 'down' : 'up'} -> ${A.step}${A.cap ? (A.lock ? ' lock30' : ' cap30') : ''} (${A.why})`);
     this._autoSave(); this._autoApply();
   }
   /** Apply tier `name` (TUNING.render.gl.tiers) at canvas scale cap `dpr`: every GL cost knob (see tuning.js tiers). */
@@ -657,8 +713,20 @@ export class RendererGL {
   }
 
   // -- level ------------------------------------------------------------------------------------------------------------------
+  /** Level build (or reuse). level.key (glue: the level id) names a built scene: the same key again (REPLAY, restart, respawn
+   *  after a finish) keeps the built scene and only resets its run state (ruts, moved logs, fx, wet look, camera); the showroom
+   *  (level.showroom) parks the built level aside, so PLAY on the same level after the menu restores it (no rebuild). */
   setLevel(level) {
+    this.loadMs = {};
+    const t0 = performance.now(), key = level.key && !level.showroom ? level.key + (this.art ? '|art' : '') : null;
+    if (key && this.level && this._lvKey === key) { this._levelReset(); this.loadMs.level = { ms: Math.round(performance.now() - t0), reuse: 'kept' }; return; }
+    if (key && this._stash && this._stash.key === key) {
+      this._unpark(); this._levelReset(); this.loadMs.level = { ms: Math.round(performance.now() - t0), reuse: 'parked' }; return;
+    }
+    if (level.showroom && this._lvKey && this.level) this._park();     // menu: keep the level scene (and its GPU buffers) aside
+    else if (this._stash) this._dropStash();                           // another level: the parked one goes
     if (level !== this.level) this._dynWarm = null;                    // prewarm dyn belongs to its level (art reload keeps it)
+    this._lvKey = key;
     this.level = level; this.cam.ready = false; this._heave = null;
     const TR = this.terrain = new Terrain(level);
     this.surfaces = level.surfaces || {};
@@ -724,6 +792,43 @@ export class RendererGL {
       for (const m of this._gmats.values()) for (const k of ['gMapA', 'gNrmA', 'gMapB', 'gNrmB']) this.gl.initTexture(m.userData.ground[k].value);
       this.gl.compile(this.scene, this.camera);
     }
+    this.loadMs.level = { ms: Math.round(performance.now() - t0), reuse: '' };
+  }
+  /** Showroom: move the built level (world children + its fields) aside, unchanged. */
+  _park() {
+    if (this._stash) this._dropStash();
+    const st = this._stash = { key: this._lvKey, kids: [...this.world.children], yRef: this.bg.yRef, f: {} };
+    for (const k of LEVEL_FIELDS) st.f[k] = this[k];
+    for (const c of st.kids) this.world.remove(c);
+    this._lvKey = null;
+  }
+  _unpark() {
+    const st = this._stash; this._stash = null;
+    for (const c of [...this.world.children]) { this.world.remove(c); c.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+    for (const k of LEVEL_FIELDS) this[k] = st.f[k];
+    for (const c of st.kids) this.world.add(c);
+    this.bg.yRef = st.yRef; this._lvKey = st.key;
+    if (this.props) this.props.setLow(!!(this.q && this.q.T && !this.q.T.props));
+    this._stochAll(); this._riverQ();                                  // tier may have changed while parked
+  }
+  _dropStash() { const st = this._stash; this._stash = null; if (st) for (const c of st.kids) c.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+  /** A kept level scene back to its run-start state: ruts gone (re-shaped chunks), logs / boulders moved by the last run rebuilt
+   *  at the settled poses (next prewarm), particles, wet look, water ripples, spotter, camera. */
+  _levelReset() {
+    this.cam.ready = false; this._heave = null; this._rutDirty = false; this._rutT = 0;
+    const TR = this.terrain; TR.rutVer = -1;
+    for (const g of TR.ground) g.d = null;
+    for (const c of this.chunks) if (c.rutted) { c.rutted = false; this._chunkY(c); }
+    const W = this._dynWarm && this._dynWarm.logs;                     // settled poses (glue settledDyn): moved ones rebuilt there
+    for (let i = 0; i < this.logObjs.length; i++) {
+      const o = this.logObjs[i], l = W && W[i], u = o && o.userData; if (!o) continue;
+      if (l && u && u.x != null && Math.abs(u.x - l.x) < 0.01 && Math.abs(u.y - l.y) < 0.01 && Math.abs(u.a - l.a) < 0.01) continue;
+      if (l && u && u.x == null && Math.abs(o.position.x - l.x) < 0.01 && Math.abs(o.position.y - l.y) < 0.01 && Math.abs(o.rotation.z - l.a) < 0.01) continue;
+      this.world.remove(o); o.geometry.dispose(); this.logObjs[i] = undefined;
+    }
+    this.clearFx(); this.spotter.a = 0; this.spotter.lead = null; this.spotter.zc = null;
+    if (this._wMat) for (const r of this._wMat.userData.water.uRip.value) r.z = 0;
+    const K = this.truck; if (K && K.wet) { K.wet.uWet.value.y = 0; for (const T of K.wetT || []) T.uWet.value.y = 0; }
   }
 
   /** Level scene parity (setLevel): water bands (muddy surface + near face), a shallow water sheet over ford ground runs,
@@ -862,9 +967,20 @@ export class RendererGL {
     if (this.shape && this._r2Shape !== this.shape) { R2.setVehicle(this.shape); this._r2Shape = this.shape; }
     if (R2.atmoName !== this.atmoName) R2.setAtmosphere(this.atmoName);
     R2._lampK = this._lampK;
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, R2.w, R2.h);
+    if (this._spotDrew) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, R2.w, R2.h); }   // faded out: the empty overlay is not re-rastered every frame
     this._spotOn = !!want;
     if (want) this.spotter.draw(R2, v, frame.dyn || {}, sp.box, sp.mode, dt);
+    this._spotDrew = !!want && this.spotter.a >= 0.01;
+  }
+  /** Run start (warmFrames): build the overlay + its 2D level and draw the spotter once at full strength, then clear it, so its
+   *  canvas paths / gradients / font raster are set up here (A07 log: its first auto fade-in mid-drive = a 29 ms draw + two
+   *  132 / 203 ms GPU stalls). */
+  _spotWarm(frame) {
+    if (!frame || !frame.vehicle || typeof document === 'undefined') return;
+    const sp = frame.spot && frame.spot.box ? frame.spot : { box: { x: 8, y: 8, w: 220, h: 120 } }, S = this.spotter, keep = { a: S.a, lead: S.lead, zc: S.zc };
+    S.a = 1; this._spot(this._v || frame.vehicle, { ...frame, spot: { box: sp.box, mode: 'on' } }, 0);
+    Object.assign(S, keep); this._spotDrew = true; this._spotOn = true;
+    this._spot(null, { spot: null }, 0);                               // cleared (the next run frame draws it if wanted)
   }
   /** Surface colour as 2.5D paints it (renderer.js _surfColor: gradeHex of the authored colour). */
   _surfCol(name, out) { return lin(gradeHex(isWater(name) ? TUNING.render.gl.water.fordCol : (this.surfaces[name] && this.surfaces[name].color) || '#7a6a55'), out); }   // water: muddy (a level's teal ford reads blue)
@@ -1559,7 +1675,7 @@ export class RendererGL {
         if (this.terrain.syncRuts(dyn.ruts)) this._rutDirty = true;
         if (this._rutDirty && (this._rutT += dt) >= G.rutDt && v) {     // re-shape the chunks near the truck (ruts dug this frame)
           this._rutDirty = false; this._rutT = 0;
-          for (const c of this.chunks) if (c.x1 > v.x - 6 && c.x0 < v.x + 6) this._chunkY(c);
+          for (const c of this.chunks) if (c.x1 > v.x - 6 && c.x0 < v.x + 6) { this._chunkY(c); c.rutted = true; }
         }
         this._logs(dyn.logs || []); this._planks(dyn.planks || []);
       }
@@ -1612,9 +1728,14 @@ export class RendererGL {
       this.gl.render(this.bg.scene, this.bg.camera);
       this.gl.clearDepth();
       this.gl.render(this.scene, this.camera);
-      if (this.stutter) {                                              // stutter log: a new shader program compiled this frame
-        const np = this.gl.info.programs ? this.gl.info.programs.length : 0;
+      if (this.stutter) {                                              // stutter log: shader programs compiled / textures + geometries uploaded this frame
+        const I = this.gl.info, np = I.programs ? I.programs.length : 0, g = this._gpuN;
         if (np !== this._np) { this.stutter.note(`shader +${np - (this._np || 0)} (${np})`); this._np = np; }
+        if (g && (I.memory.textures !== g.t || I.memory.geometries !== g.g)) {
+          const dt = I.memory.textures - g.t, dg = I.memory.geometries - g.g;
+          if (dt > 0 || dg > 0) this.stutter.note(`upload${dt > 0 ? ` tex +${dt}` : ''}${dg > 0 ? ` geo +${dg}` : ''}`);
+          g.t = I.memory.textures; g.g = I.memory.geometries;
+        }
       }
     }
     this._mark('gl');

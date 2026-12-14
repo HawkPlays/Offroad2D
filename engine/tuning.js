@@ -117,10 +117,15 @@ export const TUNING = {
         med: { dpr: 1.5, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
         high: { dpr: 2, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
       },
-      // AUTO (engine/gl-auto.js): [tier, dpr] cheapest first, starts at the top (or the device's saved step); windows of `win`
-      // frames, lag / smooth / worse = mean interval ratios to the draw interval, cool / warm s, relax launches
-      auto: { steps: [['low', 1], ['med', 1], ['med', 1.25], ['med', 1.5]], win: 60, lag: 1.06, smooth: 1.025, worse: 1.6, downAfter: 2, upAfter: 10,
-        cool: 4, warm: 2.5, relax: 3, minHz: 55 },
+      // AUTO (engine/gl-auto.js, docs/renderer-gl-perf.md): [tier, dpr] cheapest first; starts at the device's saved step, else its
+      // benchmark pick, else `start`; windows of `win` frames (trim = worst intervals dropped), lag / smooth / worse = trimmed-mean
+      // ratios to the draw interval, capMed = median ratio of a "slow" window (capAfter s of them in a row at step 0 -> 30 fps cap, lifted
+      // after retry s, doubling), cpu60 = CPU ms per 60 fps frame over which lockAfter s of windows lock 30 fps for good; cool / warm s,
+      // relax launches. bench (first launch only): `warm` frames at the top, then top-down `batches` x `frames` per step, pick = the
+      // first step whose best batch ms per frame <= budget, ≤ maxMs total
+      auto: { steps: [['low', 0.75], ['low', 0.85], ['low', 1], ['med', 1], ['med', 1.25], ['med', 1.5]], start: 2, win: 30, trim: 2,
+        lag: 1.06, smooth: 1.025, worse: 1.6, downAfter: 1, upAfter: 24, cool: 1, warm: 0.6, capMed: 1.12, capAfter: 3, retry: 20,
+        cpu60: 13, lockAfter: 5, relax: 3, minHz: 55, bench: { warm: 12, batches: 3, frames: 5, budget: 14, maxMs: 1800 } },
       // parallax layers far -> near: [parallax, top, height (fractions of the view height), haze at the top, haze at the foot,
       // foot darkening]; near bushes: small for their depth (a ~1.5 m bush 40+ m back), foot sinks into shade
       layers: [[0.03, 0.06, 0.40, 0.16, 0.5], [0.07, 0.17, 0.34, 0.1, 0.42], [0.14, 0.33, 0.16, 0.02, 0.12, 0.35]],
