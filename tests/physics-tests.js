@@ -476,7 +476,7 @@ test('rollover: roof/chassis collision, stuck on roof, recover', ['recover', 'fu
   }
   // (b) full throttle into a quarter-pipe: goes past vertical, falls over backwards onto its roof
   {
-    const R = 4, pts = [[-100, 0], [20, 0]];   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels
+    const R = 4.5, pts = [[-100, 0], [20, 0]];   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels; Goat hardtop (roof to the tail): R 4 stalls at 117° on the roof's tail corner and falls back
     for (let k = 1; k <= 12; k++) { const a = k * Math.PI / 24; pts.push([20 + R * Math.sin(a), R - R * Math.cos(a)]); }
     pts.push([20 + R, R + 6]);
     const cfg = clone(CFG); cfg.drivetrain.highTorque = 1;   // fixture: 4H pull + pipe radius picked so the flip ends on the roof (not a full loop)
@@ -3216,6 +3216,7 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
 
 // ---- WebGL prototype (renderer-gl.js, headless scene graph): pose + contact + framing, no pixels --------------------------------
 const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, GLG = isNode ? await import('../engine/gl-ground.js') : null, RM = await import('../engine/render-math.js'), GLW = isNode ? await import('../engine/gl-wheel.js') : null;
+const GOATM = isNode ? await import('../engine/gl-goat.js') : null;
 test('gl lint: tyre dust (tyreDust) -- none at a crawl, grows with wheelspin and speed, by surface (dirt > gravel > rock > wood, wet none), bounded', ['fx', 'lint'], check => {
   const T = GLMOD.tyreDust, h = (...a) => T(...a).haze;
   check('crawl (1.5 m/s, 0.3 m/s slip): nothing on any surface', ['dirt', 'rock', 'gravel', 'scree', 'wood', 'mud'].every(n => h(n, 0.3, 1.5) === 0 && T(n, 0.3, 1.5).grit === 0));
@@ -3319,13 +3320,46 @@ test('webgl smoke pool (headless): nose up 35 deg on the flat the exhaust never 
   }
 });
 
-test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs)', ['render', 'smoke'], check => {
+/** Code-built Goat body (gl-goat.js): z span per part kind, side silhouette = the physics outline within 2 cm (no clipping, no
+ *  gaps; accessories may leave it), 2 draw calls, part toggles, triangle budget, cut-down LOW build. */
+function goatFit(check, id, cfg, car, G) {
+  const K = G.truck, GT = K.goat && K.goat.cur, W = car._chW(), Wt = car.halfTrack + car.tyreWidth / 2;
+  check(`${id}: Goat body built (2 draw calls: opaque + glass)`, !!GT && GT.group.children.filter(o => o.isMesh).length === 2, GT ? `${GT.group.children.length} meshes` : 'none');
+  if (!GT) return;
+  const ACC = new Set(GOATM.GOAT_ACCESSORIES), WIDE = new Set(['fenders', ...ACC]), zOf = names => { let z = 0; for (const n of names) for (const P of GT.partPositions(n)) for (let i = 2; i < P.length; i += 3) z = Math.max(z, Math.abs(P[i])); return z; };
+  const shellN = GOATM.GOAT_PARTS.filter(n => !WIDE.has(n)), wideN = [...WIDE];
+  const zs = zOf(shellN), zw = zOf(wideN);
+  check(`${id}: shell |z| <= chassis half-width ${n3(W)} m (+5 mm); flares / mirrors / gear <= tyre outer face ${n3(Wt)} m (+5 mm)`, zs <= W + 0.005 && zw <= Wt + 0.005, `shell ${n3(zs)} m, wide ${n3(zw)} m`);
+  // side view: rasterise every non-accessory triangle (x, y) on a 5 mm grid vs the union of the physics polygons
+  const shapes = cfg.chassis.shapes.map(sh => { let A = 0; const P = sh.points; for (let i = 0; i < P.length; i++) { const p = P[i], q = P[(i + 1) % P.length]; A += p[0] * q[1] - q[0] * p[1]; } return A >= 0 ? P : P.slice().reverse(); });
+  const inside = (x, y) => shapes.some(P => { for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) < 0) return false; } return true; });
+  const ring = (x, y, d) => { const o = []; for (let k = 0; k < 16; k++) o.push(inside(x + d * Math.cos(k * Math.PI / 8), y + d * Math.sin(k * Math.PI / 8))); return o; };
+  const C = 0.005, X0 = -2.3, Y0 = -0.4, NX = Math.round(4.6 / C), NY = Math.round(2.0 / C), cov = new Uint8Array(NX * NY);
+  for (const n of GOATM.GOAT_PARTS) { if (ACC.has(n)) continue; for (const P of GT.partPositions(n)) for (let t = 0; t < P.length; t += 9) {
+    const ax = P[t], ay = P[t + 1], bx = P[t + 3], by = P[t + 4], cx = P[t + 6], cy = P[t + 7], D = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy); if (Math.abs(D) < 1e-12) continue;
+    const i0 = Math.max(0, Math.floor((Math.min(ax, bx, cx) - X0) / C)), i1 = Math.min(NX - 1, Math.ceil((Math.max(ax, bx, cx) - X0) / C)), j0 = Math.max(0, Math.floor((Math.min(ay, by, cy) - Y0) / C)), j1 = Math.min(NY - 1, Math.ceil((Math.max(ay, by, cy) - Y0) / C));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const x = X0 + (i + 0.5) * C, y = Y0 + (j + 0.5) * C, l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / D, l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / D; if (l1 >= -1e-9 && l2 >= -1e-9 && 1 - l1 - l2 >= -1e-9) cov[j * NX + i] = 1; }
+  } }
+  let clip = 0, gap = 0, cw = null, gw = null;
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const x = X0 + (i + 0.5) * C, y = Y0 + (j + 0.5) * C, inn = inside(x, y);
+    if (cov[j * NX + i] && !inn && !ring(x, y, 0.02).some(Boolean)) { clip++; cw = cw || [x, y]; }
+    if (!cov[j * NX + i] && inn && ring(x, y, 0.02).every(Boolean)) { gap++; gw = gw || [x, y]; }
+  }
+  check(`${id}: side silhouette = the physics outline within 2 cm (no clipping, no gaps; roof gear / snorkel / mirrors / ladder / winch may leave it)`, clip === 0 && gap === 0, `clip ${clip} cells${cw ? ' e.g. ' + cw.map(n3) : ''}, gap ${gap} cells${gw ? ' e.g. ' + gw.map(n3) : ''}`);
+  const t0 = GT.tris; GT.setPart('rack', false); const t1 = GT.tris; GT.setPart('rack', true);
+  check(`${id}: parts toggle (rack off drops its triangles, back on restores)`, t1 < t0 && GT.tris === t0 && GOATM.GOAT_PARTS.every(n => GT.parts.has(n)), `${t0} -> ${t1} -> ${GT.tris}`);
+  const lite = GOATM.buildGoat(car.getShape(), { lite: true });
+  check(`${id}: triangle budget (full <= 25k, LOW build <= 60 % of it)`, t0 <= 25000 && lite.tris <= 0.6 * t0, `full ${t0}, low ${lite.tris}`);
+}
+test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs); the Goat body: side silhouette = outline within 2 cm, 2 draw calls, part toggles, tri budget', ['render', 'smoke'], check => {
   const cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {
     const cfg = VEHICLES[id], phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 });
     const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }); G.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     let zMax = 0, x0 = 9, x1 = -9, y0 = 9, y1 = -9;
     G.truck.body.traverse(o => { if (!o.isMesh || !o.geometry.attributes.position) return; const P = o.geometry.attributes.position; for (let i = 0; i < P.count; i++) zMax = Math.max(zMax, Math.abs(P.getZ(i))); });
+    if ((cfg.look || {}).model === 'goat') { goatFit(check, id, cfg, car, G); continue; }
     const tube = new Set((cfg.look || {}).tube || []), drawn = cfg.chassis.shapes.filter(sh => !tube.has(sh.kind)), panels = G.truck.body.children.slice(0, drawn.length);   // tube kinds = cages along the same outline
     for (const m of panels) { m.geometry.computeBoundingBox(); const b = m.geometry.boundingBox; x0 = Math.min(x0, b.min.x); x1 = Math.max(x1, b.max.x); y0 = Math.min(y0, b.min.y); y1 = Math.max(y1, b.max.y); }
     let X0 = 9, X1 = -9, Y0 = 9, Y1 = -9; for (const sh of drawn) for (const [x, y] of sh.points) { X0 = Math.min(X0, x); X1 = Math.max(X1, x); Y0 = Math.min(Y0, y); Y1 = Math.max(Y1, y); }

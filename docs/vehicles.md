@@ -7,7 +7,7 @@ New truck = one JSON in `vehicles/` + a `content.json` `vehicles` entry mirrored
 - Display names are dumb/lovable and give a rough image of the truck: Grandpa's Goat, Mud Hippo, Cage Frog, Redline Rhino, Lost Italian.
 
 ## Trucks
-- `crawler01` olive Jeep (C01): strongest Low (L = 4.4× H), best lowBrake, H tops at 43 km/h, tank 1.1.
+- `crawler01` olive Jeep (C01): strongest Low (L = 4.4× H), best lowBrake, H tops at 43 km/h, tank 1.1. Hardtop: the cab collision roof runs at 1.2 m to the tail (no bed shape); GL body = `look.model: "goat"` (renderer-gl-goat.md).
 - `crawler02` orange Bogger: fastest trans, H 40 km/h.
 - `crawler03` blue Buggy: H tops at 55 km/h, taller L/L- rpm map, tank 0.6, most rev tilt.
 - `crawler04` red V8 Truggy (barracuda sound), 1.35 t, H 55 km/h, tuned only via its JSON, taller L/L- rpm map, tank 0.75.
@@ -24,4 +24,4 @@ New truck = one JSON in `vehicles/` + a `content.json` `vehicles` entry mirrored
 ## Showroom
 - Start screen = showroom (`refs/Updated_UI.png`). Index `preview()` = own flat `SHOWROOM` world; a new truck spawns `SHOW_DROP` 0.5 m up (drops + settles, no damage). START builds a fresh run world.
 - Picking a truck = `parade` in index `idle()`: the parked one starts and drives off right, the new one rolls in from the left, eases to x 0, keys off.
-- GL placeholder bodies (`renderer-gl.js _rigParts`, by `look.style`): the physics outlines + glass, flares, bumpers, lamps and per-rig parts (Jeep spare + roof rack, Bogger stacks + light bar + bed rails, Buggy cage + seats + rear engine, Truggy bed + cage + spare, Fango wing + louvres + light strips). Wheel arches are cut into the outlines round each tyre at full bump (`arches`, `cut`, from `getShape().axles`), with a flare band and a dark inner well. One merged mesh per colour. `swapBody` replaces the whole group with a 3D model.
+- GL placeholder bodies (`renderer-gl.js _rigParts`, by `look.style`): the physics outlines + glass, flares, bumpers, lamps and per-rig parts (Jeep spare + roof rack, Bogger stacks + light bar + bed rails, Buggy cage + seats + rear engine, Truggy bed + cage + spare, Fango wing + louvres + light strips). Wheel arches are cut into the outlines round each tyre at full bump (`arches`, `cut`, from `getShape().axles`), with a flare band and a dark inner well. One merged mesh per colour. `swapBody` replaces the whole group with a 3D model (the Goat: `look.model`, renderer-gl-goat.md).

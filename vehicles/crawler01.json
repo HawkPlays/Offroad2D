@@ -1,7 +1,7 @@
 {
   "name": "Crawler 01",
   "paint": { "body": "#5f6e3d", "bed": "#56653a", "frame": "#26282a", "trim": "#34372f" },
-  "look": { "style": "jeep", "links": 4, "tread": { "lugs": 14, "kind": "lug", "depth": 0.05 }, "rim": "#9a9fa5", "rimFinish": "steel",
+  "look": { "style": "jeep", "model": "goat", "links": 4, "tread": { "lugs": 14, "kind": "lug", "depth": 0.05 }, "rim": "#9a9fa5", "rimFinish": "steel",
             "coil": { "spring": "#3d4232", "body": "#22252a" } },
   "chassis": {
     "mass": 1400,
@@ -12,8 +12,7 @@
     "shapes": [
       { "kind": "frame", "points": [[-1.95, -0.22], [1.6, -0.22], [2.05, 0.08], [2.0, 0.3], [-2.0, 0.3]] },
       { "kind": "hood",  "points": [[0.55, 0.3], [2.0, 0.3], [1.9, 0.6], [0.7, 0.68]] },
-      { "kind": "cab",   "points": [[-1.25, 0.3], [0.7, 0.3], [0.7, 0.68], [0.3, 1.2], [-1.05, 1.2]] },
-      { "kind": "bed",   "points": [[-2.0, 0.3], [-1.25, 0.3], [-1.25, 0.62], [-2.0, 0.62]] }
+      { "kind": "cab",   "points": [[-2.0, 0.3], [0.7, 0.3], [0.7, 0.68], [0.3, 1.2], [-2.0, 1.2]] }
     ]
   },
   "wheels": { "radius": 0.46, "mass": 38, "inertia": 5.0, "grip": 1.0 },

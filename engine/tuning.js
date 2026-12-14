@@ -100,6 +100,7 @@ export const TUNING = {
         bronze: { metal: 1, rough: 0.34 }, alloy: { metal: 1, rough: 0.26 } },
       rimMaxLum: 0.12,   // rim colour darkened (linear luminance cap, hue kept): steel / alloy read as dark steel, not flat light grey
       rimEnv: { day: 0.5, dusk: 0.6, overcast: 0.55, night: 1.4, showroom: 0.6 },
+      goatEnv: { body: 0.6, glass: 0.9, max: 0.6 },      // Goat body (gl-goat.js) env reflections: x min(rimEnv, max) per atmosphere (paint satin, glass glossy; no night boost)
       // log variety: second-bark patch weight cap (mixed barks)
       barkMix: 0.75,
       logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)

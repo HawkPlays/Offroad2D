@@ -54,12 +54,12 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `renderer-gl.md`: WebGL renderer (default; `?r=canvas` fallback, FPS overlay), shared render-math, camera match, pose, squash, wheels. Read for any GL work.
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet look, signs, flags, spotter, shake, falls.
 - `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
-- `renderer-gl-detail.md`: GL meshes: displacement, logs, stones, bridges, anchors, tyres.
+- `renderer-gl-detail.md`: GL meshes: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-goat.md`: Goat body.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows, `tools/gl-luma.mjs`. Read for GL look work.
-- `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay. Read for visual work.
+- `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.
 - `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD / input.
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns. Read for sound work.
-- `tests-render.md`: render-angle harness (static + live phone-size checks). Read for render tests.
+- `tests-render.md`: render-angle harness (static + live phone-size checks).
 - `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules. Read before tests.
 - `level-lint.md`: level-lint rules + named limits, `sections`, strings. Read before editing a level or a rule.
