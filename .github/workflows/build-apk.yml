@@ -56,6 +56,7 @@ jobs:
 
           run_num = int(os.environ["RUN_NUMBER"])
           src = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", src, count=1)
+          src = re.sub(r'versionName\s+"[^"]*"', f'versionName "1.0.{run_num}"', src, count=1)
 
           signing_block = """
           signingConfigs {
