@@ -580,27 +580,28 @@ export class RendererGL {
   *benchSteps(frame) {
     if (!this.gl || !this.terrain) return null;
     const fixed = this._auto ? null : { tier: this.q.tier, dpr: this.q.dpr };
-    const A = this._auto || (this._auto = createGlAuto(TUNING.render.gl.auto, this.autoMemory && this.autoMemory.gl2));
+    const A = this._auto || (this._auto = createGlAuto(TUNING.render.gl.auto, this.autoMemory && this.autoMemory.gl3));
     const P = TUNING.render.gl.auto, S = P.steps, B = P.bench, gl = this.gl.getContext(), px = new Uint8Array(4), ms = [], t0 = performance.now();
     const W = this._dynWarm, f0 = { ...frame, dt: 0, dyn: W && frame.dyn ? { ...frame.dyn, logs: W.logs, planks: W.planks } : frame.dyn };   // settled poses: no re-seat at stray poses
     const fin = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px), draw = () => this.draw(f0);
     this._tier(S[S.length - 1][0], S[S.length - 1][1]);
     for (let k = 0; k < B.warm; k++) { draw(); if (k % 4 === 3) fin(); }
     fin();
-    let pick = 0, waited = 0;
-    for (let i = S.length - 1; i >= 0; i--) {
+    let pick = P.floor, weak = false, waited = 0;
+    for (let i = S.length - 1; i >= P.floor; i--) {
       { const w = performance.now(); yield; waited += performance.now() - w; }
       this._tier(S[i][0], S[i][1]); draw(); fin();
       let best = Infinity;
       for (let b = 0; b < B.batches; b++) { const t = performance.now(); for (let k = 0; k < B.frames; k++) draw(); fin(); best = Math.min(best, (performance.now() - t) / B.frames); }
       ms[i] = +best.toFixed(1);
+      if (i === S.length - 1 && best > B.weak) { weak = true; pick = i; break; }      // 30 fps device: nothing else to measure
       if (best <= B.budget) { pick = i; break; }
-      if (performance.now() - t0 - waited > B.maxMs) { pick = Math.max(0, i - 1); break; }
+      if (performance.now() - t0 - waited > B.maxMs) { pick = Math.max(P.floor, i - 1); break; }
     }
-    A.bench = { pick, ms, v: 2 }; A.step = pick; A.ceil = Math.min(S.length - 1, pick + 1); A.cap = A.lock ? 30 : 0;
+    A.useBench({ pick, ms, weak, v: 3 });
     this._autoSave();
     if (fixed) { this._auto = null; this.q.cap = 0; this._tier(fixed.tier, fixed.dpr); } else this._autoApply();
-    const tot = Math.round(performance.now() - t0), txt = `bench ${ms.map((m, i) => m == null ? '' : `${S[i][0][0]}${S[i][1]} ${m}`).filter(Boolean).reverse().join(', ')} -> step ${pick} (${tot} ms)`;
+    const tot = Math.round(performance.now() - t0), txt = `bench ${ms.map((m, i) => m == null ? '' : `${S[i][0][0]}${S[i][1]} ${m}`).filter(Boolean).reverse().join(', ')} -> step ${A.step}${weak ? ' @30 fps' : ''} (${tot} ms)`;
     if (this.stutter) { this.stutter.note(txt); this.stutter.info.bench = txt; }
     console.log('[auto] ' + txt);
     return A.bench;
@@ -641,7 +642,7 @@ export class RendererGL {
     if (mode === 'auto' && this._auto) return;                       // already adapting: keep its state (no reset, no jump)
     this.q.mode = mode;
     if (mode === 'auto') {
-      const m = this.autoMemory && this.autoMemory.gl2;                // gl2: ladder + benchmark of 2026-12-14 (older 'gl' memory ignored)
+      const m = this.autoMemory && this.autoMemory.gl3;                // gl3: quality floor (older 'gl' / 'gl2' memory ignored)
       this._auto = createGlAuto(TUNING.render.gl.auto, m);
       this._autoLast = 0;
       if (m) this._autoSave();                                       // aged / relaxed memory written back
@@ -649,11 +650,11 @@ export class RendererGL {
     } else { this._auto = null; this.q.cap = 0; this._tier(mode, QMODES[mode]); }
   }
   _autoApply() { const A = this._auto, [t, d] = TUNING.render.gl.auto.steps[A.step]; this.q.cap = A.cap; this._tier(t, d); }
-  _autoSave() { const m = { ...(this.autoMemory || {}), gl2: this._auto.mem() }; delete m.gl; this.autoMemory = m; try { this.onAutoMemory?.(m); } catch (_) {} }
+  _autoSave() { const m = { ...(this.autoMemory || {}), gl3: this._auto.mem() }; delete m.gl; delete m.gl2; this.autoMemory = m; try { this.onAutoMemory?.(m); } catch (_) {} }
   /** Stutter log header: AUTO memory + its last windows. */
   autoInfo() { const A = this._auto; return A ? `auto ${JSON.stringify(A.mem())}\nauto windows:\n  ${A.log.slice(-12).join('\n  ')}` : `gfx ${this.q.mode}`; }
   /** AUTO without a benchmark yet on this device (glue: run bench() once, behind the loading screen). */
-  get needsBench() { const m = this._auto || (this.autoMemory && this.autoMemory.gl2); return !!(this.gl && !(m && m.bench)); }
+  get needsBench() { const m = this._auto || (this.autoMemory && this.autoMemory.gl3); return !!(this.gl && !(m && m.bench)); }
   /** AUTO: one run frame (not the showroom, not dt 0): the interval since the last one; a step change re-tiers before this draw. */
   _autoTick() {
     const A = this._auto, now = performance.now(), dt = this._autoLast ? now - this._autoLast : 0; this._autoLast = now;

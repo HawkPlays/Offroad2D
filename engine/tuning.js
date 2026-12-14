@@ -121,13 +121,13 @@ export const TUNING = {
       settle: { frames: 12, gapMs: 50, maxMs: 6000 },    // loading screen stays until this many showroom frames in a row came within gapMs
       // AUTO (engine/gl-auto.js, docs/renderer-gl-perf.md): [tier, dpr] cheapest first; starts at the device's saved step, else its
       // benchmark pick, else `start`; windows of `win` frames (trim = worst intervals dropped), lag / smooth / worse = trimmed-mean
-      // ratios to the draw interval, capMed = median ratio of a "slow" window (capAfter s of them in a row at step 0 -> 30 fps cap, lifted
-      // after retry s, doubling), cpu60 = CPU ms per 60 fps frame over which lockAfter s of windows lock 30 fps for good; cool / warm s,
-      // relax launches. bench (first launch only): `warm` frames at the top, then top-down `batches` x `frames` per step, pick = the
-      // first step whose best batch ms per frame <= budget, ≤ maxMs total
+      // ratios to the draw interval. floor = lowest step shown at 60 fps (med@1: no blurry picture for frame rate); floorBad bad
+      // windows there -> 30 fps with the full ladder. cpu60 = CPU ms per 60 fps frame over which lockAfter s of windows lock 30 fps;
+      // cool / warm s, relax launches. bench (first launch only): `warm` frames at the top, then top-down `batches` x `frames` per
+      // step down to the floor, pick = the first whose best ms per frame <= budget; top step > weak ms = 30 fps from the start
       auto: { steps: [['low', 0.75], ['low', 0.85], ['low', 1], ['med', 1], ['med', 1.25], ['med', 1.5]], start: 2, win: 30, trim: 2,
-        lag: 1.06, smooth: 1.025, worse: 1.6, downAfter: 1, upAfter: 24, cool: 1, warm: 0.6, capMed: 1.12, capAfter: 3, retry: 20,
-        cpu60: 13, lockAfter: 5, relax: 3, minHz: 55, bench: { warm: 12, batches: 3, frames: 5, budget: 14, maxMs: 1800 } },
+        lag: 1.06, smooth: 1.025, worse: 1.6, downAfter: 1, upAfter: 24, cool: 1, warm: 0.6, floor: 3, floorBad: 4,
+        cpu60: 13, lockAfter: 5, relax: 3, minHz: 55, bench: { warm: 12, batches: 3, frames: 5, budget: 14, weak: 16, maxMs: 1800 } },
       // parallax layers far -> near: [parallax, top, height (fractions of the view height), haze at the top, haze at the foot,
       // foot darkening]; near bushes: small for their depth (a ~1.5 m bush 40+ m back), foot sinks into shade
       layers: [[0.03, 0.06, 0.40, 0.16, 0.5], [0.07, 0.17, 0.34, 0.1, 0.42], [0.14, 0.33, 0.16, 0.02, 0.12, 0.35]],
