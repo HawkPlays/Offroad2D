@@ -43,7 +43,7 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
   housing bar. Lenses = a reflector grid (vertical sawtooth ridges ~1.1 cm pitch, 2 mm deep, in cells; kinds `tl0..6` /
   `rv0..6`: per-cell colour + glow weight, brighter at the lens centre + jitter; glossy). Tailgate seam + hinges sit inboard.
 - Draw calls: 2 (opaque body + glass). Glass is far side first (sorted), double-sided, per-vertex tint + alpha (`GLASS`: windows
-  0.64 -> 0.86 bottom -> top, lamp covers clear 0.16): the cabin, cage and lit reflectors show.
+  0.48 -> 0.7 bottom -> top + dust, lamp covers clear 0.16): the cabin, cage and lit reflectors show.
 - Triangles: full ~14k, LOW ~7.6k (`_goatLite()`: tier without `detail`; `_goatQ()` swaps on a tier change).
 - Lamps: vertex attribute `pbr.z` (1 head, 2 tail, 3 amber, 4 reverse; tail / reverse k ± 0.3 = glow weight 1 + 2.5 x the
   offset) adds emissive from the renderer's `lampM.color` (head, stall dim, cranking dip), `tailM.color` (lamps on + brake
@@ -82,8 +82,12 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
   rust-through (dark, pitted, rough), mud (dried light edge, dark wet core, rough, crust) or top dust. `goatTextures(S, paint,
   shape, true)` also returns `masks` (R wear, G rust, B dirt; atlas layout) for a later GLB bake; `o2dGoatAtlas({map})` in
   `tools/goat-preview.html` shows colour / masks / rough / normal headless.
-- Glass: per pane bottom -> top gradient (ground-dark `#05080a` alpha 0.64 -> sky `#1b2630` alpha 0.86: the seats and the
-  lighter `cage` tubes show low down), diagonal sheen bands in object space (windows only), env map x `goatEnv.glass`.
+- Glass (plain old glass, not a tint): per pane bottom -> top gradient (`#0c1110` alpha 0.48 -> `#29322f` alpha 0.7: the seats
+  and the lighter `cage` tubes show), then the glass shader (windows only, attribute `gq` = pane metres u / v / width (< 0 =
+  windscreen) / height): blotchy dust film, thicker at the seals and the bottom, dried water spots, fine scratches, windscreen
+  wiper arcs (cleaner inside, a dirt ridge at the sweep edge), a faint broken sheen; dust is matte (roughness up). Dirt level
+  `uGDirt` (`goat.setGlassDirt(k)`, 0 clean .. 1 heavy): starts at `TUNING.render.gl.goatGlass.dirt` 0.3 (slight dust, a
+  normal jeep); a later procedural-dirt step raises it with driving (1 = the heavy look). Env map x `goatEnv.glass`.
 - Frame cost (S23U, o2dAB level02 day vs the placeholder, same page): MED p50 +2.2-2.6 ms (p90 equal), LOW +0.5 ms; draw calls
   106 vs 115 (fewer), +10k tris. Step 2b (o2dBench level02 day, new vs old): MED p50 12.4-13.5 vs 13.8 ms, LOW 6.3 vs 6.3: no
   measurable change. Phone timings swing ±40 %.

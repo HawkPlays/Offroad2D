@@ -1483,7 +1483,7 @@ export class RendererGL {
   /** Build the code-built Goat body (gl-goat.js): full or cut-down (lite), its canvas atlas (none headless). */
   _goatBuild(shape, lampM, tailM, lite, revC) {
     const pt = shape.paint || {}, tex = this.headless ? null : goatTextures(lite ? 512 : 1024, pt.body || '#5f6e3d', shape);
-    return buildGoat(shape, { lite, tex, lampM, tailM, revC, paint: pt.body || '#5f6e3d' });
+    return buildGoat(shape, { lite, tex, lampM, tailM, revC, glassDirt: TUNING.render.gl.goatGlass.dirt, paint: pt.body || '#5f6e3d' });
   }
   /** Tier switch: swap the Goat body for its full / cut-down build (built once each, on first need). */
   _goatQ() {

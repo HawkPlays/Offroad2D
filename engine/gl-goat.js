@@ -30,8 +30,9 @@ for (let q = 0; q < 7; q++) {
 }
 
 // glass pass kinds: tint (sRGB) + alpha per vertex, bottom -> top of each pane (windows: the ground reflection below, sky above;
-// clearer low down, so the seats + cage show through; lamp covers: clear, glossy, flat)
-const GLASS = { glass: { c: new THREE.Color('#05080a'), c1: new THREE.Color('#1b2630'), a: 0.64, a1: 0.86 }, lampGlass: { c: new THREE.Color('#e4ecee'), a: 0.16 } };
+// clearer low down, so the seats + cage show through; plain old glass, not a tint: the shader adds the wear); lamp covers:
+// clear, glossy, flat
+const GLASS = { glass: { c: new THREE.Color('#0c1110'), c1: new THREE.Color('#29322f'), a: 0.48, a1: 0.7 }, lampGlass: { c: new THREE.Color('#e4ecee'), a: 0.16 } };
 
 // ---- atlas layout (px in a 1024 square, canvas y down; a = horizontal coord, b = vertical, metres) --------------------------
 const LAY = {
@@ -524,17 +525,43 @@ function assemble(acc, tex, opts, lite) {
   };
   body.customProgramCacheKey = () => 'goat-body' + (tex ? '-tex' : '');
   const glass = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.12, metalness: 0, transparent: true, opacity: 1, side: THREE.DoubleSide, envMapIntensity: 1.1 });
-  glass.onBeforeCompile = sh => {                                    // per-vertex alpha (GLASS kinds)
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float galpha; varying float vGa; varying vec3 vLp;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGa = galpha; vLp = position;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGa; varying vec3 vLp;').replace('#include <color_fragment>', `#include <color_fragment>
-  { float q = sin((vLp.x + vLp.z * 0.35 + vLp.y * 1.5) * 6.5), sh = (smoothstep(0.9, 1.0, q) * 0.7 + smoothstep(0.985, 1.0, sin((vLp.x + vLp.y * 1.5) * 6.5 + 2.2)) * 0.5) * step(0.4, vGa);
-    diffuseColor.rgb += vec3(0.1, 0.12, 0.13) * sh; diffuseColor.a = min(1.0, diffuseColor.a * vGa + 0.08 * sh); }`);   // windows: diagonal sheen bands
+  const UG = { uGDirt: { value: opts.glassDirt ?? 0.3 } };
+  glass.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, UG);                                    // per-vertex alpha (GLASS kinds)
+    // windows (vGa > 0.4) get worn utility glass: a dust film (thicker toward the seals and the bottom, blotchy), dried water
+    // spots, fine scratches, wiper arcs on the windscreen (cleaner inside, a dirt ridge at the sweep edge), a faint broken
+    // sheen; dust is matte (roughness up). gq = pane metres (u along, v up, width (< 0: windscreen), height). uGDirt = dirt
+    // level (G.setGlassDirt): opts.glassDirt at the start (slight dust), 1 = a long dirty run (later: procedural dirt step).
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float galpha; attribute vec4 gq; varying float vGa; varying vec3 vLp; varying vec4 vGq;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGa = galpha; vLp = position; vGq = gq;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying float vGa; varying vec3 vLp; varying vec4 vGq; uniform float uGDirt; float gDust = 0.0;
+float gH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float gN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(gH(i), gH(i + vec2(1.0, 0.0)), f.x), mix(gH(i + vec2(0.0, 1.0)), gH(i + vec2(1.0, 1.0)), f.x), f.y); }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  diffuseColor.a *= vGa;
+  if (vGa > 0.4) {
+    vec2 p = vGq.xy; float W = abs(vGq.z), Hh = vGq.w, e = min(min(p.x, W - p.x), min(p.y, Hh - p.y));
+    float n = gN(p * 7.0) * 0.6 + gN(p * 19.0 + 3.7) * 0.4;
+    float d = (0.2 + 0.6 * smoothstep(0.07, 0.0, e) + 0.45 * smoothstep(0.2, 0.0, p.y) + 0.2 * smoothstep(0.1, 0.0, Hh - p.y)) * (0.45 + 1.0 * n);
+    if (vGq.z < 0.0) { float r1 = length(p - vec2(W * 0.28, -0.03)), r2 = length(p - vec2(W * 0.72, -0.03)), R = Hh * 0.92;
+      float in1 = smoothstep(R, R - 0.03, r1) * smoothstep(0.08, 0.12, r1), in2 = smoothstep(R, R - 0.03, r2) * smoothstep(0.08, 0.12, r2);
+      float rid = max(smoothstep(0.04, 0.0, abs(r1 - R + 0.01)), smoothstep(0.04, 0.0, abs(r2 - R + 0.01)));
+      d = d * (1.0 - 0.7 * max(in1, in2)) + 0.35 * rid * n; }
+    d += smoothstep(0.9, 0.97, gN(p * 70.0)) * 0.35;                                                // dried water spots
+    gDust = clamp(d * uGDirt + smoothstep(0.985, 1.0, gN(vec2(p.x * 3.0, p.y * 160.0))) * (0.1 + 0.15 * uGDirt), 0.0, 1.0);   // x dirt level, + scratches
+    float q = sin((vLp.x + vLp.z * 0.35 + vLp.y * 1.5) * 6.5), sh = smoothstep(0.93, 1.0, q) * (1.0 - gDust) * smoothstep(0.35, 0.7, n);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.26, 0.18), gDust * 0.7) + vec3(0.06, 0.07, 0.07) * sh;
+    diffuseColor.a = min(1.0, mix(diffuseColor.a, 0.93, gDust * 0.55) + 0.05 * sh);
+  }`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.85, gDust);');
   };
   glass.customProgramCacheKey = () => 'goat-glass';
   const mBody = new THREE.Mesh(new THREE.BufferGeometry(), body), mGlass = new THREE.Mesh(new THREE.BufferGeometry(), glass);
   mBody.name = 'goat-body'; mGlass.name = 'goat-glass'; mGlass.renderOrder = 1; group.add(mBody, mGlass);
   const on = new Map(GOAT_PARTS.map(n => [n, true]));
   const G = { group, parts: on, materials: { body, glass }, lite, tris: 0, acc,
+    /** Glass dirt level: 0 clean .. 1 heavy (dust film, wiper arcs, spots). */
+    setGlassDirt(k) { UG.uGDirt.value = Math.max(0, Math.min(1, k)); },
     setPart(name, v) { if (!on.has(name) || on.get(name) === !!v) return; on.set(name, !!v); rebuild(); },
     /** Triangle positions per part (tests: side-view fit). */
     partPositions(name) { const p = acc.parts.get(name); return [...p.o, ...p.g].map(e => e.p); } };
@@ -546,13 +573,16 @@ function assemble(acc, tex, opts, lite) {
     gb.computeBoundingSphere(); mBody.geometry.dispose(); mBody.geometry = gb;
     // glass: far side (-z) first, so the near panes blend over the cabin and the far panes
     const tri = []; for (const e of Gl) { let y0 = 1e9, y1 = -1e9; for (let t = 1; t < e.p.length; t += 3) { y0 = Math.min(y0, e.p[t]); y1 = Math.max(y1, e.p[t]); }
-      for (let t = 0; t < e.p.length; t += 9) tri.push({ z: (e.p[t + 2] + e.p[t + 5] + e.p[t + 8]) / 3, p: e.p.subarray(t, t + 9), n: e.n.subarray(t, t + 9), k: e.k, y0, dy: Math.max(1e-4, y1 - y0) }); }
+      let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (let t = 0; t < e.p.length; t += 3) { x0 = Math.min(x0, e.p[t]); x1 = Math.max(x1, e.p[t]); z0 = Math.min(z0, e.p[t + 2]); z1 = Math.max(z1, e.p[t + 2]); }
+      const alz = z1 - z0 > x1 - x0, q = { ax: alz ? 2 : 0, a0: alz ? z0 : x0, w: Math.max(1e-4, alz ? z1 - z0 : x1 - x0) * (alz && x0 + x1 > 0 ? -1 : 1) };   // along z + front = windscreen
+      for (let t = 0; t < e.p.length; t += 9) tri.push({ z: (e.p[t + 2] + e.p[t + 5] + e.p[t + 8]) / 3, p: e.p.subarray(t, t + 9), n: e.n.subarray(t, t + 9), k: e.k, y0, dy: Math.max(1e-4, y1 - y0), q }); }
     tri.sort((a, b) => a.z - b.z);
-    const gp = new Float32Array(tri.length * 9), gn = new Float32Array(tri.length * 9), gc = new Float32Array(tri.length * 9), ga = new Float32Array(tri.length * 3);
+    const gp = new Float32Array(tri.length * 9), gn = new Float32Array(tri.length * 9), gc = new Float32Array(tri.length * 9), ga = new Float32Array(tri.length * 3), gq = new Float32Array(tri.length * 12);
     tri.forEach((t, i) => { gp.set(t.p, 9 * i); gn.set(t.n, 9 * i); const K = t.k, c1 = K.c1 || K.c, a1 = K.a1 ?? K.a;
-      for (let v = 0; v < 3; v++) { const u = (t.p[3 * v + 1] - t.y0) / t.dy, w = u * u; gc[9 * i + 3 * v] = K.c.r + (c1.r - K.c.r) * w; gc[9 * i + 3 * v + 1] = K.c.g + (c1.g - K.c.g) * w; gc[9 * i + 3 * v + 2] = K.c.b + (c1.b - K.c.b) * w; ga[3 * i + v] = K.a + (a1 - K.a) * u; } });
+      for (let v = 0; v < 3; v++) { const u = (t.p[3 * v + 1] - t.y0) / t.dy, w = u * u; gc[9 * i + 3 * v] = K.c.r + (c1.r - K.c.r) * w; gc[9 * i + 3 * v + 1] = K.c.g + (c1.g - K.c.g) * w; gc[9 * i + 3 * v + 2] = K.c.b + (c1.b - K.c.b) * w; ga[3 * i + v] = K.a + (a1 - K.a) * u;
+        gq.set([t.p[3 * v + t.q.ax] - t.q.a0, t.p[3 * v + 1] - t.y0, t.q.w, t.dy], 12 * i + 4 * v); } });
     const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(gp, 3)); gg.setAttribute('normal', new THREE.BufferAttribute(gn, 3));
-    gg.setAttribute('color', new THREE.BufferAttribute(gc, 3)); gg.setAttribute('galpha', new THREE.BufferAttribute(ga, 1)); gg.computeBoundingSphere();
+    gg.setAttribute('color', new THREE.BufferAttribute(gc, 3)); gg.setAttribute('galpha', new THREE.BufferAttribute(ga, 1)); gg.setAttribute('gq', new THREE.BufferAttribute(gq, 4)); gg.computeBoundingSphere();
     mGlass.geometry.dispose(); mGlass.geometry = gg;
     G.tris = (gb.attributes.position.count + gg.attributes.position.count) / 3;
   };
