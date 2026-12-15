@@ -20,7 +20,7 @@ const MAT = {
   rope: { c: '#c8b48a', r: 1.35, m: 0, g: 1 }, board: { c: '#5e5238', r: 1.25, m: 0, g: 1 }, mirror: { c: '#7d8a92', r: 0.2, m: 0.9, g: 1 },
   head: { c: '#e6e2d4', r: 0.3, m: 0, g: 1, k: 1 }, tail: { c: '#5a0c08', r: 0.2, m: 0, g: 1, k: 2 }, amber: { c: '#7a4410', r: 0.35, m: 0, g: 1, k: 3 },
   reflector: { c: '#d6d6d0', r: 0.22, m: 0.9, g: 1, k: 1 },
-  lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 }, bezel: { c: '#1c1c1b', r: 0.45, m: 0.05, g: 1 },
+  lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 }, cage: { c: '#55575a', r: 0.75, m: 0.5, g: 1 }, bezel: { c: '#1c1c1b', r: 0.45, m: 0.05, g: 1 },
 };
 // tail-light lens cells tl0..tl6 (red) / rv0..rv6 (clear reverse): darker -> brighter, glow weight 0.25 -> 1.75
 for (let q = 0; q < 7; q++) {
@@ -29,8 +29,9 @@ for (let q = 0; q < 7; q++) {
   MAT['rv' + q] = { c: c('#8e8c86', '#dcd8cc'), r: 0.14, m: 0.08, g: 1, k: 4 + (q - 3) * 0.1 };
 }
 
-// glass pass kinds: tint (sRGB) + alpha per vertex (windows: dark, mostly opaque; lamp covers: clear, glossy)
-const GLASS = { glass: { c: new THREE.Color('#080c0f'), a: 0.8 }, lampGlass: { c: new THREE.Color('#e4ecee'), a: 0.16 } };
+// glass pass kinds: tint (sRGB) + alpha per vertex, bottom -> top of each pane (windows: the ground reflection below, sky above;
+// clearer low down, so the seats + cage show through; lamp covers: clear, glossy, flat)
+const GLASS = { glass: { c: new THREE.Color('#05080a'), c1: new THREE.Color('#1b2630'), a: 0.64, a1: 0.86 }, lampGlass: { c: new THREE.Color('#e4ecee'), a: 0.16 } };
 
 // ---- atlas layout (px in a 1024 square, canvas y down; a = horizontal coord, b = vertical, metres) --------------------------
 const LAY = {
@@ -455,15 +456,15 @@ function* goatAccSteps(shape, opts) {
   acc.add('interior', extr([[-1.35, belt], [-1.25, belt], [-1.2, belt + 0.3], [-1.3, belt + 0.3]], -gT + 0.08, gT - 0.08, lite ? 0 : 0.02, 1), 'seat', 40);
   const cz = gT - 0.06, cy = gtop - 0.05, cg = 0.022, hx = bPil - 0.06;
   for (const s of [-1, 1]) {
-    acc.add('interior', cyl([hx, belt, s * cz], [hx, cy, s * cz], cg, seg), 'frame');
-    acc.add('interior', cyl([tail + 0.12, belt, s * cz], [tail + 0.12, cy, s * cz], cg, seg), 'frame');
-    acc.add('interior', cyl([tail + 0.12, cy, s * cz], [wsAt(cy) - 0.06, cy, s * cz], cg, seg), 'frame');
-    acc.add('interior', cyl([wsAt(cy) - 0.06, cy, s * cz], [wsAt(belt + 0.05) - 0.06, belt + 0.05, s * cz], cg, seg), 'frame');
+    acc.add('interior', cyl([hx, belt, s * cz], [hx, cy, s * cz], cg, seg), 'cage');
+    acc.add('interior', cyl([tail + 0.12, belt, s * cz], [tail + 0.12, cy, s * cz], cg, seg), 'cage');
+    acc.add('interior', cyl([tail + 0.12, cy, s * cz], [wsAt(cy) - 0.06, cy, s * cz], cg, seg), 'cage');
+    acc.add('interior', cyl([wsAt(cy) - 0.06, cy, s * cz], [wsAt(belt + 0.05) - 0.06, belt + 0.05, s * cz], cg, seg), 'cage');
   }
-  acc.add('interior', cyl([hx, cy, -cz], [hx, cy, cz], cg, seg), 'frame');
-  acc.add('interior', cyl([tail + 0.12, cy, -cz], [tail + 0.12, cy, cz], cg, seg), 'frame');
-  acc.add('interior', cyl([hx, cy, cz], [tail + 0.12, belt + 0.06, cz], cg, seg), 'frame');
-  acc.add('interior', cyl([hx, cy, -cz], [tail + 0.12, belt + 0.06, -cz], cg, seg), 'frame');
+  acc.add('interior', cyl([hx, cy, -cz], [hx, cy, cz], cg, seg), 'cage');
+  acc.add('interior', cyl([tail + 0.12, cy, -cz], [tail + 0.12, cy, cz], cg, seg), 'cage');
+  acc.add('interior', cyl([hx, cy, cz], [tail + 0.12, belt + 0.06, cz], cg, seg), 'cage');
+  acc.add('interior', cyl([hx, cy, -cz], [tail + 0.12, belt + 0.06, -cz], cg, seg), 'cage');
 
   yield;
   // glass: recessed in the seals (side panes 1.6 cm in from the greenhouse face, rear 2 cm), far side first (sorted at merge); windscreen above
@@ -524,8 +525,10 @@ function assemble(acc, tex, opts, lite) {
   body.customProgramCacheKey = () => 'goat-body' + (tex ? '-tex' : '');
   const glass = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.12, metalness: 0, transparent: true, opacity: 1, side: THREE.DoubleSide, envMapIntensity: 1.1 });
   glass.onBeforeCompile = sh => {                                    // per-vertex alpha (GLASS kinds)
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float galpha; varying float vGa;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGa = galpha;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGa;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vGa;');
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float galpha; varying float vGa; varying vec3 vLp;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGa = galpha; vLp = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGa; varying vec3 vLp;').replace('#include <color_fragment>', `#include <color_fragment>
+  { float q = sin((vLp.x + vLp.z * 0.35 + vLp.y * 1.5) * 6.5), sh = (smoothstep(0.9, 1.0, q) * 0.7 + smoothstep(0.985, 1.0, sin((vLp.x + vLp.y * 1.5) * 6.5 + 2.2)) * 0.5) * step(0.4, vGa);
+    diffuseColor.rgb += vec3(0.1, 0.12, 0.13) * sh; diffuseColor.a = min(1.0, diffuseColor.a * vGa + 0.08 * sh); }`);   // windows: diagonal sheen bands
   };
   glass.customProgramCacheKey = () => 'goat-glass';
   const mBody = new THREE.Mesh(new THREE.BufferGeometry(), body), mGlass = new THREE.Mesh(new THREE.BufferGeometry(), glass);
@@ -542,10 +545,12 @@ function assemble(acc, tex, opts, lite) {
     const gb = new THREE.BufferGeometry(); gb.setAttribute('position', cat(O, 'p', 3)); gb.setAttribute('normal', cat(O, 'n', 3)); gb.setAttribute('uv', cat(O, 'uv', 2)); gb.setAttribute('color', cat(O, 'col', 3)); gb.setAttribute('pbr', cat(O, 'pbr', 3));
     gb.computeBoundingSphere(); mBody.geometry.dispose(); mBody.geometry = gb;
     // glass: far side (-z) first, so the near panes blend over the cabin and the far panes
-    const tri = []; for (const e of Gl) for (let t = 0; t < e.p.length; t += 9) tri.push({ z: (e.p[t + 2] + e.p[t + 5] + e.p[t + 8]) / 3, p: e.p.subarray(t, t + 9), n: e.n.subarray(t, t + 9), k: e.k });
+    const tri = []; for (const e of Gl) { let y0 = 1e9, y1 = -1e9; for (let t = 1; t < e.p.length; t += 3) { y0 = Math.min(y0, e.p[t]); y1 = Math.max(y1, e.p[t]); }
+      for (let t = 0; t < e.p.length; t += 9) tri.push({ z: (e.p[t + 2] + e.p[t + 5] + e.p[t + 8]) / 3, p: e.p.subarray(t, t + 9), n: e.n.subarray(t, t + 9), k: e.k, y0, dy: Math.max(1e-4, y1 - y0) }); }
     tri.sort((a, b) => a.z - b.z);
     const gp = new Float32Array(tri.length * 9), gn = new Float32Array(tri.length * 9), gc = new Float32Array(tri.length * 9), ga = new Float32Array(tri.length * 3);
-    tri.forEach((t, i) => { gp.set(t.p, 9 * i); gn.set(t.n, 9 * i); for (let v = 0; v < 3; v++) { gc[9 * i + 3 * v] = t.k.c.r; gc[9 * i + 3 * v + 1] = t.k.c.g; gc[9 * i + 3 * v + 2] = t.k.c.b; ga[3 * i + v] = t.k.a; } });
+    tri.forEach((t, i) => { gp.set(t.p, 9 * i); gn.set(t.n, 9 * i); const K = t.k, c1 = K.c1 || K.c, a1 = K.a1 ?? K.a;
+      for (let v = 0; v < 3; v++) { const u = (t.p[3 * v + 1] - t.y0) / t.dy, w = u * u; gc[9 * i + 3 * v] = K.c.r + (c1.r - K.c.r) * w; gc[9 * i + 3 * v + 1] = K.c.g + (c1.g - K.c.g) * w; gc[9 * i + 3 * v + 2] = K.c.b + (c1.b - K.c.b) * w; ga[3 * i + v] = K.a + (a1 - K.a) * u; } });
     const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(gp, 3)); gg.setAttribute('normal', new THREE.BufferAttribute(gn, 3));
     gg.setAttribute('color', new THREE.BufferAttribute(gc, 3)); gg.setAttribute('galpha', new THREE.BufferAttribute(ga, 1)); gg.computeBoundingSphere();
     mGlass.geometry.dispose(); mGlass.geometry = gg;
@@ -557,20 +562,33 @@ function assemble(acc, tex, opts, lite) {
 
 // ---- procedural textures ----------------------------------------------------------------------------------------------------
 const TEXC = new Map();
-/** Atlas textures (colour, normal, roughness) at size S (1024 full, 512 lite); null without a DOM. Cached per size + paint. */
-export function goatTextures(S, paintHex, shape) { const it = goatTextureSteps(S, paintHex, shape); let r; while (!(r = it.next()).done); return r.value; }
+/** Atlas textures (colour, normal, roughness) at size S (1024 full, 512 lite); null without a DOM. Cached per size + paint.
+ *  masks: also out.masks = the wear / rust / dirt mask atlas (canvas, R wear, G rust, B dirt; same layout, S / 2) for a later
+ *  GLB bake (tools only: not cached, not kept by the game). */
+export function goatTextures(S, paintHex, shape, masks = false) { const it = goatTextureSteps(S, paintHex, shape, masks); let r; while (!(r = it.next()).done); return r.value; }
 /** Generator: paints (or finds) the atlas a section per step (warm-up slicing); returns goatTextures' result. */
-export function* goatTextureSteps(S, paintHex, shape) {
+export function* goatTextureSteps(S, paintHex, shape, masks = false) {
   if (typeof document === 'undefined') return null;
-  const key = S + paintHex; if (TEXC.has(key)) return TEXC.get(key);
-  const mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d', { willReadFrequently: true }); x.setTransform(S / 1024, 0, 0, S / 1024, 0, 0); return [c, x]; };
-  const [cC, C] = mk(), [cH, H] = mk(), [cR, R] = mk();
-  yield* paintAtlas(C, H, R, paintHex, shape ? goatOutline(shape) : null, shape);
+  const key = S + paintHex; if (!masks && TEXC.has(key)) return TEXC.get(key);
+  const mk = (n = S) => { const c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d', { willReadFrequently: true }); x.setTransform(n / 1024, 0, 0, n / 1024, 0, 0); return [c, x]; };
+  const [cC, C] = mk(), [cH, H] = mk(), [cR, R] = mk(), [cM, M] = masks ? mk(S / 2) : [null, null];
+  yield* paintAtlas(C, H, R, paintHex, shape ? goatOutline(shape) : null, shape, S >= 1024 ? 2 : 4, M);
   const nC = yield* normalFromHeight(cH, S, 3.2);
   const T = (c, srgb) => { const t = new (THREE.CanvasTexture)(c); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 4; t.needsUpdate = true; return t; };
   const out = { map: T(cC, true), normal: T(nC, false), rough: T(cR, false) };
+  if (masks) return { ...out, masks: cM, colour: cC };
   TEXC.set(key, out); return out;
 }
+
+// value noise (seeded lattice, smooth) + fbm, metre-space inputs (every layout shares the scale); render-only (atlas paint)
+const NZ = (() => {
+  const N = 256, P = new Float32Array(N * N); let s = 1234567;
+  for (let i = 0; i < P.length; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; P[i] = s / 4294967296; }
+  const v = (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), w = fy * fy * (3 - 2 * fy), x0 = xi & 255, x1 = (xi + 1) & 255, y0 = (yi & 255) * N, y1 = ((yi + 1) & 255) * N;
+    const a = P[y0 + x0], b = P[y0 + x1], c = P[y1 + x0], d = P[y1 + x1]; return a + (b - a) * u + (c - a) * w + (a - b - c + d) * u * w; };
+  const fbm = (x, y, o = 4) => { let t = 0, amp = 0.5, f = 1, n = 0; for (let i = 0; i < o; i++) { t += amp * v(x * f + i * 19.1, y * f + i * 7.3); n += amp; amp *= 0.5; f *= 2.07; } return t / n; };
+  return { v, fbm };
+})();
 
 function* normalFromHeight(cH, S, k) {
   const src = cH.getContext('2d').getImageData(0, 0, S, S).data, c = document.createElement('canvas'); c.width = c.height = S;
@@ -587,7 +605,7 @@ function* normalFromHeight(cH, S, k) {
   x.putImageData(img, 0, 0); return c;
 }
 
-function* paintAtlas(C, H, R, paintHex, O, shape) {
+function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   let seed = 90210; const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296, rr = (a, b) => a + (b - a) * rnd();
   const rgba = (hex, a) => { const c = new THREE.Color(hex); return `rgba(${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)},${a})`; };
   const grey = (v, a = 1) => `rgba(${v},${v},${v},${a})`;
@@ -637,22 +655,135 @@ function* paintAtlas(C, H, R, paintHex, O, shape) {
   const Ls = LAY.side, Lt = LAY.top;
   const path = (ctx, L, pts, close = false) => { ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = P(L, p[0], p[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); if (close) ctx.closePath(); };
   const seam = (L, pts, close = false, w = 1.6) => {
+    path(C, L, pts, close); C.strokeStyle = 'rgba(38,32,20,0.14)'; C.lineWidth = w * 4; C.stroke();   // grime in the gap
     path(H, L, pts, close); H.strokeStyle = grey(40); H.lineWidth = w; H.stroke();
     path(C, L, pts, close); C.strokeStyle = 'rgba(20,22,14,0.55)'; C.lineWidth = w * 0.8; C.stroke();
     path(R, L, pts, close); R.strokeStyle = grey(215); R.lineWidth = w; R.stroke();
   };
   const raised = (L, x0, y0, x1, y1, v = 190) => { const [a, b] = P(L, x0, y1), [c, d] = P(L, x1, y0); H.fillStyle = grey(v); H.fillRect(a, b, c - a, d - b); C.fillStyle = 'rgba(40,42,36,0.5)'; C.fillRect(a, b, c - a, d - b); };
   yield;
-  // 3. side: panel lines, door, hinges, fuel door, body crease, window rubbers, tail-light housing
   const wsAt = O.wsAt, cw = O.cowl;
   const xD = cw[0] - 0.008, xF = cw[0] + 0.012;                       // door front edge, fender rear edge (= the geometry)
+  const axl = (shape && shape.axles) || [], arches = axl.map(a => goatArch(a.x, ys, (shape ? shape.wheelRadius : 0.46) + 0.04, a.y1));
+  const wins = [[bPil + 0.08, 0.715, wsAt(0.715) - 0.085, 1.085], [O.tail + 0.2, 0.715, bPil - 0.1, 1.085]];
+  // 2b. panel tones: replaced / resprayed panels sit a shade off (door darker + greener, hardtop chalkier, front fenders warmer,
+  // the bonnet more sun)
+  const rectM = (ctx, L, a0, b0, a1, b1, st) => { const [x0, y0] = P(L, a0, b0), [x1, y1] = P(L, a1, b1); ctx.fillStyle = st; ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); };
+  rectM(C, Ls, bPil, -0.085, xD, gtop - 0.035, 'rgba(52,64,40,0.16)');
+  rectM(C, Ls, O.tail, belt, O.ws[0] + 0.2, O.roof + 0.1, 'rgba(176,174,150,0.09)');
+  rectM(C, Ls, xF, -0.3, 2.1, cw[1], 'rgba(120,110,70,0.08)');
+  rectM(C, Lt, cw[0], -B + 0.16, 2.1, B - 0.16, 'rgba(172,170,142,0.08)');
+  // 2c. wear / rust / dirt masks. Per layout: WHERE each belongs, painted with canvas tools into a small propensity canvas
+  // (R rust, G dirt, B wear; 'lighter' adds up), x fbm noise in metre space -> paint layers at 1 / mres of the atlas, scaled up
+  // (soft edges ~1 cm): sun fade (chalky, mostly the top + upper cab), wear-through (grey primer -> bare steel: handle, step,
+  // arm rest, grab corners), rust (orange stain + paint blisters -> rust-through, dark + pitted: sill, arches, door corners,
+  // window corners, drip rails, cowl, tailgate bottom), mud (dried light crust edge, dark wet core: low sides, round + behind
+  // the arches, the tail), dust on the top (cowl, gutters, drip rails). M = the mask atlas (R wear, G rust, B dirt) when asked.
+  const sm = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+  const tmp = document.createElement('canvas');
+  const blit = (ctx, L, img) => { tmp.width = img.width; tmp.height = img.height; tmp.getContext('2d').putImageData(img, 0, 0); ctx.save(); ctx.imageSmoothingEnabled = true; ctx.drawImage(tmp, L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]); ctx.restore(); };
+  const gy0e = O.noseB[1] + 0.03, gy1e = O.hoodF[1] - 0.06, gzze = B * 0.48;
+  const MASKS = [
+    [Ls, T => {
+      T.band(0, ys, 0.12, 0.85, 0); for (const A of arches) T.soft(0, A, 0.4, 0.55);   // wide: the flares hide the lip                       // rust
+      T.spot(0, bPil, -0.085, 0.12, 0.45); T.spot(0, xD, -0.085, 0.12, 0.4);
+      for (const w of wins) for (const [a, b] of [[w[0], w[1]], [w[2], w[1]], [w[0], w[3]], [w[2], w[3]]]) T.spot(0, a, b, 0.06, 0.32);
+      T.line(0, [[O.tail, gtop], [O.ws[0], gtop]], 0.05, 0.28); T.line(0, [[wsAt(belt), belt], [wsAt(gtop), gtop]], 0.04, 0.22);
+      T.line(0, [[O.tail, belt], [cw[0], belt]], 0.035, 0.18); T.line(0, [[O.tail, ys], [O.tail, belt]], 0.07, 0.22);
+      for (const yh of [0.1, 0.47]) T.spot(0, xD - 0.06, yh + 0.02, 0.08, 0.3);
+      T.spot(0, -1.6, 0.36, 0.09, 0.3);
+      T.band(1, 0.25, ys, 0, 0.75); for (const A of arches) T.soft(1, A, 0.3, 0.3);                       // dirt
+      for (const a of axl) T.spot(1, a.x - 0.6, 0.0, 0.35, 0.25, 1.6);
+      T.line(1, [[O.tail, belt], [cw[0], belt]], 0.025, 0.3);
+      T.spot(2, bPil + 0.14, 0.52, 0.09, 0.75); T.spot(2, (bPil + xD) / 2, -0.07, 0.14, 0.6, 2.2); T.spot(2, bPil + 0.05, 0, 0.08, 0.45);   // wear
+      T.line(2, [[bPil + 0.06, belt - 0.005], [xD - 0.06, belt - 0.005]], 0.05, 0.42);
+      T.spot(2, O.tail + 0.05, belt - 0.02, 0.1, 0.5); T.spot(2, O.hoodF[0] - 0.05, O.hoodF[1] - 0.03, 0.08, 0.35);
+    }],
+    [Lt, T => {
+      for (const s of [-1, 1]) {
+        T.line(0, [[O.tail, s * (B - 0.01)], [O.ws[0], s * (B - 0.01)]], 0.05, 0.2); T.line(0, [[cw[0], s * (B - 0.01)], [O.hoodF[0], s * (B - 0.01)]], 0.06, 0.26);
+        T.line(0, [[O.tail + 0.02, s * (B - 0.06)], [O.ws[0] - 0.02, s * (B - 0.06)]], 0.035, 0.25);
+        T.line(0, [[xF + 0.016, s * (B - 0.16)], [O.hoodF[0] - 0.03, s * (B - 0.16)]], 0.035, 0.22);
+        T.line(1, [[O.tail + 0.02, s * (B - 0.06)], [O.ws[0] - 0.02, s * (B - 0.06)]], 0.04, 0.3);
+        T.line(1, [[xF + 0.016, s * (B - 0.16)], [O.hoodF[0] - 0.03, s * (B - 0.16)]], 0.05, 0.35);
+        T.spot(2, cw[0] + 0.16, s * (B - 0.08), 0.12, 0.5, 1.4); T.spot(2, O.tail + 0.04, s * (B - 0.04), 0.07, 0.45);
+      }
+      T.soft(0, [[cw[0] + 0.03, -B], [cw[0] + 0.03, B]], 0.12, 0.45); T.line(0, [[O.hoodF[0] - 0.02, -B], [O.hoodF[0] - 0.02, B]], 0.05, 0.25);
+      T.fill(1, 0.16); T.soft(1, [[cw[0] + 0.05, -B], [cw[0] + 0.05, B]], 0.2, 0.55);
+      T.spot(2, O.hoodF[0] - 0.04, 0, 0.22, 0.4, 0.4);
+    }],
+    [LAY.endF, T => {
+      T.band(0, ys, 0.15, 0.7, 0); for (const s of [-1, 1]) { T.spot(0, s * gzze, gy0e, 0.06, 0.3); T.spot(0, s * gzze, gy1e, 0.05, 0.22); }
+      T.band(1, 0.25, ys, 0, 0.7);
+      T.spot(2, 0, O.hoodF[1] - 0.02, 0.2, 0.3, 2.5);
+    }],
+    [LAY.endB, T => {
+      T.band(0, ys, 0.15, 0.75, 0); T.soft(0, [[-B + 0.155, 0.03], [B - 0.155, 0.03]], 0.06, 0.4);
+      T.line(0, [[-B + 0.155, 0.02], [-B + 0.155, belt - 0.02], [B - 0.155, belt - 0.02], [B - 0.155, 0.02]], 0.03, 0.15);
+      for (const s of [-1, 1]) T.spot(0, s * (B - 0.07), 0.29, 0.06, 0.28);
+      for (const y of [0.15, 0.53]) T.spot(0, B - 0.235, y, 0.05, 0.3);
+      T.band(1, 0.5, ys, 0, 0.95);
+      T.spot(2, 0.24, 0.51, 0.08, 0.65); T.line(2, [[-0.3, belt - 0.02], [0.3, belt - 0.02]], 0.04, 0.35);
+      for (const s of [-1, 1]) T.spot(2, s * 0.25, 0.62, 0.05, 0.35);
+    }],
+  ];
+  const CH = ['255,0,0', '0,255,0', '0,0,255'], st = new Float32Array(8);   // over-composite state: C rgb a, R v a, H v a
+  const oc = (r, g, b, a) => { if (a <= 0.002) return; const A = st[3], na = a + A * (1 - a), w = A * (1 - a); st[0] = (r * a + st[0] * w) / na; st[1] = (g * a + st[1] * w) / na; st[2] = (b * a + st[2] * w) / na; st[3] = na; };
+  const og = (i, v, a) => { if (a <= 0.002) return; const A = st[i + 1], na = a + A * (1 - a); st[i] = (v * a + st[i] * A * (1 - a)) / na; st[i + 1] = na; };
+  for (const [L, prop] of MASKS) {
+    yield;
+    const W = Math.ceil((L.r[2] - L.r[0]) / mres), Hh = Math.ceil((L.r[3] - L.r[1]) / mres), k = 1 / mres, pm = Math.abs(ppm(L)) * k;
+    const pc = document.createElement('canvas'); pc.width = W; pc.height = Hh; const g = pc.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#000'; g.fillRect(0, 0, W, Hh); g.globalCompositeOperation = 'lighter';
+    const Q = (a, b) => [(PX(L, a) - L.r[0]) * k, (PY(L, b) - L.r[1]) * k];
+    const T = {
+      line: (ch, pts, wM, al) => { g.beginPath(); pts.forEach((q, i) => { const [x, y] = Q(q[0], q[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.strokeStyle = `rgba(${CH[ch]},${al})`; g.lineWidth = Math.max(1, wM * pm); g.lineCap = g.lineJoin = 'round'; g.stroke(); },
+      soft: (ch, pts, wM, al) => { for (const f of [1, 0.6, 0.3]) T.line(ch, pts, wM * f, al / 3); },   // falloff across the line
+      spot: (ch, a, b, rM, al, asp = 1) => { const [x, y] = Q(a, b), rad = rM * pm; g.save(); g.translate(x, y); g.scale(asp, 1); const gr = g.createRadialGradient(0, 0, 0, 0, 0, rad); gr.addColorStop(0, `rgba(${CH[ch]},${al})`); gr.addColorStop(1, `rgba(${CH[ch]},0)`); g.fillStyle = gr; g.fillRect(-rad, -rad, 2 * rad, 2 * rad); g.restore(); },
+      band: (ch, b0, b1, a0, a1) => { const y0 = Q(0, b0)[1], y1 = Q(0, b1)[1], gr = g.createLinearGradient(0, y0, 0, y1); gr.addColorStop(0, `rgba(${CH[ch]},${a0})`); gr.addColorStop(1, `rgba(${CH[ch]},${a1})`); g.fillStyle = gr; g.fillRect(0, 0, W, Hh); },
+      fill: (ch, al) => { g.fillStyle = `rgba(${CH[ch]},${al})`; g.fillRect(0, 0, W, Hh); },
+    };
+    prop(T);
+    const src = g.getImageData(0, 0, W, Hh).data, top = L === Lt, end = L !== Ls && !top;
+    const oC = new ImageData(W, Hh), oR = new ImageData(W, Hh), oH = new ImageData(W, Hh), oM = M ? new ImageData(W, Hh) : null;
+    const sx = (L.a[1] - L.a[0]) / (L.r[2] - L.r[0] - 2 * PAD), sy = (L.b[1] - L.b[0]) / (L.r[3] - L.r[1] - 2 * PAD);
+    for (let j = 0; j < Hh; j++) {
+      if (j && j % 24 === 0) yield;
+      const b = L.b[0] + ((j + 0.5) * mres - PAD) * sy;
+      for (let i = 0; i < W; i++) {
+        const a = L.a[0] + ((i + 0.5) * mres - PAD) * sx, o = 4 * (j * W + i), pR = src[o] / 255, pD = src[o + 1] / 255, pW = src[o + 2] / 255;
+        const n = NZ.fbm(a * 3.1, b * 3.1, 4) - 0.5, nh = NZ.fbm(a * 13 + 5.3, b * 13 + 2.9, 3) - 0.5, nb = NZ.v(a * 55 + 1.7, b * 55 + 8.1);
+        st.fill(0);
+        const fz = top ? 1 : end ? 0.1 + 0.6 * sm(0.4, 1.2, b) : 0.15 + 0.85 * sm(0.5, 1.25, b), fade = Math.max(0, Math.min(1, fz * (0.3 + n * 2.2 + nh * 0.6)));
+        oc(168, 168, 140, fade * 0.42); og(4, 205, fade * 0.7);                                         // sun fade (chalky)
+        const wv = pW * 0.9 + nh * 0.7 + n * 0.3, primer = sm(0.32, 0.4, wv), bare = sm(0.5, 0.58, wv);
+        oc(118, 118, 108, primer * 0.9); og(6, 112, primer * 0.5);                                         // wear: primer
+        oc(108 + nh * 40, 106 + nh * 40, 100 + nh * 36, bare); og(4, 100, bare); og(6, 104, bare * 0.6);   // -> bare steel
+        const rv = pR * 0.8 + n * 1.0 + nh * 0.55, stain = sm(0.26, 0.38, rv), core = sm(0.44, 0.5, rv), deep = sm(0.56, 0.7, rv);
+        oc(118, 64, 34, stain * (0.3 + 0.5 * (nh + 0.5))); og(4, 200, stain * 0.5);                      // rust stain under the paint
+        const bl = stain * (1 - core) * sm(0.72, 0.82, nb); oc(132, 100, 66, bl * 0.6); og(6, 178, bl);   // paint blisters
+        const pit = nb < 0.3 ? 1 : 0;
+        oc(112 - 54 * deep - pit * 14, 58 - 26 * deep - pit * 7, 30 - 12 * deep, core * 0.95); og(4, 242, core); og(6, 128 + nh * 110 - deep * 25 - pit * 22, core * 0.85);   // rust-through
+        const dv = pD * 0.95 + n * 0.6 + nh * 0.35, dirt = top ? sm(0.12, 0.55, dv) : sm(0.42, 0.5, dv), wet = sm(0.6, 0.85, dv);
+        if (top) { oc(150, 138, 108, dirt * 0.5); og(4, 222, dirt * 0.6); }                                // dust
+        else { oc(112 - 54 * wet, 98 - 52 * wet, 76 - 44 * wet, dirt * 0.78); og(4, 246, dirt); og(6, 140 + nh * 90, dirt * 0.6); }   // mud: dried edge, wet core
+        oC.data[o] = st[0]; oC.data[o + 1] = st[1]; oC.data[o + 2] = st[2]; oC.data[o + 3] = st[3] * 255;
+        oR.data[o] = oR.data[o + 1] = oR.data[o + 2] = st[4]; oR.data[o + 3] = st[5] * 255;
+        oH.data[o] = oH.data[o + 1] = oH.data[o + 2] = st[6]; oH.data[o + 3] = st[7] * 255;
+        if (oM) { oM.data[o] = 255 * Math.max(primer * 0.5, bare); oM.data[o + 1] = 255 * Math.max(stain * 0.5, core); oM.data[o + 2] = 255 * dirt; oM.data[o + 3] = 255; }
+      }
+    }
+    yield; blit(C, L, oC); yield; blit(R, L, oR); yield; blit(H, L, oH); if (oM) blit(M, L, oM);   // a slice each (scaled draws into the CPU canvases)
+  }
+  yield;
+  // 3. side: panel lines, door, hinges, fuel door, body crease, window rubbers
   seam(Ls, [[bPil, -0.085], [bPil, gtop - 0.01]]); seam(Ls, [[bPil, -0.085], [xD, -0.085], [xD, belt]]);
   seam(Ls, [[bPil, gtop - 0.035], [wsAt(gtop - 0.035) - 0.05, gtop - 0.035]]);
   seam(Ls, [[xF, cw[1] - 0.01], [xF, 0.2]]);                                                               // fender rear edge
   seam(Ls, [[O.tail, 0.53], [bPil - 0.02, 0.53]], false, 1.1);                                               // tub crease
   for (const yh of [0.1, 0.47]) raised(Ls, xD - 0.13, yh, xD + 0.05, yh + 0.046);                           // under the hinges
   { const [fx, fy] = P(Ls, -1.6, 0.36), rad = 0.055 * ppm(Ls); H.beginPath(); H.arc(fx, fy, rad, 0, 7); H.strokeStyle = grey(50); H.lineWidth = 1.6; H.stroke(); C.beginPath(); C.arc(fx, fy, rad, 0, 7); C.strokeStyle = 'rgba(25,25,18,0.6)'; C.lineWidth = 1.2; C.stroke(); }
-  for (const win of [[bPil + 0.08, 0.715, wsAt(0.715) - 0.085, 1.085], [O.tail + 0.2, 0.715, bPil - 0.1, 1.085]]) {
+  for (const win of wins) {
     const [a, b] = P(Ls, win[0] - 0.02, win[3] + 0.02), [c, d] = P(Ls, win[2] + 0.02, win[1] - 0.02);
     C.strokeStyle = 'rgba(18,18,16,0.9)'; C.lineWidth = 3.5; C.strokeRect(a, b, c - a, d - b); H.strokeStyle = grey(165); H.lineWidth = 3; H.strokeRect(a, b, c - a, d - b);
   }
@@ -667,9 +798,11 @@ function* paintAtlas(C, H, R, paintHex, O, shape) {
       for (let k = 0; k < n; k++) {
         const u = k / n, x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u, low = L === Ls ? Math.max(0, Math.min(1, (0.4 - y) / 0.5)) : 0.5;
         if (rnd() > dens * (0.35 + 0.9 * low)) continue;
-        const [px, py] = P(L, x + rr(-band, band), y + rr(-band, band)), s = rr(1, rnd() < 0.1 ? 6 : 3), bare = rnd() < 0.3;
-        C.fillStyle = bare ? `rgba(150,146,135,${rr(0.6, 0.95)})` : `rgba(118,116,98,${rr(0.5, 0.9)})`; C.beginPath(); C.ellipse(px, py, s, s * rr(0.4, 1), rr(0, 3), 0, 7); C.fill();
-        R.fillStyle = grey(bare ? 120 : 200); R.beginPath(); R.ellipse(px, py, s, s * 0.7, 0, 0, 7); R.fill();
+        const [px, py] = P(L, x + rr(-band, band), y + rr(-band, band)), s = rr(1, rnd() < 0.1 ? 6 : 3), rust = rnd() < 0.45, e = rr(0.4, 1), an = rr(0, 3);
+        C.fillStyle = `rgba(124,122,110,${rr(0.6, 0.9)})`; C.beginPath(); C.ellipse(px, py, s * 1.25, s * e * 1.25, an, 0, 7); C.fill();   // primer ring
+        C.fillStyle = rust ? `rgba(${rr(80, 120) | 0},${rr(40, 56) | 0},20,${rr(0.75, 0.95)})` : `rgba(${rr(100, 125) | 0},${rr(98, 120) | 0},${rr(94, 112) | 0},0.92)`;
+        C.beginPath(); C.ellipse(px, py, s * 0.75, s * e * 0.75, an, 0, 7); C.fill();                                                 // bare steel / rusted core
+        R.fillStyle = grey(rust ? 235 : 115); R.beginPath(); R.ellipse(px, py, s, s * 0.7, 0, 0, 7); R.fill();
         H.fillStyle = grey(110, 0.6); H.beginPath(); H.ellipse(px, py, s * 0.8, s * 0.5, 0, 0, 7); H.fill();
       }
     }
@@ -683,26 +816,31 @@ function* paintAtlas(C, H, R, paintHex, O, shape) {
   for (const L of [LAY.endF, LAY.endB]) chipAlong(L, [[-B, ys], [-B, 0.66], [B, 0.66], [B, ys]], 0.3, 0.02);
   yield;
   // 6. rust: streaks from hinges, door corners, window corners, the drip rail; blotches at the sill and round the arches
-  const streak = (L, x, y, len, w = 2.2) => {
-    const [px, py] = P(L, x, y), l = len * ppm(L), g = C.createLinearGradient(px, py, px, py + l); g.addColorStop(0, `rgba(110,52,20,${rr(0.6, 0.95)})`); g.addColorStop(0.6, 'rgba(100,50,22,0.35)'); g.addColorStop(1, 'rgba(100,50,22,0)');
-    C.fillStyle = g; C.fillRect(px - w / 2, py, w, l); R.fillStyle = grey(225, 0.7); R.fillRect(px - w / 2, py, w, l * 0.6);
+  const streak = (L, x, y, len, w = 2.2) => {                        // wobbly drip, thinning + fading down, a stain at the source
+    const [px, py] = P(L, x, y), l = len * ppm(L), n = Math.max(3, Math.round(l / 6)), a0 = rr(0.55, 0.9); let cx = px;
+    blot(C, px, py, w * 1.8, 'rgba(92,44,18,A)', a0 * 0.6);
+    for (let k = 0; k < n; k++) {
+      const t0 = k / n, t1 = (k + 1) / n, nx = cx + rr(-0.6, 0.6), ww = w * (1 - t0 * 0.7), al = a0 * Math.pow(1 - t0, 1.4);
+      for (const [ctx, st2] of [[C, `rgba(${108 + 24 * t0 | 0},${50 + 12 * t0 | 0},20,${al})`], [R, grey(225, al * 0.8)]]) {
+        ctx.strokeStyle = st2; ctx.lineWidth = ww; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(cx, py + t0 * l); ctx.lineTo(nx, py + t1 * l); ctx.stroke(); }
+      cx = nx;
+    }
   };
   const rustSpot = (L, x, y, s) => { const [px, py] = P(L, x, y); blot(C, px, py, s * 1.8, 'rgba(95,52,24,A)', 0.55); blot(C, px, py, s, 'rgba(60,30,14,A)', 0.8); blot(R, px, py, s * 1.5, 'rgba(235,235,235,A)', 0.8); blot(H, px, py, s, 'rgba(90,90,90,A)', 0.4); };
   for (const yh of [0.1, 0.47]) for (let k = 0; k < 3; k++) streak(Ls, xD - rr(0.01, 0.12), yh, rr(0.06, 0.2));
   for (const x of [bPil + 0.08, wsAt(0.715) - 0.085, O.tail + 0.2, bPil - 0.1]) for (let k = 0; k < 3; k++) streak(Ls, x + rr(-0.02, 0.02), 0.71, rr(0.08, 0.3), rr(1.4, 2.8));
-  for (let i = 0; i < 34; i++) streak(Ls, rr(O.tail + 0.05, O.ws[0]), gtop - 0.005, rr(0.05, 0.3), rr(1.2, 2.6));
-  for (let i = 0; i < 40; i++) rustSpot(Ls, rr(O.tail + 0.05, 1.9), rr(ys + 0.01, 0.06), rr(2, 7));
-  rustSpot(Ls, bPil + 0.03, -0.07, 4); rustSpot(Ls, cw[0] - 0.03, -0.07, 4); rustSpot(Ls, -1.6, 0.31, 3); for (let k = 0; k < 4; k++) streak(Ls, -1.6 + rr(-0.04, 0.04), 0.31, rr(0.05, 0.15));
-  for (let i = 0; i < 18; i++) rustSpot(Lt, rr(O.tail, O.hoodF[0]), (rnd() < 0.5 ? -1 : 1) * rr(B - 0.08, B), rr(1, 3.5));
-  for (const L of [LAY.endF, LAY.endB]) for (let i = 0; i < 8; i++) rustSpot(L, rr(-B, B), rr(ys, 0.25), rr(1.5, 4));
+  for (let i = 0; i < 10; i++) streak(Ls, rr(O.tail + 0.05, O.ws[0]), gtop - 0.005, rr(0.04, 0.22), rr(1.2, 2.4));
+  for (const w of wins) for (const x of [w[0], w[2]]) streak(Ls, x + rr(-0.01, 0.01), w[1] - 0.025, rr(0.1, 0.25), rr(1.4, 2.4));   // window corners
+  rustSpot(Ls, -1.6, 0.31, 3); for (let k = 0; k < 4; k++) streak(Ls, -1.6 + rr(-0.04, 0.04), 0.31, rr(0.05, 0.15));
+  for (const s of [-1, 1]) for (let k = 0; k < 3; k++) streak(LAY.endB, s * (B - 0.07) + rr(-0.03, 0.03), 0.29, rr(0.06, 0.16), rr(1.2, 2));   // under the tail lights
   yield;
   // 7. mud: darker toward the bottom, splatter + drips round the arches, dust on the top
   for (const L of [Ls, LAY.endF, LAY.endB]) {
     clipTo(C, L); clipTo(R, L);
-    const g = C.createLinearGradient(0, PY(L, 0.42), 0, PY(L, ys - 0.02)); g.addColorStop(0, 'rgba(74,58,40,0)'); g.addColorStop(0.35, 'rgba(74,58,40,0.45)'); g.addColorStop(0.7, 'rgba(62,48,32,0.78)'); g.addColorStop(1, 'rgba(48,37,25,0.95)');
+    const g = C.createLinearGradient(0, PY(L, 0.42), 0, PY(L, ys - 0.02)); g.addColorStop(0, 'rgba(74,58,40,0)'); g.addColorStop(0.35, 'rgba(74,58,40,0.16)'); g.addColorStop(0.7, 'rgba(62,48,32,0.32)'); g.addColorStop(1, 'rgba(48,37,25,0.5)');
     C.fillStyle = g; C.fillRect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]);
     const gr = R.createLinearGradient(0, PY(L, 0.4), 0, PY(L, ys)); gr.addColorStop(0, grey(240, 0)); gr.addColorStop(1, grey(240, 0.9)); R.fillStyle = gr; R.fillRect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]);
-    for (let i = 0; i < 420; i++) { const x = L === Ls ? rr(-2.05, 2.05) : rr(-0.7, 0.7), y = ys + Math.pow(rnd(), 2.2) * 0.75, [px, py] = P(L, x, y), s = rr(0.8, 4.2); C.fillStyle = `rgba(${rr(55, 85) | 0},${rr(44, 64) | 0},${rr(30, 44) | 0},${rr(0.4, 0.85)})`; C.beginPath(); C.ellipse(px, py, s, s * rr(0.5, 1), rr(0, 3), 0, 7); C.fill(); }
+    for (let i = 0; i < (L === Ls ? 300 : 140); i++) { const x = L === Ls ? rr(-2.05, 2.05) : rr(-0.7, 0.7), y = ys + Math.pow(rnd(), 2.6) * 0.7, [px, py] = P(L, x, y), s = rr(0.6, 3.4), d = rnd() < 0.4; C.fillStyle = d ? `rgba(${rr(110, 135) | 0},${rr(95, 115) | 0},${rr(70, 86) | 0},${rr(0.4, 0.8)})` : `rgba(${rr(55, 85) | 0},${rr(44, 64) | 0},${rr(30, 44) | 0},${rr(0.4, 0.85)})`; C.beginPath(); C.ellipse(px, py, s, s * rr(0.5, 1), rr(0, 3), 0, 7); C.fill(); }
     for (let i = 0; i < 40; i++) { const x = L === Ls ? rr(-2.05, 2.05) : rr(-0.7, 0.7), y = rr(0.0, 0.35), [px, py] = P(L, x, y), l = rr(4, 18); const g2 = C.createLinearGradient(px, py, px, py + l); g2.addColorStop(0, 'rgba(58,46,32,0.6)'); g2.addColorStop(1, 'rgba(58,46,32,0)'); C.fillStyle = g2; C.fillRect(px - 0.7, py, 1.4, l); }
     C.restore(); R.restore();
   }
@@ -710,7 +848,7 @@ function* paintAtlas(C, H, R, paintHex, O, shape) {
     for (let i = 0; i < 420; i++) { const a = rr(0.15, Math.PI - 0.15), d = rr(0.5, 0.95), x = ax.x + Math.cos(a) * d * 1.05 - (rnd() < 0.6 ? rr(0, 0.25) : 0), y = -0.06 + Math.sin(a) * d * 0.75; if (y > belt) continue;
       const [px, py] = P(Ls, x, y), s = rr(0.7, 3.2); C.fillStyle = `rgba(${rr(50, 80) | 0},${rr(40, 60) | 0},${rr(28, 40) | 0},${rr(0.35, 0.8)})`; C.beginPath(); C.ellipse(px, py, s, s * 0.7, a, 0, 7); C.fill(); }
   }
-  clipTo(C, Lt); { const w = Lt.r[2] - Lt.r[0], hh = Lt.r[3] - Lt.r[1]; for (let i = 0; i < 160; i++) blot(C, Lt.r[0] + rnd() * w, Lt.r[1] + rnd() * hh, rr(6, 40), 'rgba(150,138,110,A)', rr(0.05, 0.16));
+  clipTo(C, Lt); { const w = Lt.r[2] - Lt.r[0], hh = Lt.r[3] - Lt.r[1]; for (let i = 0; i < 90; i++) blot(C, Lt.r[0] + rnd() * w, Lt.r[1] + rnd() * hh, rr(6, 40), 'rgba(150,138,110,A)', rr(0.05, 0.16));
     const [cx] = P(Lt, cw[0] + 0.05, 0); const g = C.createLinearGradient(cx, 0, cx + 0.25 * ppm(Lt), 0); g.addColorStop(0, 'rgba(120,108,82,0.45)'); g.addColorStop(1, 'rgba(120,108,82,0)'); C.fillStyle = g; C.fillRect(cx, Lt.r[1], 0.25 * ppm(Lt), hh); }
   C.restore();
   { clipTo(C, Ls); const g = C.createLinearGradient(0, PY(Ls, belt + 0.06), 0, PY(Ls, belt - 0.06)); g.addColorStop(0, 'rgba(20,22,14,0)'); g.addColorStop(0.5, 'rgba(20,22,14,0.35)'); g.addColorStop(1, 'rgba(20,22,14,0)'); C.fillStyle = g; C.fillRect(Ls.r[0], PY(Ls, belt + 0.06), Ls.r[2] - Ls.r[0], PY(Ls, belt - 0.06) - PY(Ls, belt + 0.06));

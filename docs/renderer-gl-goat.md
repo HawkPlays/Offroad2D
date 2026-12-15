@@ -43,7 +43,7 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
   housing bar. Lenses = a reflector grid (vertical sawtooth ridges ~1.1 cm pitch, 2 mm deep, in cells; kinds `tl0..6` /
   `rv0..6`: per-cell colour + glow weight, brighter at the lens centre + jitter; glossy). Tailgate seam + hinges sit inboard.
 - Draw calls: 2 (opaque body + glass). Glass is far side first (sorted), double-sided, per-vertex tint + alpha (`GLASS`: windows
-  dark 0.8, lamp covers clear 0.16): the cabin, cage and lit reflectors show.
+  0.64 -> 0.86 bottom -> top, lamp covers clear 0.16): the cabin, cage and lit reflectors show.
 - Triangles: full ~14k, LOW ~7.6k (`_goatLite()`: tier without `detail`; `_goatQ()` swaps on a tier change).
 - Lamps: vertex attribute `pbr.z` (1 head, 2 tail, 3 amber, 4 reverse; tail / reverse k ± 0.3 = glow weight 1 + 2.5 x the
   offset) adds emissive from the renderer's `lampM.color` (head, stall dim, cranking dip), `tailM.color` (lamps on + brake
@@ -60,16 +60,31 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
 - Sliced + cached: `goatSteps` (geometry, a section per step) and `goatTextureSteps` (atlas paint a section per step, normal
   map 128 rows per step) are generators; results are cached per shape / tier / paint, so `setVehicle`, `prewarmRig` and a tier
   switch only merge (~60 ms) + upload. The warm-up (index.html) drains `renderer.rigSteps(shape)` between frames behind the
-  loading screen (selected rig: both tiers). Phone CPU: geometry ~0.5 s full / 0.16 s LOW in slices of ≤ ~85 ms; atlas ~0.55 s.
+  loading screen (selected rig: both tiers). Phone CPU: geometry ~0.5 s full / 0.16 s LOW in slices of ≤ ~85 ms. Atlas paint
+  (S23U, `tools/goat-preview.html` `o2dGoatSlices(S)`, Chrome in front): ~0.3 s full / ~0.15 s LOW, max slice ~62 ms (the
+  deferred canvas flush at the first mask blit); the step 2b masks added ~0.19 / ~0.09 s.
 
 ## Materials
 - One `MeshStandardMaterial`: atlas `map` x vertex colour, baked `normalMap`, `roughnessMap` (G) x `pbr.x`, metalness = `pbr.y`;
   env map (`goatEnv` x `rimEnv`), wet patch. Headless: no textures (vertex colours = paint).
 - Atlas (`goatTextures(S)`, 1024 full / 512 LOW, painted once on a canvas, cached): paint regions by projection (side x-y, top
-  x-z, front / back z-y) + a neutral grunge set for trim (x vertex colour). Painted: olive mottling + sun fade, panel seams, edge
-  wear chips (more low down / round the door), rust spots + streaks (hinges, window corners, drip rail, sill), mud darker toward
-  the bottom + splatter fans round the arches, dust on the top, mesh grille (no slots, no badges), blank plate. Height -> normal:
-  seams, hinges, dents, roof ribs, grille mesh, grain.
+  x-z, front / back z-y) + a neutral grunge set for trim (x vertex colour). Painted: olive mottling + grain, panel tones (door
+  darker / greener, hardtop chalkier, front fenders warmer, bonnet sunnier), panel seams with grime in the gaps, edge chips
+  (grey primer ring, bare steel or rusted core), wobbly tapering rust drips (hinges, window corners, drip rail, fuel door, under
+  the tail lights), splatter fans round the arches, mesh grille (no slots, no badges), blank plate. Height -> normal: seams,
+  hinges, dents, roof ribs, grille mesh, grain, blisters, pitting, mud crust.
+- Masks (step 2b): per layout a small propensity canvas says WHERE (R rust: sill, arch surrounds wide enough to show past the
+  flares, door bottom + window corners, drip rails, A pillar, belt step, cowl, bonnet / fender edges, tailgate bottom, under the
+  tail lights; G dirt: low sides, round + behind the arches, the tail, top dust in the cowl / gutters / drip rails; B wear: door
+  handle, sill step, arm rest, grab corners, fender tops at the cowl, tailgate handle + top, ladder standoffs), x value-noise
+  fbm in metre space (`NZ`; shared scale across layouts) -> layers at 1/2 atlas res (1/4 LOW), scaled up: sun fade (chalky,
+  rougher; top + upper cab), wear-through (grey primer -> bare steel, smoother), rust stain -> paint blisters (raised) ->
+  rust-through (dark, pitted, rough), mud (dried light edge, dark wet core, rough, crust) or top dust. `goatTextures(S, paint,
+  shape, true)` also returns `masks` (R wear, G rust, B dirt; atlas layout) for a later GLB bake; `o2dGoatAtlas({map})` in
+  `tools/goat-preview.html` shows colour / masks / rough / normal headless.
+- Glass: per pane bottom -> top gradient (ground-dark `#05080a` alpha 0.64 -> sky `#1b2630` alpha 0.86: the seats and the
+  lighter `cage` tubes show low down), diagonal sheen bands in object space (windows only), env map x `goatEnv.glass`.
 - Frame cost (S23U, o2dAB level02 day vs the placeholder, same page): MED p50 +2.2-2.6 ms (p90 equal), LOW +0.5 ms; draw calls
-  106 vs 115 (fewer), +10k tris. Phone timings swing ±40 %.
+  106 vs 115 (fewer), +10k tris. Step 2b (o2dBench level02 day, new vs old): MED p50 12.4-13.5 vs 13.8 ms, LOW 6.3 vs 6.3: no
+  measurable change. Phone timings swing ±40 %.
 - Looks checked on the phone (gl-compare): day / dusk / night MED, day LOW, showroom.

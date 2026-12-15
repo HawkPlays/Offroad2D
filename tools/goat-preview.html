@@ -4,10 +4,12 @@
        576 px/m, rear/front hubs at ref px (688 / 2196, 1184) = the static hubs) + the physics outline (yellow), collide strips (cyan),
        tyres (white); shell parts translucent green, accessories magenta. JPEG data URL.
      window.o2dGoatView({yaw, pitch, w, h, lite}) = shaded 3/4 view (vertex colours x Lambert, glass dark, lamps bright). JPEG.
+     window.o2dGoatAtlas({S, map, rect}) = the painted atlas (map 'colour' | 'masks' (R wear, G rust, B dirt) | 'rough' | 'normal'),
+       cropped to rect [x0, y0, x1, y1] in 1024 atlas px (default the side layout) + paint ms. JPEG.
      Serve with tools/serve.py; drive with a lean headless Chromium (CDP). docs/renderer-gl-goat.md. -->
 <html><head><meta charset="utf-8"></head><body style="margin:0;background:#888">
 <script type="module">
-import { buildGoat, GOAT_ACCESSORIES } from '../engine/gl-goat.js';
+import { buildGoat, GOAT_ACCESSORIES, goatTextures, goatTextureSteps } from '../engine/gl-goat.js';
 import { PhysicsWorld } from '../engine/physics.js';
 import { Vehicle } from '../engine/vehicle.js';
 const cfg = await (await fetch('../vehicles/crawler01.json')).json();
@@ -67,6 +69,20 @@ window.o2dGoatView = async ({ yaw = 0.62, pitch = 0.22, w = 1000, h = 560, lite 
   tris.sort((a, b) => a.z - b.z);
   for (const T of tris) { x.beginPath(); T.v.forEach((q, i) => (i ? x.lineTo(w / 2 + q[0] * s, h / 2 - q[1] * s) : x.moveTo(w / 2 + q[0] * s, h / 2 - q[1] * s))); x.closePath(); x.fillStyle = T.col; x.fill(); x.strokeStyle = T.col; x.lineWidth = 0.6; x.stroke(); }
   return { w, h, tris: G.tris, url: c.toDataURL('image/jpeg', 0.9) };
+};
+window.o2dGoatAtlas = async ({ S = 1024, map = 'colour', rect = [0, 0, 1024, 410], q = 0.9 } = {}) => {
+  const t0 = performance.now(), T = goatTextures(S, cfg.paint.body || '#5f6e3d', shape, true), ms = Math.round(performance.now() - t0);
+  const src = map === 'masks' ? T.masks : map === 'colour' ? T.colour : T[map].image, k = src.width / 1024;
+  const c = document.createElement('canvas'); c.width = Math.round((rect[2] - rect[0]) * k); c.height = Math.round((rect[3] - rect[1]) * k);
+  c.getContext('2d').drawImage(src, rect[0] * k, rect[1] * k, c.width, c.height, 0, 0, c.width, c.height);
+  return { ms, w: c.width, h: c.height, url: c.toDataURL('image/jpeg', q) };
+};
+/** Atlas paint cost per warm-up slice (fresh paint hex each call: no cache): { S, total, max, n } ms. */
+let o2dHex = 0;
+window.o2dGoatSlices = async (S = 1024) => {
+  const it = goatTextureSteps(S, '#5f6e' + (0x3d + (++o2dHex % 100)).toString(16).padStart(2, '0'), shape), ms = []; let t = performance.now(), r;
+  while (!(r = it.next()).done) { const n = performance.now(); ms.push(n - t); t = n; } ms.push(performance.now() - t);
+  return { S, total: Math.round(ms.reduce((a, b) => a + b)), max: Math.round(Math.max(...ms)), n: ms.length, ms: ms.map(Math.round).join(" ") };
 };
 window.o2dReady = true;
 </script></body></html>

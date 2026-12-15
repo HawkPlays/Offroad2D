@@ -109,7 +109,7 @@ export const TUNING = {
       // emissive (tailM) [base, x lamps on, x brake]; revLens = the Goat reverse lens (R, engine running) [day, + x night, rate /s]
       lampFx: { aim: -0.22, len: 10, spread: 0.24, beam: [0.32, 0.16], off: 0.03, face: [-0.3, 0.1], halo: [0.95, 0.55], core: [0.22, 1], far: 1, dayCore: 0.12,
         tail: [0.45, 0.55], tailHalo: [0.5, 0.35], tailCore: [0.14, 0.8], tailLens: [0.12, 0.5, 0.55], revLens: [0.45, 0.9, 14], atmo: { day: 0, overcast: 0.15, dusk: 0.75, night: 1 } },
-      goatEnv: { body: 0.6, glass: 0.9, max: 0.6 },      // Goat body (gl-goat.js) env reflections: x min(rimEnv, max) per atmosphere (paint satin, glass glossy; no night boost)
+      goatEnv: { body: 0.6, glass: 1.15, max: 0.6 },      // Goat body (gl-goat.js) env reflections: x min(rimEnv, max) per atmosphere (paint satin, glass glossy; no night boost)
       // log variety: second-bark patch weight cap (mixed barks)
       barkMix: 0.75,
       logCap: 0.5,   // wood log end-cap shade (bark variant = the log's own `wood` key, level data)
