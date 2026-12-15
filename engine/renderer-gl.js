@@ -1298,7 +1298,7 @@ export class RendererGL {
     // lamps: emissive headlight blocks + red tail lights; one spot light (the headlight beam)
     const lampM = new THREE.MeshBasicMaterial({ color: lin('#fff2c4') }), tailM = new THREE.MeshBasicMaterial({ color: lin('#ff3020') });
     const PR = model ? [] : this._rigParts(shape, { fb, hb, cb, bb: box.bed || null, B, F, r, pt, style: lk.style || 'truck', cab, bed: shape.shapes.find(s => s.kind === 'bed'), lampM, tailM, arches, Rw, cut, zi: h - tw / 2 - 0.06 }); for (const m of PR) body.add(m);
-    const goat = model ? this._goatBuild(shape, lampM, tailM, this._goatLite()) : null; if (goat) body.add(goat.group);
+    const revC = new THREE.Color(0, 0, 0), goat = model ? this._goatBuild(shape, lampM, tailM, this._goatLite(), revC) : null; if (goat) body.add(goat.group);
     const front = Math.max(fb.x1, hb.x1), ly = clamp(hb.y0 + 0.12, fb.y0, hb.y1);
     const G = TUNING.render.gl, spot = new THREE.SpotLight(0xfff0d0, 0, G.lampDist, G.lampAngle, 0.55, 1.2);
     spot.position.set(front, ly, 0); spot.target.position.set(front + 10, ly - 1.6, 0); body.add(spot, spot.target);
@@ -1357,8 +1357,8 @@ export class RendererGL {
     if (!this.truckBlob) { this.truckBlob = this._blob(12, 6, TUNING.render.gl.blobTruck, this.scene); }
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(6, 4, TUNING.render.gl.blobTyre, this.scene));
     this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
-    this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.tailBase = tailM.color.clone();
-    if (goat) { this.truck.goat = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM }; this.truck.shockZ = B - 0.07; }   // coil tops inside the wells (not through the flares)
+    this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.revC = revC; this.truck.revK = 0; this.truck.tailBase = tailM.color.clone();
+    if (goat) { this.truck.goat = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = B - 0.07; }   // coil tops inside the wells (not through the flares)
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
     // wet look (gl-scene wetPatch): every lit part darkens + glosses under the chassis-frame water line; tyres whole (front / rear axle)
     { const K = this.truck; K.wet = wetUniforms(); K.wetT = [wetUniforms(), wetUniforms()];
@@ -1481,14 +1481,14 @@ export class RendererGL {
   /** Low tier draws the cut-down Goat body. */
   _goatLite() { return !!(this.q && this.q.T && !this.q.T.detail); }
   /** Build the code-built Goat body (gl-goat.js): full or cut-down (lite), its canvas atlas (none headless). */
-  _goatBuild(shape, lampM, tailM, lite) {
+  _goatBuild(shape, lampM, tailM, lite, revC) {
     const pt = shape.paint || {}, tex = this.headless ? null : goatTextures(lite ? 512 : 1024, pt.body || '#5f6e3d', shape);
-    return buildGoat(shape, { lite, tex, lampM, tailM, paint: pt.body || '#5f6e3d' });
+    return buildGoat(shape, { lite, tex, lampM, tailM, revC, paint: pt.body || '#5f6e3d' });
   }
   /** Tier switch: swap the Goat body for its full / cut-down build (built once each, on first need). */
   _goatQ() {
     const K = this.truck, G = K && K.goat, lite = this._goatLite(); if (!G || G.cur.lite === lite) return;
-    const g = G.v[lite] || (G.v[lite] = this._goatBuild(G.shape, G.lampM, G.tailM, lite));
+    const g = G.v[lite] || (G.v[lite] = this._goatBuild(G.shape, G.lampM, G.tailM, lite, G.revC));
     K.body.remove(G.cur.group); K.body.add(g.group); G.cur = g;
     for (const m of g.group.children) { m.castShadow = m.name !== 'goat-glass'; m.receiveShadow = true; if (K.wet && !m.material.userData.wet) wetPatch(m.material, K.wet); }
     K.hull = this._hullPts(K); this._envOn = null;
@@ -1791,6 +1791,8 @@ export class RendererGL {
       this.truck.lampM.color.setRGB(0.25 + lk * 0.75, 0.24 + lk * 0.7, 0.2 + lk * 0.55);
       this._lampFx(this.truck.lfx, this._lampK, TUNING.render.gl.lampFx.atmo[this.atmoName] ?? (A.night || 0), clamp(v.brake || 0, 0, 1));
       { const tk = TUNING.render.gl.lampFx.tailLens, b = clamp(v.brake || 0, 0, 1) * this._lampK; this.truck.tailM.color.copy(this.truck.tailBase).multiplyScalar(tk[0] + tk[1] * this._lampK + tk[2] * b); }   // tail lenses: lamps on + brake brightening
+      { const T = this.truck, rl = TUNING.render.gl.lampFx.revLens, on = !SR && v.reverse && v.engineOn && !v.stalled ? 1 : 0;   // reverse lens (Goat): lit in R only
+        T.revK += (on - T.revK) * Math.min(1, dt * rl[2]); T.revC.setRGB(1, 0.95, 0.86).multiplyScalar(T.revK * (rl[0] + rl[1] * (A.night || 0))); }
       this._mark('rig'); this._rope(v); this._mark('rope');
       this._tyreLight(v, SR); this._mark('rig');
     }

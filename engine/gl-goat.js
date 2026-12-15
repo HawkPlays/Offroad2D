@@ -10,7 +10,8 @@ export const GOAT_PARTS = ['body', 'frame', 'fenders', 'bumpers', 'winch', 'slid
 /** Parts that may leave the physics outline in side view (roof gear, snorkel, mirrors, ladder, winch fairlead at the physics mount). */
 export const GOAT_ACCESSORIES = ['winch', 'rack', 'ladder', 'snorkel', 'mirrors'];
 
-// material kinds: c = vertex colour (sRGB; x the atlas), r = roughness x atlas, m = metalness, k = lamp (1 head, 2 tail, 3 amber), g = grunge atlas
+// material kinds: c = vertex colour (sRGB; x the atlas), r = roughness x atlas, m = metalness, k = lamp (1 head, 2 tail, 3 amber,
+// 4 reverse; tail / reverse k +- 0.3 = glow weight 1 + 2.5 x the offset: the reflector cells), g = grunge atlas
 const MAT = {
   paint: { c: '#ffffff', r: 1, m: 0 },
   well: { c: '#3a3329', r: 1.35, m: 0, g: 1 }, interior: { c: '#2c2c29', r: 1.3, m: 0, g: 1 }, seat: { c: '#3a3832', r: 1.35, m: 0, g: 1 },
@@ -18,9 +19,15 @@ const MAT = {
   rubber: { c: '#222221', r: 1.35, m: 0, g: 1 }, chrome: { c: '#9a9ea2', r: 0.55, m: 0.85, g: 1 }, oxide: { c: '#6e3426', r: 1.0, m: 0.25, g: 1 },
   rope: { c: '#c8b48a', r: 1.35, m: 0, g: 1 }, board: { c: '#5e5238', r: 1.25, m: 0, g: 1 }, mirror: { c: '#7d8a92', r: 0.2, m: 0.9, g: 1 },
   head: { c: '#e6e2d4', r: 0.3, m: 0, g: 1, k: 1 }, tail: { c: '#5a0c08', r: 0.2, m: 0, g: 1, k: 2 }, amber: { c: '#7a4410', r: 0.35, m: 0, g: 1, k: 3 },
-  reflector: { c: '#d6d6d0', r: 0.22, m: 0.9, g: 1, k: 1 }, amberLens: { c: '#9a5a10', r: 0.18, m: 0.05, g: 1 },
-  lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 },
+  reflector: { c: '#d6d6d0', r: 0.22, m: 0.9, g: 1, k: 1 },
+  lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 }, bezel: { c: '#1c1c1b', r: 0.45, m: 0.05, g: 1 },
 };
+// tail-light lens cells tl0..tl6 (red) / rv0..rv6 (clear reverse): darker -> brighter, glow weight 0.25 -> 1.75
+for (let q = 0; q < 7; q++) {
+  const t = q / 6, c = (a, b) => '#' + new THREE.Color(a).lerp(new THREE.Color(b), t).getHexString();
+  MAT['tl' + q] = { c: c('#480806', '#8a1a10'), r: 0.16, m: 0.04, g: 1, k: 2 + (q - 3) * 0.1 };
+  MAT['rv' + q] = { c: c('#8e8c86', '#dcd8cc'), r: 0.14, m: 0.08, g: 1, k: 4 + (q - 3) * 0.1 };
+}
 
 // glass pass kinds: tint (sRGB) + alpha per vertex (windows: dark, mostly opaque; lamp covers: clear, glossy)
 const GLASS = { glass: { c: new THREE.Color('#080c0f'), a: 0.8 }, lampGlass: { c: new THREE.Color('#e4ecee'), a: 0.16 } };
@@ -268,9 +275,9 @@ function* goatAccSteps(shape, opts) {
     both(acc, 'body', box(xD + 0.006, xD + 0.05, yh + 0.006, yh + 0.04, B - 0.001, B + 0.004), 'steel');
     both(acc, 'body', cyl([xD + 0.002, yh - 0.008, B - 0.0025], [xD + 0.002, yh + 0.054, B - 0.0025], 0.0065, 8), 'steel');
   }
-  for (const yh of [0.34, 0.57]) {                                     // tailgate hinges (far side, on the flat tail face above the frame)
-    acc.add('body', box(tail - 0.001, tail + 0.006, yh, yh + 0.046, -B + 0.03, -B + 0.15), 'steel');
-    acc.add('body', cyl([tail + 0.0, yh - 0.008, -B + 0.03], [tail + 0.0, yh + 0.054, -B + 0.03], 0.0065, 8), 'steel');
+  for (const yh of [0.34, 0.57]) {                                     // tailgate hinges (far side, on the flat tail face above the frame, inboard of the tail light)
+    acc.add('body', box(tail - 0.001, tail + 0.006, yh, yh + 0.046, -B + 0.16, -B + 0.28), 'steel');
+    acc.add('body', cyl([tail + 0.0, yh - 0.008, -B + 0.16], [tail + 0.0, yh + 0.054, -B + 0.16], 0.0065, 8), 'steel');
   }
   both(acc, 'body', box(bPil + 0.08, bPil + 0.2, 0.502, 0.542, B - 0.001, B + 0.002), 'plastic');
   both(acc, 'body', cyl([bPil + 0.096, 0.522, B - 0.0005], [bPil + 0.184, 0.522, B - 0.0005], 0.0045, 6), 'chrome');
@@ -354,18 +361,39 @@ function* goatAccSteps(shape, opts) {
     acc.add('lights', box(gx - 0.004, gx + 0.006, gy0 - 0.005, gy0 + 0.035, z - 0.04, z + 0.04), 'amber');
     acc.add('lights', box(gx - 0.002, gx + 0.003, gy0 - 0.011, gy0 + 0.041, z - 0.046, z + 0.046), 'chrome');
   }
-  // tail lights on the rear corners of the tail face: a dark housing, a bezel frame, recessed glossy lenses (1 cm in): red tail /
-  // brake (lit: k 2, brake brightens), amber indicator, clear reverse; <= 1.8 cm proud of the tail (side-view fit)
-  const tz = B - 0.12, ty0 = 0.305, ty1 = 0.575, tw2 = 0.068;
-  const zyRing = (z0, y0, z1, y1, i, x0, x1) => { const sh = new THREE.Shape(rrect(z0, y0, z1, y1, 0.012, 2).map(p => new THREE.Vector2(...p))); sh.holes.push(new THREE.Path(rrect(z0 + i, y0 + i, z1 - i, y1 - i, 0.006, 2, true).map(p => new THREE.Vector2(...p))));
+  // tail lights (classic utility clusters): a tall rounded-rect housing on each rear corner of the tail face, 1.9 cm proud
+  // (side-view fit <= 2 cm, outer edge flush with the body side), a dark glossy bezel frame on its face, and the lens 1 cm inside
+  // the bezel: red tail / brake on top (70 %, k 2: lamps on + brake brightening), clear reverse below (k 4: lit in R only), split
+  // by a housing bar. Each lens = an inner reflector grid: fine vertical ridges (sawtooth, ~1.1 cm pitch, 2 mm deep) in cells,
+  // each cell its own glow weight (brighter at the lens centre + cell jitter: the red glows from inside at night), glossy (low
+  // roughness: the ridges break the sun into streaks). All in the lights part: no extra draw call.
+  const tw2 = 0.066, ty0 = 0.3, ty1 = 0.585, tz = B - 0.003 - tw2, xT = tail - 0.019, xH = tail - 0.013, xL = tail - 0.009;
+  const zyPlate = (outer, holes, x0, x1) => { const sh = new THREE.Shape(outer.map(p => new THREE.Vector2(...p))); for (const h of holes) sh.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(...p))));
     return new THREE.ExtrudeGeometry(sh, { depth: x1 - x0, bevelEnabled: false, curveSegments: 1 }).rotateY(-Math.PI / 2).translate(x1, 0, 0); };
+  const cn = lite ? 2 : 4, li = 0.016, lz = tw2 - li, yS = ty0 + li + (ty1 - ty0 - 2 * li) * 0.3;   // lens opening (inside the bezel lip), red / clear split
+  const lensGrid = (z, y0, y1, nc, nr, pre) => {                       // ridged lens surface facing -x at xL (crests 2 mm further out)
+    const pos = [], z0 = z - lz, dz = 2 * lz / nc, dy = (y1 - y0) / nr, d = 0.002;
+    for (let i = 0; i < nc; i++) for (let j = 0; j < nr; j++) {
+      const za = z0 + i * dz, zm = za + dz / 2, zb = za + dz, ya = y0 + j * dy, yb = ya + dy;
+      for (const [p, q] of [[[xL, za], [xL - d, zm]], [[xL - d, zm], [xL, zb]]]) pos.push(p[0], ya, p[1], q[0], ya, q[1], q[0], yb, q[1], p[0], ya, p[1], q[0], yb, q[1], p[0], yb, p[1]);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+    const yc = (y0 + y1) / 2, hh = (y1 - y0) / 2;
+    return [g, (cx, cy, cz, nx, ny, nz) => {                           // per-cell glow: centre bright, edges dim, cell jitter, ridge side
+      const i = Math.floor((cz - z0) / dz), j = Math.floor((cy - y0) / dy), r2 = ((cz - z) / lz) ** 2 + ((cy - yc) / hh) ** 2;
+      const h = Math.sin(i * 12.9898 + j * 78.233 + (z > 0 ? 3.1 : 0)) * 43758.5453, jit = (h - Math.floor(h)) - 0.5;
+      return pre + Math.max(0, Math.min(6, Math.round(5.2 - 3.4 * r2 + jit * 1.6 + (nz > 0 ? 0.5 : -0.5))));
+    }];
+  };
   for (const s of [-1, 1]) {
-    const z = s * tz, yR = ty0 + 0.112;
-    acc.add('lights', box(tail - 0.004, tail + 0.01, ty0, ty1, z - tw2, z + tw2), 'plastic');                                 // housing (lenses 4 mm proud of it)
-    acc.add('lights', zyRing(z - tw2 - 0.006, ty0 - 0.006, z + tw2 + 0.006, ty1 + 0.006, 0.014, tail - 0.018, tail - 0.003), 'chrome');   // bezel
-    acc.add('lights', box(tail - 0.008, tail - 0.004, yR, ty1 - 0.008, z - tw2 + 0.008, z + tw2 - 0.008), 'tail');          // red tail / brake
-    acc.add('lights', box(tail - 0.008, tail - 0.004, ty0 + 0.062, yR - 0.006, z - tw2 + 0.008, z + tw2 - 0.008), 'amberLens');
-    acc.add('lights', box(tail - 0.008, tail - 0.004, ty0 + 0.008, ty0 + 0.056, z - tw2 + 0.008, z + tw2 - 0.008), 'lens');
+    const z = s * tz, zo = [z - tw2, z + tw2], hR = rrect(z - lz, yS + 0.004, z + lz, ty1 - li, 0.01, cn, true), hC = rrect(z - lz, ty0 + li, z + lz, yS - 0.004, 0.008, cn, true);
+    acc.add('lights', zyPlate(rrect(zo[0], ty0, zo[1], ty1, 0.024, cn + 1), [hR, hC], xH, tail + 0.004), 'plastic');              // housing (two openings, the split bar)
+    acc.add('lights', zyPlate(rrect(zo[0] - 0.002, ty0 - 0.002, zo[1] + 0.002, ty1 + 0.002, 0.026, cn + 1),                        // bezel frame (lip over the openings)
+      [rrect(z - lz + 0.003, ty0 + li + 0.003, z + lz - 0.003, ty1 - li - 0.003, 0.012, cn, true)], xT, xH), 'bezel');
+    acc.add('lights', box(xH - 0.0015, xL, yS - 0.004, yS + 0.004, z - lz, z + lz), 'bezel');                                                // split bar face (recess depth)
+    for (const [y0, y1, nr, pre] of [[yS + 0.004, ty1 - li, lite ? 3 : 7, 'tl'], [ty0 + li, yS - 0.004, lite ? 1 : 2, 'rv']]) {
+      const [g, kind] = lensGrid(z, y0, y1, lite ? 5 : 9, nr, pre); acc.add('lights', g, kind);
+    }
   }
 
   yield;
@@ -442,7 +470,7 @@ function* goatAccSteps(shape, opts) {
   for (const s of [1, -1]) for (const W of [doorWin, qWin]) acc.add('glass', sheet(W(seal), s * (gT - 0.016)), 'glass');
   acc.add('glass', new THREE.ShapeGeometry(new THREE.Shape(rwR(seal).map(p => new THREE.Vector2(...p)))).rotateY(-Math.PI / 2).translate(tail + 0.024, 0, 0), 'glass');
 
-  return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [1, -1].map(s => [tail - 0.008, (ty0 + 0.112 + ty1 - 0.008) / 2, s * tz]) };   // lens centres (renderer beams / glows)
+  return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [1, -1].map(s => [xL - 0.002, (yS + ty1 - li) / 2, s * tz]) };   // lens centres (renderer beams / glows)
 }
 // built part geometry per (shape, lite, textured, paint): the build is sliced (goatSteps: one section per step, the warm-up drains
 // it between frames) and cached, so a rig swap / tier switch / second renderer only re-merges (assemble)
@@ -454,7 +482,7 @@ export function* goatSteps(shape, opts = {}) {
   if (!GEO.has(k)) { const it = goatAccSteps(shape, opts); let r; while (!(r = it.next()).done) yield; GEO.set(k, r.value); }
   return GEO.get(k);
 }
-/** Build the Goat body for a physics shape. opts: { lite, tex (goatTextures() or null), lampM, tailM, paint (hex) }.
+/** Build the Goat body for a physics shape. opts: { lite, tex (goatTextures() or null), lampM, tailM, revC (reverse lens colour), paint (hex) }.
  *  Returns { group, parts (Map name -> on), setPart(name, on), tris, materials: { body, glass }, heads }. */
 export function buildGoat(shape, opts = {}) {
   const it = goatSteps(shape, opts); let r; while (!(r = it.next()).done);
@@ -482,15 +510,16 @@ function assemble(acc, tex, opts, lite) {
   const group = new THREE.Group(); group.name = 'goat';
   const body = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: tex ? 1 : 0.7, metalness: 1, map: tex && tex.map, normalMap: tex && tex.normal, roughnessMap: tex && tex.rough, envMapIntensity: 0.35 });
   if (tex) body.normalScale.set(1, 1);
-  const U = { uHead: { value: opts.lampM ? opts.lampM.color : new THREE.Color(1, 1, 1) }, uTail: { value: opts.tailM ? opts.tailM.color : new THREE.Color(1, 0.05, 0.02) } };
+  const U = { uHead: { value: opts.lampM ? opts.lampM.color : new THREE.Color(1, 1, 1) }, uTail: { value: opts.tailM ? opts.tailM.color : new THREE.Color(1, 0.05, 0.02) }, uRev: { value: opts.revC || new THREE.Color(0, 0, 0) } };
   body.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 pbr; varying vec3 vPbr;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPbr = pbr;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vPbr; uniform vec3 uHead, uTail;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vPbr; uniform vec3 uHead, uTail, uRev;')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor * vPbr.x, 0.05, 1.0);')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = vPbr.y;')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-  { float k = vPbr.z; totalEmissiveRadiance += (1.0 - step(0.5, abs(k - 1.0))) * uHead * 1.5 + (1.0 - step(0.5, abs(k - 2.0))) * uTail * 0.85 + (1.0 - step(0.5, abs(k - 3.0))) * uHead * vec3(0.8, 0.4, 0.06); }`);
+  { float k = vPbr.z; totalEmissiveRadiance += (1.0 - step(0.5, abs(k - 1.0))) * uHead * 1.5 + (1.0 - step(0.5, abs(k - 2.0))) * uTail * 0.85 * (1.0 + (k - 2.0) * 2.5)
+    + (1.0 - step(0.5, abs(k - 3.0))) * uHead * vec3(0.8, 0.4, 0.06) + (1.0 - step(0.5, abs(k - 4.0))) * uRev * (1.0 + (k - 4.0) * 2.5); }`);
   };
   body.customProgramCacheKey = () => 'goat-body' + (tex ? '-tex' : '');
   const glass = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.12, metalness: 0, transparent: true, opacity: 1, side: THREE.DoubleSide, envMapIntensity: 1.1 });
@@ -700,7 +729,7 @@ function* paintAtlas(C, H, R, paintHex, O, shape) {
     H.strokeStyle = grey(200); H.lineWidth = 1.1; C.strokeStyle = 'rgba(70,72,70,0.9)'; C.lineWidth = 0.8;
     for (let x = a - (d - b); x < c; x += st) { for (const ctx of [H, C]) { ctx.save(); ctx.beginPath(); ctx.rect(a, b, c - a, d - b); ctx.clip(); ctx.beginPath(); ctx.moveTo(x, d); ctx.lineTo(x + (d - b), b); ctx.moveTo(x + (d - b), d); ctx.lineTo(x, b); ctx.stroke(); ctx.restore(); } }
     C.strokeStyle = 'rgba(30,30,26,0.9)'; C.lineWidth = 3; C.strokeRect(a - 2, b - 2, c - a + 4, d - b + 4); H.strokeStyle = grey(190); H.lineWidth = 3; H.strokeRect(a - 2, b - 2, c - a + 4, d - b + 4); }
-  seam(Lb, [[-B + 0.08, 0.02], [-B + 0.08, belt - 0.02], [B - 0.08, belt - 0.02], [B - 0.08, 0.02]], true);
-  for (const y of [0.12, 0.5]) raised(Lb, B - 0.1, y, B - 0.04, y + 0.06);
+  seam(Lb, [[-B + 0.155, 0.02], [-B + 0.155, belt - 0.02], [B - 0.155, belt - 0.02], [B - 0.155, 0.02]], true);   // tailgate between the tail lights
+  for (const y of [0.12, 0.5]) raised(Lb, B - 0.27, y, B - 0.2, y + 0.06);
   { const [a, b] = P(Lb, -0.15, 0.3), [c, d] = P(Lb, 0.15, 0.17); C.fillStyle = 'rgba(30,30,28,0.85)'; C.fillRect(a, b, c - a, d - b); H.fillStyle = grey(100); H.fillRect(a, b, c - a, d - b); }
 }

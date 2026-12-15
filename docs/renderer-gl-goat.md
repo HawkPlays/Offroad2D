@@ -37,13 +37,18 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
 - bumpers: front flat steel bar (to the frame's top-front corner) + dark under-plate + low centre beam (winch gap), rear bar,
   hitch, D-rings.
 - lights: round sealed-beam headlights in the grille panel: bucket, chrome reflector bowl + bulb (lit, `reflector` / `head`),
-  a domed clear glass cover (glass pass) in a chrome bezel ring 1.5 cm proud; amber parkers in chrome rims. Tail clusters on the
-  tail face corners: dark housing, chrome bezel 1.8 cm proud, glossy lenses 1 cm in: red tail / brake (lit), amber, clear.
+  a domed clear glass cover (glass pass) in a chrome bezel ring 1.5 cm proud; amber parkers in chrome rims. Tail lights: a tall
+  rounded-rect housing on each rear corner of the tail face (outer edge flush with the body side), 1.9 cm proud (side-view
+  fit), a dark glossy `bezel` frame, the lens 1 cm inside it: red tail / brake on top (70 %), clear reverse below, split by a
+  housing bar. Lenses = a reflector grid (vertical sawtooth ridges ~1.1 cm pitch, 2 mm deep, in cells; kinds `tl0..6` /
+  `rv0..6`: per-cell colour + glow weight, brighter at the lens centre + jitter; glossy). Tailgate seam + hinges sit inboard.
 - Draw calls: 2 (opaque body + glass). Glass is far side first (sorted), double-sided, per-vertex tint + alpha (`GLASS`: windows
   dark 0.8, lamp covers clear 0.16): the cabin, cage and lit reflectors show.
 - Triangles: full ~14k, LOW ~7.6k (`_goatLite()`: tier without `detail`; `_goatQ()` swaps on a tier change).
-- Lamps: vertex attribute `pbr.z` (1 head, 2 tail, 3 amber) adds emissive from the renderer's `lampM.color` (head, stall dim,
-  cranking dip) and `tailM.color` (lamps on + brake brightening, `lampFx.tailLens`); the head spot light stays. `_lampFx`
+- Lamps: vertex attribute `pbr.z` (1 head, 2 tail, 3 amber, 4 reverse; tail / reverse k ± 0.3 = glow weight 1 + 2.5 x the
+  offset) adds emissive from the renderer's `lampM.color` (head, stall dim, cranking dip), `tailM.color` (lamps on + brake
+  brightening, `lampFx.tailLens`) and `truck.revC` (R + engine running, smoothed, `lampFx.revLens` [day, + x night, rate]; no
+  glow sprite: no extra draw call); the head spot light stays. `_lampFx`
   (TUNING.render.gl.lampFx): a beam fan per head lens in the body's x-y plane (light in the air ahead, depth-tested), and
   camera-facing halo / core glows AT each head / tail lens, depth-tested and x how far the lens faces the camera. This view
   looks from behind-right, so the head lenses (facing +x) show only at hard right yaw (proud bezel + dome rim from ~20°, glows
