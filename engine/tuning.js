@@ -100,6 +100,15 @@ export const TUNING = {
         bronze: { metal: 1, rough: 0.34 }, alloy: { metal: 1, rough: 0.26 } },
       rimMaxLum: 0.12,   // rim colour darkened (linear luminance cap, hue kept): steel / alloy read as dark steel, not flat light grey
       rimEnv: { day: 0.5, dusk: 0.6, overcast: 0.55, night: 1.4, showroom: 0.6 },
+      // lamp fx (renderer-gl _lampFx): x lamp level (fx.js lampLevel: stall dim, crank dip) x atmo[atmosphere] (else its night).
+      // Beam = fan quad in the body's x-y plane from each head lens, aim rad below the body x axis, len m, spread rad half-angle,
+      // opacity [near, far]. Glows = camera-facing quads off m in front of the lens, depth-tested, x facing = smoothstep of (lens
+      // normal . toward-camera) over face [from, to] (this view looks from behind-right: heads from ~25° right yaw, tails while
+      // the tail face shows; never through the body): head halo / core [size m, opacity] (far lamp x far), dayCore = core floor
+      // in daylight; tail glows x (tail[0] + tail[1] x brake), tailHalo / tailCore [size m, opacity]; tailLens = the tail lens
+      // emissive (tailM) [base, x lamps on, x brake]
+      lampFx: { aim: -0.22, len: 10, spread: 0.24, beam: [0.32, 0.16], off: 0.03, face: [-0.3, 0.1], halo: [0.95, 0.55], core: [0.22, 1], far: 1, dayCore: 0.12,
+        tail: [0.45, 0.55], tailHalo: [0.5, 0.35], tailCore: [0.14, 0.8], tailLens: [0.12, 0.5, 0.55], atmo: { day: 0, overcast: 0.15, dusk: 0.75, night: 1 } },
       goatEnv: { body: 0.6, glass: 0.9, max: 0.6 },      // Goat body (gl-goat.js) env reflections: x min(rimEnv, max) per atmosphere (paint satin, glass glossy; no night boost)
       // log variety: second-bark patch weight cap (mixed barks)
       barkMix: 0.75,

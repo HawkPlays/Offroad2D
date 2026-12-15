@@ -319,8 +319,9 @@
         await new Promise(r => setTimeout(r, 120));
         if (running) return;                                        // a run started: its own prewarm covers its rig
         try {
-          const c = await loadEntry(manifest.vehicles, e.id, 'vehicles'), tmp = new Vehicle(ph, c, { x: 0, y: 0.5 }), sh = tmp.getShape(); tmp.destroy();
-          renderer.prewarmRig({ ...sh, paint: c.paint, look: c.look });
+          const c = await loadEntry(manifest.vehicles, e.id, 'vehicles'), tmp = new Vehicle(ph, c, { x: 0, y: 0.5 }), sh = { ...tmp.getShape(), paint: c.paint, look: c.look }; tmp.destroy();
+          if (renderer.rigSteps) for (let it = renderer.rigSteps(sh), t = performance.now(); !it.next().done;) if (performance.now() - t > 12) { await new Promise(r => setTimeout(r, 0)); if (running) return; t = performance.now(); }
+          renderer.prewarmRig(sh);
         } catch (_) {}
       }
     }
@@ -442,7 +443,9 @@
           const tl = performance.now();
           await drain(renderer.levelSteps({ ...ph.getStatic(), key: sel.level, logDefs: lv.logs || [], bridges: lv.bridges || [] }));   // kept (parked by the showroom) for PLAY
           await frameGap();
-          renderer.setVehicle({ ...tmp.getShape(), paint: c.paint, look: c.look });
+          const shp = { ...tmp.getShape(), paint: c.paint, look: c.look };
+          if (renderer.rigSteps) await drain(renderer.rigSteps(shp, true));   // code-built body (Goat): atlas + geometry in slices, both tiers
+          renderer.setVehicle(shp);
           await frameGap();
           const dynW = settledDyn(lv, sel.level);                    // settled poses (cached for the run)
           await frameGap();
@@ -455,7 +458,7 @@
         rigsWarm = true;                                            // done here, not in the background later
         const ph = new PhysicsWorld(SHOWROOM), L = manifest.vehicles;
         for (let i = 0; i < L.length; i++) {
-          await part(async () => { const c = await V(L[i].id), tmp = new Vehicle(ph, c, { x: 0, y: 0.5 }), sh = tmp.getShape(); tmp.destroy(); renderer.prewarmRig({ ...sh, paint: c.paint, look: c.look }); });
+          await part(async () => { const c = await V(L[i].id), tmp = new Vehicle(ph, c, { x: 0, y: 0.5 }), sh = { ...tmp.getShape(), paint: c.paint, look: c.look }; tmp.destroy(); if (renderer.rigSteps) await drain(renderer.rigSteps(sh)); renderer.prewarmRig(sh); });
           await step(0.65 + 0.25 * (i + 1) / L.length);
         }
       }

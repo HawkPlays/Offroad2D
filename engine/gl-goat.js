@@ -17,9 +17,13 @@ const MAT = {
   plastic: { c: '#3a3a36', r: 1.15, m: 0, g: 1 }, steel: { c: '#43464a', r: 0.95, m: 0.45, g: 1 }, frame: { c: '#2c2e30', r: 1.05, m: 0.3, g: 1 },
   rubber: { c: '#222221', r: 1.35, m: 0, g: 1 }, chrome: { c: '#9a9ea2', r: 0.55, m: 0.85, g: 1 }, oxide: { c: '#6e3426', r: 1.0, m: 0.25, g: 1 },
   rope: { c: '#c8b48a', r: 1.35, m: 0, g: 1 }, board: { c: '#5e5238', r: 1.25, m: 0, g: 1 }, mirror: { c: '#7d8a92', r: 0.2, m: 0.9, g: 1 },
-  head: { c: '#e6e2d4', r: 0.3, m: 0, g: 1, k: 1 }, tail: { c: '#5a0c08', r: 0.35, m: 0, g: 1, k: 2 }, amber: { c: '#7a4410', r: 0.35, m: 0, g: 1, k: 3 },
+  head: { c: '#e6e2d4', r: 0.3, m: 0, g: 1, k: 1 }, tail: { c: '#5a0c08', r: 0.2, m: 0, g: 1, k: 2 }, amber: { c: '#7a4410', r: 0.35, m: 0, g: 1, k: 3 },
+  reflector: { c: '#d6d6d0', r: 0.22, m: 0.9, g: 1, k: 1 }, amberLens: { c: '#9a5a10', r: 0.18, m: 0.05, g: 1 },
   lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 },
 };
+
+// glass pass kinds: tint (sRGB) + alpha per vertex (windows: dark, mostly opaque; lamp covers: clear, glossy)
+const GLASS = { glass: { c: new THREE.Color('#080c0f'), a: 0.8 }, lampGlass: { c: new THREE.Color('#e4ecee'), a: 0.16 } };
 
 // ---- atlas layout (px in a 1024 square, canvas y down; a = horizontal coord, b = vertical, metres) --------------------------
 const LAY = {
@@ -70,7 +74,7 @@ export function goatOutline(shape) {
   const rearTop = fr.filter(p => p[0] < 0).reduce((m, p) => (p[1] > m[1] ? p : m));
   const ws = cab.filter(p => Math.abs(p[1] - roof) < 1e-6).reduce((m, p) => (p[0] > m[0] ? p : m));
   const cowl = cab.reduce((m, p) => (p[0] > m[0] + 1e-6 || (Math.abs(p[0] - m[0]) < 1e-6 && p[1] > m[1]) ? p : m));
-  const hoodF = hood.reduce((m, p) => (p[0] + p[1] > m[0] + m[1] ? p : m)), noseB = hood.reduce((m, p) => (p[0] > m[0] + 1e-6 || (Math.abs(p[0] - m[0]) < 1e-6 && p[1] > m[1]) ? p : m));
+  const hoodF = hood.reduce((m, p) => (p[0] + p[1] > m[0] + m[1] ? p : m)), noseB = hood.reduce((m, p) => (p[0] > m[0] + 1e-6 || (Math.abs(p[0] - m[0]) < 1e-6 && p[1] < m[1]) ? p : m));   // nose bottom (front-most, lowest)
   const wsAt = y => cowl[0] + (ws[0] - cowl[0]) * (y - cowl[1]) / (ws[1] - cowl[1]);
   const slantAt = y => frontBot[0] + (tip[0] - frontBot[0]) * (y - frontBot[1]) / (tip[1] - frontBot[1]);
   const rearAt = y => (y >= rearTop[1] ? tail : rearBot[0] + (rearTop[0] - rearBot[0]) * (y - rearBot[1]) / (rearTop[1] - rearBot[1]));
@@ -120,7 +124,7 @@ class Acc {
     let g = geo.index ? geo.toNonIndexed() : geo; if (!g.attributes.normal) g.computeVertexNormals();
     if (crease) creaseNormals(g, crease);
     const P = g.attributes.position.array, N = g.attributes.normal.array, part = this.parts.get(name), n = P.length / 9;
-    if (mat === 'glass') { part.g.push({ p: P.slice(), n: N.slice() }); return; }
+    if (mat === 'glass' || mat === 'lampGlass') { part.g.push({ p: P.slice(), n: N.slice(), k: GLASS[mat] }); return; }
     const uv = new Float32Array(n * 6), col = new Float32Array(n * 9), pbr = new Float32Array(n * 9);
     for (let t = 0; t < n; t++) {
       const a = 9 * t, ux = P[a + 3] - P[a], uy = P[a + 4] - P[a + 1], uz = P[a + 5] - P[a + 2], vx = P[a + 6] - P[a], vy = P[a + 7] - P[a + 1], vz = P[a + 8] - P[a + 2];
@@ -160,73 +164,120 @@ function tubePath(pts, r, seg = 8, per = 6) {                         // bent tu
   return new THREE.TubeGeometry(c, per * (pts.length - 1), r, seg, false);
 }
 const mirZ = g => g.clone().scale(1, 1, -1);                         // far-side copy (winding fixed by toNonIndexed + flip below)
-function both(acc, name, g, mat, crease = 0) { acc.add(name, g, mat, crease); const m = flipWinding(mirZ(g)); acc.add(name, m, mat, crease); }
+function both(acc, name, g, mat, crease = 0) {                       // + the far-side mirror (normals mirrored, not re-creased)
+  const h = g.index ? g.toNonIndexed() : g; if (!h.attributes.normal) h.computeVertexNormals(); if (crease) creaseNormals(h, crease);
+  acc.add(name, h, mat); acc.add(name, flipWinding(mirZ(h)), mat);
+}
 function flipWinding(g) {
   const h = g.index ? g.toNonIndexed() : g, P = h.attributes.position.array, N = h.attributes.normal && h.attributes.normal.array;
   for (let t = 0; t < P.length; t += 9) for (let k = 0; k < 3; k++) { const i = t + 3 + k, j = t + 6 + k, s = P[i]; P[i] = P[j]; P[j] = s; if (N) { const q = N[i]; N[i] = N[j]; N[j] = q; } }
   return h;
 }
+/** Seen from inside (a bowl / open tube): winding flipped, normals negated. */
+function inward(g) { const h = flipWinding(g), N = h.attributes.normal.array; for (let i = 0; i < N.length; i++) N[i] = -N[i]; return h; }
 /** Flat polygon (x-y) as a two-sided-less sheet at z (normal +z), for glass panes. */
 const sheet = (pts, z) => new THREE.ShapeGeometry(new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], p[1])))).translate(0, 0, z);
 
 // ---- the build --------------------------------------------------------------------------------------------------------------
-/** Build the Goat body for a physics shape. opts: { lite, tex (goatTextures() or null), lampM, tailM, paint (hex) }.
- *  Returns { group, parts (Map name -> on), setPart(name, on), tris, materials: { body, glass } }. */
-export function buildGoat(shape, opts = {}) {
+/** The part geometry (Acc), one section per generator step (warm-up slicing); returns { acc, heads }. */
+function* goatAccSteps(shape, opts) {
   const lite = !!opts.lite, tex = opts.tex || null, O = goatOutline(shape);
   const r = shape.wheelRadius, h = shape.halfTrack || 0.78, tw = shape.tyreWidth || 0.37, B = Math.max(0.3, h - tw / 2), F = (h - tw / 2 - 0.1) * 0.62;
-  const ZO = h + tw * 0.3;                                             // flares cover most of the tyre tread (lugs stand past them)
+  const ZO = h + tw * 0.05;                                            // flares: a slim stepped shelf over the inner half of the tread
   const acc = new Acc(tex, opts.paint || '#5f6e3d'), seg = lite ? 5 : 10, bevS = lite ? 1 : 3, arcN = lite ? 4 : 9;
   const { tail, roof, cowl, ws, hoodF, noseB, tip, frontBot, rearBot, rearTop, yb, wsAt, slantAt, rearAt } = O;
-  const ys = -0.13, belt = 0.66, gT = B - 0.025;                     // sill, belt line, greenhouse outer face (tumblehome)
+  const ys = -0.13, belt = 0.66, gT = B - 0.045;                     // sill, belt line, greenhouse outer face (the beltline step)
   const axles = (shape.axles || [{ x: 1.3, y0: -0.42, y1: -0.06 }, { x: -1.3, y0: -0.42, y1: -0.06 }]).slice().sort((p, q) => p.x - q.x);
   const arches = axles.map(a => goatArch(a.x, ys, r + 0.04, a.y1, arcN));
   const clipO = poly => clipHalf(clipHalf(poly, frontBot, tip), rearTop, rearBot);
   const inArch = (x, y) => axles.some(a => Math.abs(x - a.x) < r + 0.16 && y < a.y1 + r + 0.07);
 
-  // body tub: sill with arches -> front -> nose -> hood -> cowl -> belt -> tail (CCW), clipped to the frame's nose slant + tail edge
-  const tubTop = [];
-  tubTop.push([noseB[0] - 0.004, noseB[1] - 0.08], [noseB[0] - 0.003, noseB[1]]);
-  tubTop.push(...roundCorner(noseB, hoodF, cowl, 0.045, lite ? 2 : 4));
-  tubTop.push([cowl[0] + 0.02, cowl[1] - 0.001], [cowl[0] - 0.012, belt], [tail + 0.004, belt], [tail + 0.004, rearTop[1]]);
-  const tub = clipO([[rearAt(ys) + 0.002, ys], ...arches.flat(), [noseB[0] - 0.004, ys], ...tubTop]);
+  // ---- body: a classic 1980s-90s utility. Rear tub (sill, rear arch, door, belt), separate flat-topped front fenders standing
+  // proud of a flat bonnet, a flat vertical grille panel (mesh + round heads), a separate upright windscreen frame, a step at the
+  // beltline (greenhouse inset), drip rails, exposed hinges, door handles, recessed glass in rubber seals. Side view = the outline.
+  const gx = noseB[0], fTop = x => cowl[1] + (hoodF[1] - cowl[1]) * (x - cowl[0]) / (hoodF[0] - cowl[0]);   // grille face x, fender top line
+  const xF = cowl[0] + 0.012, xD = cowl[0] - 0.008, fw = 0.16, gp = 0.03, bon = 0.05;   // fender rear edge, door front edge, fender top width, grille panel depth, bonnet drop
   const tubMat = (x, y, z, nx, ny, nz) => {
     if (ny < -0.6) return 'well';                                       // underside
     if (Math.abs(nz) < 0.35 && inArch(x, y) && y < belt - 0.1) return 'well';   // arch tunnels
     if (ny > 0.6 && x < cowl[0] - 0.02 && Math.abs(y - belt) < 0.02 && Math.abs(z) < gT - 0.002) return 'interior';   // floor seen through the glass
     return 'paint';
   };
-  acc.add('body', extr(tub, -B, B, 0.022, bevS), tubMat, 40);
-
-  // greenhouse: side panels with the window holes, roof slab, windscreen frame, rear panel (hollow: the cabin shows through the glass)
-  const yW0 = 0.715, yW1 = 1.085, gb = belt - 0.005, gtop = roof - 0.04;
-  const side = [[tail + 0.004, gb], [wsAt(gb), gb], [wsAt(gtop), gtop], [tail + 0.004, gtop]];
-  const bPil = -0.40;                                                  // door rear edge (B pillar)
-  const doorWin = [[bPil + 0.08, yW0], [wsAt(yW0) - 0.085, yW0], [wsAt(yW1) - 0.085, yW1], [bPil + 0.08, yW1]];
-  const dw = [...roundCorner(doorWin[3], doorWin[0], doorWin[1], 0.03, 2), ...roundCorner(doorWin[0], doorWin[1], doorWin[2], 0.02, 2), ...roundCorner(doorWin[1], doorWin[2], doorWin[3], 0.02, 2), ...roundCorner(doorWin[2], doorWin[3], doorWin[0], 0.03, 2)];
-  const qWin = rrect(tail + 0.2, yW0, bPil - 0.1, yW1, 0.05, lite ? 2 : 3);
-  const holes = [dw.slice().reverse(), qWin.slice().reverse()];
-  both(acc, 'body', extr(side, gT - 0.022, gT, 0, 1, holes), 'paint');
-  const roofP = [[tail + 0.004, gtop - 0.006], [wsAt(gtop - 0.006), gtop - 0.006], ...roundCorner([wsAt(gtop - 0.006), gtop - 0.006], ws, [tail, roof], 0.02, 2), ...roundCorner([ws[0] - 0.1, roof], [tail + 0.004, roof], [tail + 0.004, gtop - 0.006], 0.04, lite ? 2 : 4)];
-  acc.add('body', extr(roofP, -gT, gT, 0.02, bevS), (x, y, z, nx, ny) => (ny < -0.6 ? 'interior' : 'paint'), 40);
+  // rear tub: sill + arches, the door, up to the belt; cut at the fender's rear edge
+  const T0 = [[rearAt(ys) + 0.002, ys], ...arches.flat(), [gx, ys], [gx, belt], [tail + 0.004, belt], [tail + 0.004, rearTop[1]]];
+  acc.add('body', extr(clipO(clipHalf(T0, [xF, -9], [xF, 9])), -B, B, 0.022, bevS), tubMat, 40);
+  yield;
+  // front fenders (wings): flat tops on the outline's hood line, the front arch cut out, standing proud of the bonnet
+  const F0 = [[xF - 0.1, ys], ...arches[arches.length - 1], [gx - gp, ys], ...roundCorner([gx - gp, ys], [gx - gp, fTop(gx - gp)], [xF - 0.1, fTop(xF - 0.1)], 0.035, lite ? 2 : 4), [xF - 0.1, fTop(xF - 0.1)]];
+  both(acc, 'body', extr(clipO(clipHalf(F0, [xF, 9], [xF, -9])), B - fw, B, 0.014, bevS), tubMat, 40);
+  yield;
+  // flat bonnet between the wings (top `bon` below them), cowl panel behind it (under the windscreen frame)
+  const bz = B - fw - 0.006;
+  acc.add('body', extr([[xF + 0.016, fTop(xF) - bon - 0.045], [gx - gp - 0.006, fTop(gx) - bon - 0.045], ...roundCorner([gx - gp - 0.006, fTop(gx) - bon - 0.045], [gx - gp - 0.006, fTop(gx) - bon], [xF + 0.016, fTop(xF) - bon], 0.012, 2), [xF + 0.016, fTop(xF) - bon]], -bz, bz, 0.01, bevS), 'paint', 40);
+  acc.add('body', box(cowl[0] - 0.07, xF + 0.03, belt - 0.06, cowl[1] - 0.002, -bz, bz), 'paint');
+  acc.add('body', box(xF, gx - gp, fTop(xF) - bon - 0.3, fTop(xF) - bon - 0.04, -bz, bz), 'well');   // engine bay (dark, under the bonnet)
+  yield;
+  // grille panel: flat, vertical, full width; mesh opening + 2 round headlight holes (mesh = the atlas front grille)
+  const gy0 = noseB[1] + 0.03, gy1 = hoodF[1] - 0.06, gzz = B * 0.48, hy = (gy0 + gy1) / 2 + 0.005, hz = B - 0.13, hr = 0.088;
+  { const sh = new THREE.Shape(rrect(-B + 0.004, noseB[1] - 0.03, B - 0.004, hoodF[1] - 0.006, 0.025, lite ? 2 : 3).map(p => new THREE.Vector2(p[0], p[1])));
+    sh.holes.push(new THREE.Path(rrect(-gzz, gy0, gzz, gy1, 0.02, 2, true).map(p => new THREE.Vector2(p[0], p[1]))));
+    for (const s of [-1, 1]) { const c = []; for (let i = lite ? 11 : 19; i >= 0; i--) { const a = i / (lite ? 12 : 20) * Math.PI * 2; c.push(new THREE.Vector2(s * hz + Math.cos(a) * (hr + 0.006), hy + Math.sin(a) * (hr + 0.006))); } sh.holes.push(new THREE.Path(c)); }
+    acc.add('body', new THREE.ExtrudeGeometry(sh, { depth: gp, bevelEnabled: false, curveSegments: 1 }).rotateY(Math.PI / 2).translate(gx - gp, 0, 0), 'paint'); }
+  acc.add('body', box(gx - gp - 0.012, gx - gp + 0.004, gy0 - 0.01, gy1 + 0.01, -gzz - 0.01, gzz + 0.01), 'paint');   // mesh (atlas grille) set back in the opening
+  yield;
+  // greenhouse: side panels (inset = the beltline step) with recessed, rubber-sealed windows; roof with drip rails
+  const yW0 = 0.715, yW1 = 1.085, gb = belt - 0.005, gtop = roof - 0.04, fd = 0.055;   // fd: windscreen frame depth (side view = the A pillar)
   const nWs = (() => { const dx = ws[0] - cowl[0], dy = ws[1] - cowl[1], l = Math.hypot(dx, dy); return [dy / l, -dx / l]; })();   // windscreen outward normal
-  const off = (p, d) => [p[0] - nWs[0] * d, p[1] - nWs[1] * d];
-  const wsTop = [wsAt(gtop), gtop], wsBot = [wsAt(belt + 0.02), belt + 0.02];
-  const pillar = [wsBot, wsTop, off(wsTop, 0.04), off(wsBot, 0.04)].reverse();
-  both(acc, 'body', extr(pillar.reverse(), gT - 0.085, gT, 0.008, 1), 'paint', 40);
-  const dWs = [(ws[0] - cowl[0]) / Math.hypot(ws[0] - cowl[0], ws[1] - cowl[1]), (ws[1] - cowl[1]) / Math.hypot(ws[0] - cowl[0], ws[1] - cowl[1])], along = (p, d) => [p[0] + dWs[0] * d, p[1] + dWs[1] * d];
-  acc.add('body', extr([wsBot, along(wsBot, 0.05), off(along(wsBot, 0.05), 0.045), off(wsBot, 0.045)], -gT, gT, 0.006, 1), 'paint', 40);   // cowl bar
-  acc.add('body', extr([along(wsTop, -0.05), wsTop, off(wsTop, 0.04), off(along(wsTop, -0.05), 0.04)], -gT, gT, 0.006, 1), 'paint', 40);   // header
-  // rear panel (z-y shape extruded along -x) with the rear window
-  const rw = rrect(-0.43, 0.74, 0.43, 1.07, 0.05, lite ? 2 : 3).reverse();
+  const off = (p, d) => [p[0] - nWs[0] * d, p[1] - nWs[1] * d], fAt = y => wsAt(y) - fd / Math.abs(nWs[0]);
+  const side = [[tail + 0.004, gb], [fAt(gb) + 0.004, gb], [fAt(gtop) + 0.004, gtop], [tail + 0.004, gtop]];
+  const bPil = -0.40;                                                  // door rear edge (B pillar)
+  const doorWin = i => { const q = [[bPil + 0.08 + i, yW0 + i], [fAt(yW0 + i) - 0.06 - i, yW0 + i], [fAt(yW1 - i) - 0.06 - i, yW1 - i], [bPil + 0.08 + i, yW1 - i]];
+    return [...roundCorner(q[3], q[0], q[1], 0.03, 2), ...roundCorner(q[0], q[1], q[2], 0.02, 2), ...roundCorner(q[1], q[2], q[3], 0.02, 2), ...roundCorner(q[2], q[3], q[0], 0.03, 2)]; };
+  const qWin = i => rrect(tail + 0.2 + i, yW0 + i, bPil - 0.1 - i, yW1 - i, 0.05 - i, lite ? 2 : 3);
+  const dw = doorWin(0), seal = 0.013;
+  both(acc, 'body', extr(side, gT - 0.022, gT, 0, 1, [dw.slice().reverse(), qWin(0).slice().reverse()]), 'paint');
+  for (const W of [doorWin, qWin]) both(acc, 'body', extr(W(0), gT - 0.02, gT - 0.007, 0, 1, [W(seal).slice().reverse()]), 'rubber');   // rubber seals, set in
+  const roofP = [[tail + 0.004, gtop - 0.006], [wsAt(gtop - 0.006), gtop - 0.006], ...roundCorner([wsAt(gtop - 0.006), gtop - 0.006], ws, [tail, roof], 0.012, 2), ...roundCorner([ws[0] - 0.1, roof], [tail + 0.004, roof], [tail + 0.004, gtop - 0.006], 0.03, lite ? 2 : 4)];
+  acc.add('body', extr(roofP, -gT, gT, 0.012, bevS), (x, y, z, nx, ny) => (ny < -0.6 ? 'interior' : 'paint'), 40);
+  both(acc, 'body', box(tail + 0.02, fAt(gtop) - 0.01, gtop - 0.006, gtop + 0.008, gT - 0.004, gT + 0.014), 'paint');   // drip rail
+  both(acc, 'body', box(tail + 0.006, xF - 0.004, belt - 0.009, belt + 0.006, B - fw * 0.4, B + 0.002), 'paint', 30);   // belt capping (the step)
+  yield;
+  // windscreen: a separate upright frame on the cowl (posts, header, bottom rail), glass set back in a rubber seal, 2 wipers
+  { const wsBot = [wsAt(fTop(cowl[0])), fTop(cowl[0])], dx = ws[0] - wsBot[0], dy = roof - wsBot[1], Lw = Math.hypot(dx, dy);
+    const M = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(dx / Lw, dy / Lw, 0), new THREE.Vector3(-nWs[0], -nWs[1], 0)).setPosition(wsBot[0], wsBot[1], 0);
+    const W = g => g.applyMatrix4(M), zo = gT + 0.006, zi = gT - 0.06, rb = 0.06;   // local: x = truck z, y = up the screen, z = inward
+    for (const s of [-1, 1]) acc.add('body', W(box(s > 0 ? zi : -zo, s > 0 ? zo : -zi, 0, Lw, 0, fd)), 'paint', 30);
+    acc.add('body', W(box(-zo, zo, Lw - rb, Lw, 0, fd)), 'paint', 30); acc.add('body', W(box(-zo, zo, 0, rb, 0, fd)), 'paint', 30);
+    acc.add('body', W(extr(rrect(-zi, rb, zi, Lw - rb, 0.02, 2), 0.018, 0.03, 0, 1, [rrect(-zi + seal, rb + seal, zi - seal, Lw - rb - seal, 0.012, 2, true)])), 'rubber');
+    acc.add('glass', W(sheet(rrect(-zi + seal, rb + seal, zi - seal, Lw - rb - seal, 0.012, 2), 0.026)), 'glass');
+    for (const [a, b] of [[-0.44, -0.08], [0.02, 0.38]]) { acc.add('body', W(box(a, b, rb + 0.01, rb + 0.018, 0.013, 0.021)), 'rubber'); acc.add('body', W(box(b - 0.01, b, rb - 0.004, rb + 0.016, 0.008, 0.02)), 'frame'); }
+    for (const s of [-1, 1]) acc.add('body', W(cyl([s * 0.34 - 0.03, 0.004, 0.004], [s * 0.34 + 0.03, 0.004, 0.004], 0.011, 8)), 'steel');   // frame hinges at the cowl (outside)
+  }
+  yield;
+  // rear panel (z-y shape extruded along -x) with the rear window (sealed, set in)
+  const rwR = i => rrect(-0.43 + i, 0.74 + i, 0.43 - i, 1.07 - i, 0.05 - i, lite ? 2 : 3), rw = rwR(0).reverse();
   const rs = new THREE.Shape([[-gT, gb], [gT, gb], [gT, gtop], [-gT, gtop]].map(p => new THREE.Vector2(...p))); rs.holes.push(new THREE.Path(rw.map(p => new THREE.Vector2(...p))));
   const rpG = new THREE.ExtrudeGeometry(rs, { depth: 0.022, bevelEnabled: false }).rotateY(-Math.PI / 2).translate(tail + 0.026, 0, 0);
   acc.add('body', rpG, 'paint');
+  acc.add('body', extr(rwR(0), 0, 0.013, 0, 1, [rwR(seal).reverse()]).rotateY(-Math.PI / 2).translate(tail + 0.023, 0, 0), 'rubber');
 
-  // door hardware (hinges, handle: <= 5 mm proud), tail-light housings
-  for (const yh of [0.06, 0.44]) both(acc, 'body', box(cowl[0] - 0.075, cowl[0] - 0.02, yh, yh + 0.065, B - 0.004, B + 0.004), 'steel');
-  both(acc, 'body', box(bPil + 0.1, bPil + 0.24, 0.5, 0.53, B - 0.004, B + 0.004), 'plastic');
+  yield;
+  // door + tailgate hardware: exposed hinges (strap, knuckle, body leaf), pull handles + lock barrels (<= 5 mm proud of the body side)
+  for (const yh of [0.1, 0.47]) {
+    both(acc, 'body', box(xD - 0.13, xD - 0.003, yh, yh + 0.046, B - 0.001, B + 0.004), 'steel');
+    both(acc, 'body', box(xD + 0.006, xD + 0.05, yh + 0.006, yh + 0.04, B - 0.001, B + 0.004), 'steel');
+    both(acc, 'body', cyl([xD + 0.002, yh - 0.008, B - 0.0025], [xD + 0.002, yh + 0.054, B - 0.0025], 0.0065, 8), 'steel');
+  }
+  for (const yh of [0.34, 0.57]) {                                     // tailgate hinges (far side, on the flat tail face above the frame)
+    acc.add('body', box(tail - 0.001, tail + 0.006, yh, yh + 0.046, -B + 0.03, -B + 0.15), 'steel');
+    acc.add('body', cyl([tail + 0.0, yh - 0.008, -B + 0.03], [tail + 0.0, yh + 0.054, -B + 0.03], 0.0065, 8), 'steel');
+  }
+  both(acc, 'body', box(bPil + 0.08, bPil + 0.2, 0.502, 0.542, B - 0.001, B + 0.002), 'plastic');
+  both(acc, 'body', cyl([bPil + 0.096, 0.522, B - 0.0005], [bPil + 0.184, 0.522, B - 0.0005], 0.0045, 6), 'chrome');
+  both(acc, 'body', cyl([bPil + 0.235, 0.522, B - 0.002], [bPil + 0.235, 0.522, B + 0.004], 0.009, 8), 'chrome');
+  acc.add('body', box(tail - 0.004, tail + 0.006, 0.49, 0.53, 0.18, 0.3), 'plastic');                                     // tailgate handle
 
+  yield;
   // wheel-well liners: the arch openings closed inboard (dark), clipped to the outline
   for (const A of arches) both(acc, 'frame', extr(clipO([...A, [A.at(-1)[0], yb], [A[0][0], yb]]), B - 0.075, B - 0.062), 'well');
 
@@ -239,17 +290,25 @@ export function buildGoat(shape, opts = {}) {
   acc.add('frame', extr([[xr1 - 0.1, yb + 0.004], [slantAt(-0.05) - 0.004, -0.05], [slantAt(-0.05) - 0.02, -0.03], [xr1 - 0.1, yb + 0.03]], -F - 0.03, F + 0.03), 'steel');
   acc.add('frame', cyl([-1.5, yb + 0.07, B * 0.6], [rearAt(yb + 0.07) + 0.015, yb + 0.07, B * 0.6], 0.03, seg), 'steel');
 
-  // fenders / flares: a swept band round every arch (body side -> over the tyre's outer face), clipped to the outline
-  const sec = [[-0.008, B - 0.012], [0.105, B - 0.012], [0.1, ZO - 0.035], [0.075, ZO], [0.01, ZO], [-0.008, ZO - 0.025]];
+  yield;
+  // flares (part 'fenders'): a classic stepped flare swept round every arch: a flange bolted flat on the body side, a step out,
+  // a thin flat shelf over the tread, a slim lip; clipped to the outline. Section (s = out from the arch edge, z):
+  const sec = [[-0.006, B - 0.01], [0.072, B - 0.01], [0.072, B + 0.01], [0.042, B + 0.012], [0.036, ZO - 0.004], [0.03, ZO], [-0.006, ZO]];
   for (const A of arches) {
-    const pts = A.filter((p, i) => { const q = norm2(A, i); return O.inside(p[0] + q[0] * 0.105, p[1] + q[1] * 0.105, 0.012) && O.inside(p[0], p[1], 0.012); });
-    both(acc, 'fenders', sweep(pts, sec), 'plastic', 50);
-    if (!lite) for (let i = 1; i < pts.length - 1; i += 2) { const q = norm2(pts, i), p = pts[i]; both(acc, 'fenders', cyl([p[0] + q[0] * 0.055, p[1] + q[1] * 0.055, ZO - 0.004], [p[0] + q[0] * 0.055, p[1] + q[1] * 0.055, ZO + 0.004], 0.009, 6), 'chrome'); }
+    yield;
+    const pts = A.filter((p, i) => { const q = norm2(A, i); return O.inside(p[0] + q[0] * 0.072, p[1] + q[1] * 0.072, 0.012) && O.inside(p[0], p[1], 0.012); });
+    both(acc, 'fenders', sweep(pts, sec), 'plastic', 35);
+    if (!lite) for (let i = 1; i < pts.length - 1; i += 2) { const q = norm2(pts, i), p = pts[i]; both(acc, 'fenders', cyl([p[0] + q[0] * 0.058, p[1] + q[1] * 0.058, B + 0.006], [p[0] + q[0] * 0.058, p[1] + q[1] * 0.058, B + 0.016], 0.008, 6), 'chrome'); }
   }
 
-  // bumpers: front wedge wings + a low centre beam (the winch sits in the gap), rear bar + hitch, D-rings
-  const fw = [[1.84, 0.23], [Math.min(tip[0], noseB[0] + (tip[0] - noseB[0]) * (noseB[1] - 0.23) / (noseB[1] - tip[1])) - 0.003, 0.23], [tip[0] - 0.003, tip[1]], [slantAt(-0.04) - 0.003, -0.04], [1.84, -0.04]];
-  both(acc, 'bumpers', extr(fw, 0.3, B, 0.012, 1), 'steel', 40);
+  yield;
+  // bumpers: front flat steel bar (wings to the frame's top-front corner) + dark under-plate + a low centre beam (the winch sits in
+  // the gap), rear bar + hitch, D-rings
+  const frP = (shape.shapes.find(s => s.kind === 'frame') || { points: [] }).points, fyT = Math.max(...frP.map(p => p[1]));
+  const frTF = frP.filter(p => Math.abs(p[1] - fyT) < 1e-6).reduce((m, p) => (p[0] > m[0] ? p : m), [-9, fyT]);   // frame top-front corner
+  const fbar = [[1.86, 0.07], [slantAt(0.07) - 0.003, 0.07], [tip[0] - 0.003, tip[1]], [frTF[0] - 0.003, frTF[1] - 0.003], [1.86, frTF[1] - 0.003]];   // flat steel bar
+  both(acc, 'bumpers', extr(fbar, 0.3, B, 0.01, 1), 'steel', 40);
+  both(acc, 'bumpers', extr([[1.84, -0.04], [slantAt(-0.04) - 0.004, -0.04], [slantAt(0.075) - 0.006, 0.075], [1.84, 0.075]], 0.32, B - 0.05), 'frame');   // under-plate
   acc.add('bumpers', extr([[1.84, -0.04], [slantAt(-0.04) - 0.003, -0.04], [slantAt(0.045) - 0.003, 0.045], [1.84, 0.045]], -0.3, 0.3, 0.01, 1), 'steel', 40);
   const rb = [[rearAt(-0.12) + 0.003, -0.12], [-1.8, -0.12], [-1.8, 0.12], [rearAt(0.12) + 0.003, 0.12]];
   acc.add('bumpers', extr(rb, -B, B, 0.012, 1), 'steel', 40);
@@ -261,6 +320,7 @@ export function buildGoat(shape, opts = {}) {
     acc.add('bumpers', ring(rearAt(0.0) - 0.004, 0.0, s * 0.42, 'x'), 'oxide');
   }
 
+  yield;
   // winch: drum (rope wraps) between the wings, motor + gearbox ends, tie bars, fairlead at the physics winch mount, rope drum -> fairlead
   const wm = shape.winchMount || [tip[0], tip[1] - 0.03], dR = 0.056, dc = [wm[0] - 0.1, wm[1] + dR + 0.006];
   acc.add('winch', cyl([dc[0], dc[1], -0.13], [dc[0], dc[1], 0.13], dR + 0.008, seg), 'rope');
@@ -272,24 +332,43 @@ export function buildGoat(shape, opts = {}) {
   acc.add('winch', cyl([dc[0], dc[1] - dR - 0.004, 0], [wm[0], wm[1], 0], 0.007, 6), 'rope');
   acc.add('winch', cyl([wm[0] - 0.004, wm[1] - 0.012, 0], [wm[0] + 0.01, wm[1] - 0.03, 0], 0.012, 6), 'steel');   // hook stub
 
+  yield;
   // rock sliders: rail along the rocker (outer face flush with the body side), struts to the frame
   const sx0 = axles[0].x + r + 0.12, sx1 = axles[1].x - r - 0.12, sy = yb + 0.035, sz = B - 0.035;
   both(acc, 'sliders', cyl([sx0, sy, sz], [sx1, sy, sz], 0.035, seg), 'steel');
   for (const x of [sx0 + 0.08, 0, sx1 - 0.08]) both(acc, 'sliders', box(x - 0.03, x + 0.03, sy - 0.025, sy + 0.025, F, sz), 'steel');
   both(acc, 'sliders', box(sx0, sx1, sy + 0.02, ys + 0.02, sz - 0.07, sz + 0.012), 'steel');
 
-  // lights: round heads in the grille face (nose slant), amber parkers, red tails on the rear corners, rack pods (unlit)
-  const nf = (() => { const dx = hoodF[0] - noseB[0], dy = hoodF[1] - noseB[1], l = Math.hypot(dx, dy); return [dy / l, -dx / l]; })();
-  const onNose = y => [noseB[0] + (hoodF[0] - noseB[0]) * (y - noseB[1]) / (hoodF[1] - noseB[1]), y];
+  yield;
+  // headlights: classic round sealed beams in the grille panel: bucket, chrome reflector bowl + bulb (lit: k 1), a domed clear
+  // glass cover (glass pass) in a chrome bezel ring standing 1.5 cm proud (<= 2 cm: side-view fit); amber parkers under them.
+  // The lenses face +x: this 2.5D view (from behind-right) shows the front only past ~41° of right yaw, the proud bezel + dome
+  // rim from ~20°; the renderer's glows follow the same facing (no light through the body).
   for (const s of [-1, 1]) {
-    const c = onNose(noseB[1] + 0.155), z = s * B * 0.7;
-    acc.add('lights', cyl([c[0] - nf[0] * 0.02, c[1] - nf[1] * 0.02, z], [c[0] + nf[0] * 0.012, c[1] + nf[1] * 0.012, z], 0.092, lite ? 10 : 20), 'chrome');
-    acc.add('lights', cyl([c[0] + nf[0] * 0.006, c[1] + nf[1] * 0.006, z], [c[0] + nf[0] * 0.016, c[1] + nf[1] * 0.016, z], 0.074, lite ? 10 : 20), 'head');
-    const a = onNose(noseB[1] + 0.06); acc.add('lights', box(a[0] - 0.006, a[0] + 0.012, a[1] - 0.022, a[1] + 0.022, s * (B - 0.07) - 0.035, s * (B - 0.07) + 0.035), 'amber');
-    acc.add('lights', box(tail - 0.012, tail + 0.01, 0.29, 0.52, s * (B - 0.12) - 0.055, s * (B - 0.12) + 0.055), 'tail');
-    acc.add('lights', box(tail - 0.006, tail + 0.01, 0.275, 0.535, s * (B - 0.12) - 0.07, s * (B - 0.12) + 0.07), 'plastic');
+    const z = s * hz, hn = lite ? 12 : 24;
+    acc.add('lights', cyl([gx - gp - 0.05, hy, z], [gx - 0.03, hy, z], hr + 0.004, hn), 'steel');                            // bucket (in the hole)
+    acc.add('lights', inward(cyl([gx - 0.045, hy, z], [gx + 0.001, hy, z], 0.028, hn, hr, false)), 'reflector');            // reflector bowl (seen from inside)
+    acc.add('lights', new THREE.SphereGeometry(0.016, lite ? 6 : 10, lite ? 4 : 6).translate(gx - 0.03, hy, z), 'head');   // bulb
+    acc.add('lights', new THREE.TorusGeometry(hr + 0.002, 0.011, 6, hn).rotateY(Math.PI / 2).translate(gx + 0.004, hy, z), 'chrome');   // bezel ring
+    acc.add('lights', new THREE.SphereGeometry(0.3, hn, 3, 0, Math.PI * 2, 0, Math.asin(hr / 0.3)).rotateZ(-Math.PI / 2).translate(gx + 0.016 - 0.3, hy, z), 'lampGlass');   // domed cover
+    acc.add('lights', box(gx - 0.004, gx + 0.006, gy0 - 0.005, gy0 + 0.035, z - 0.04, z + 0.04), 'amber');
+    acc.add('lights', box(gx - 0.002, gx + 0.003, gy0 - 0.011, gy0 + 0.041, z - 0.046, z + 0.046), 'chrome');
+  }
+  // tail lights on the rear corners of the tail face: a dark housing, a bezel frame, recessed glossy lenses (1 cm in): red tail /
+  // brake (lit: k 2, brake brightens), amber indicator, clear reverse; <= 1.8 cm proud of the tail (side-view fit)
+  const tz = B - 0.12, ty0 = 0.305, ty1 = 0.575, tw2 = 0.068;
+  const zyRing = (z0, y0, z1, y1, i, x0, x1) => { const sh = new THREE.Shape(rrect(z0, y0, z1, y1, 0.012, 2).map(p => new THREE.Vector2(...p))); sh.holes.push(new THREE.Path(rrect(z0 + i, y0 + i, z1 - i, y1 - i, 0.006, 2, true).map(p => new THREE.Vector2(...p))));
+    return new THREE.ExtrudeGeometry(sh, { depth: x1 - x0, bevelEnabled: false, curveSegments: 1 }).rotateY(-Math.PI / 2).translate(x1, 0, 0); };
+  for (const s of [-1, 1]) {
+    const z = s * tz, yR = ty0 + 0.112;
+    acc.add('lights', box(tail - 0.004, tail + 0.01, ty0, ty1, z - tw2, z + tw2), 'plastic');                                 // housing (lenses 4 mm proud of it)
+    acc.add('lights', zyRing(z - tw2 - 0.006, ty0 - 0.006, z + tw2 + 0.006, ty1 + 0.006, 0.014, tail - 0.018, tail - 0.003), 'chrome');   // bezel
+    acc.add('lights', box(tail - 0.008, tail - 0.004, yR, ty1 - 0.008, z - tw2 + 0.008, z + tw2 - 0.008), 'tail');          // red tail / brake
+    acc.add('lights', box(tail - 0.008, tail - 0.004, ty0 + 0.062, yR - 0.006, z - tw2 + 0.008, z + tw2 - 0.008), 'amberLens');
+    acc.add('lights', box(tail - 0.008, tail - 0.004, ty0 + 0.008, ty0 + 0.056, z - tw2 + 0.008, z + tw2 - 0.008), 'lens');
   }
 
+  yield;
   // mirrors (door front-top corner, inside the outline in side view), snorkel (near side, up the A pillar)
   const mx = wsAt(0.78) - 0.12;
   for (const s of [-1, 1]) {
@@ -302,8 +381,11 @@ export function buildGoat(shape, opts = {}) {
   acc.add('snorkel', box(sn[0][0] - 0.06, sn[0][0] + 0.06, 0.59, 0.665, B - 0.003, B + 0.012), 'plastic');
   acc.add('snorkel', extr([[sn[4][0] - 0.06, 1.16], [sn[4][0] + 0.1, 1.17], [sn[4][0] + 0.12, 1.28], [sn[4][0] - 0.04, 1.29]], zS - 0.055, zS + 0.055, 0.02, bevS), 'plastic', 50);
 
+  yield;
   // roof rack: feet, base + upper frame, cross bars, front hoop; cargo (hi-lift jack, 2 recovery boards); 2 lamp pods
-  const rz = gT - 0.06, rx0 = tail + 0.1, rx1 = ws[0] - 0.06, y0 = roof + 0.06, y1 = roof + 0.17, tr = 0.018;
+  // the rack top = the physics collision strip (shape.collide kind 'rack'): upside down the truck rests on it
+  const rk = (shape.collide || []).find(c => c.kind === 'rack'), rkX = rk ? rk.points.map(p => p[0]) : [tail + 0.1, ws[0] - 0.08], rkY = rk ? Math.max(...rk.points.map(p => p[1])) : roof + 0.188;
+  const tr = 0.018, rz = gT - 0.06, rx0 = Math.min(...rkX), rx1 = Math.max(...rkX) + 0.02, y0 = roof + 0.06, y1 = rkY - tr;
   for (const x of [rx0 + 0.15, (rx0 + rx1) / 2, rx1 - 0.08]) for (const s of [-1, 1]) acc.add('rack', box(x - 0.035, x + 0.035, roof - 0.005, y0, s * rz - 0.03, s * rz + 0.03), 'steel');
   for (const s of [-1, 1]) {
     acc.add('rack', tubePath([[rx0, y1, s * rz], [rx0, y0, s * rz], [rx1, y0, s * rz], [rx1 + 0.08, y0 + 0.06, s * rz], [rx1 - 0.02, y1, s * rz]], tr, seg, 4), 'steel');
@@ -317,12 +399,13 @@ export function buildGoat(shape, opts = {}) {
   acc.add('rack', cyl([-0.65, y0 + 0.09, 0.3], [-1.25, y0 + 0.07, 0.3], 0.011, 6), 'steel');
   for (let i = 0; i < 2; i++) acc.add('rack', extr([[-1.55, y0 + 0.014 + i * 0.026], [-0.45, y0 + 0.014 + i * 0.026], [-0.45, y0 + 0.036 + i * 0.026], [-1.55, y0 + 0.036 + i * 0.026]], -0.47, -0.08, 0.006, 1), 'board', 40);
   for (const s of [-1, 1]) {
-    const c = [rx1 - 0.02, y1 + 0.07, s * (rz - 0.04)];
+    const c = [rx1 - 0.02, rkY - 0.066, s * (rz - 0.04)];                   // pods hang off the front bar, tops at the rack top
     acc.add('rack', cyl([c[0] - 0.05, c[1], c[2]], [c[0] + 0.03, c[1], c[2]], 0.05, lite ? 10 : 16, 0.065), 'steel');
     acc.add('rack', cyl([c[0] + 0.03, c[1], c[2]], [c[0] + 0.036, c[1], c[2]], 0.058, lite ? 10 : 16), 'lens');
-    acc.add('rack', box(c[0] - 0.03, c[0], y1 - 0.005, c[1] - 0.05, c[2] - 0.015, c[2] + 0.015), 'steel');
+    acc.add('rack', box(c[0] - 0.03, c[0], c[1], y1, c[2] - 0.015, c[2] + 0.015), 'steel');
   }
 
+  yield;
   // ladder on the tail: rails from the rear bumper up into the rack, rungs, standoffs
   const lx = tail - 0.02;
   for (const s of [-1, 1]) {
@@ -331,6 +414,7 @@ export function buildGoat(shape, opts = {}) {
   }
   for (let y = 0.32; y < y0 - 0.12; y += 0.21) acc.add('ladder', cyl([lx, y, -0.25], [lx, y, 0.25], 0.012, seg), 'steel');
 
+  yield;
   // interior hint: dash, wheel, seats, rear bench, roll cage (hoops, roof bars, the diagonal seen through the quarter glass)
   acc.add('interior', extr([[cowl[0] - 0.28, belt], [cowl[0] - 0.03, belt], [wsAt(belt + 0.12) - 0.04, belt + 0.12], [cowl[0] - 0.28, belt + 0.12]], -gT + 0.03, gT - 0.03), 'interior');
   if (!lite) { const sw = new THREE.TorusGeometry(0.16, 0.016, 6, 18).rotateY(Math.PI / 2).rotateZ(-0.45).translate(cowl[0] - 0.33, belt + 0.22, -0.3); acc.add('interior', sw, 'rubber'); }
@@ -353,14 +437,28 @@ export function buildGoat(shape, opts = {}) {
   acc.add('interior', cyl([hx, cy, cz], [tail + 0.12, belt + 0.06, cz], cg, seg), 'frame');
   acc.add('interior', cyl([hx, cy, -cz], [tail + 0.12, belt + 0.06, -cz], cg, seg), 'frame');
 
-  // glass: far side first (sorted at merge), windscreen, rear window
-  for (const s of [1, -1]) for (const H of [dw, qWin]) acc.add('glass', sheet(H, s * (gT - 0.011)), 'glass');
-  const g0 = off(wsBot, 0.022), g1 = off(wsTop, 0.022), gz = gT - 0.085;
-  const wsG = new THREE.BufferGeometry(); wsG.setAttribute('position', new THREE.BufferAttribute(new Float32Array([g0[0], g0[1] + 0.03, -gz, g0[0], g0[1] + 0.03, gz, g1[0], g1[1], gz, g0[0], g0[1] + 0.03, -gz, g1[0], g1[1], gz, g1[0], g1[1], -gz]), 3)); wsG.computeVertexNormals();
-  acc.add('glass', wsG, 'glass');
-  acc.add('glass', new THREE.ShapeGeometry(new THREE.Shape(rw.map(p => new THREE.Vector2(...p)))).rotateY(-Math.PI / 2).translate(tail + 0.015, 0, 0), 'glass');
+  yield;
+  // glass: recessed in the seals (side panes 1.6 cm in from the greenhouse face, rear 2 cm), far side first (sorted at merge); windscreen above
+  for (const s of [1, -1]) for (const W of [doorWin, qWin]) acc.add('glass', sheet(W(seal), s * (gT - 0.016)), 'glass');
+  acc.add('glass', new THREE.ShapeGeometry(new THREE.Shape(rwR(seal).map(p => new THREE.Vector2(...p)))).rotateY(-Math.PI / 2).translate(tail + 0.024, 0, 0), 'glass');
 
-  return assemble(acc, tex, opts, lite);
+  return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [1, -1].map(s => [tail - 0.008, (ty0 + 0.112 + ty1 - 0.008) / 2, s * tz]) };   // lens centres (renderer beams / glows)
+}
+// built part geometry per (shape, lite, textured, paint): the build is sliced (goatSteps: one section per step, the warm-up drains
+// it between frames) and cached, so a rig swap / tier switch / second renderer only re-merges (assemble)
+const GEO = new Map();
+const geoKey = (shape, o) => JSON.stringify([shape.shapes, shape.collide || null, shape.axles || null, shape.wheelRadius, shape.halfTrack, shape.tyreWidth, shape.winchMount || null, !!o.lite, !!o.tex, o.paint || '']);
+/** Generator: builds (or finds) the Goat part geometry one section per step; returns { acc, heads }. */
+export function* goatSteps(shape, opts = {}) {
+  const k = geoKey(shape, opts);
+  if (!GEO.has(k)) { const it = goatAccSteps(shape, opts); let r; while (!(r = it.next()).done) yield; GEO.set(k, r.value); }
+  return GEO.get(k);
+}
+/** Build the Goat body for a physics shape. opts: { lite, tex (goatTextures() or null), lampM, tailM, paint (hex) }.
+ *  Returns { group, parts (Map name -> on), setPart(name, on), tris, materials: { body, glass }, heads }. */
+export function buildGoat(shape, opts = {}) {
+  const it = goatSteps(shape, opts); let r; while (!(r = it.next()).done);
+  const G = assemble(r.value.acc, opts.tex || null, opts, !!opts.lite); G.heads = r.value.heads; G.tails = r.value.tails; return G;
 }
 
 function norm2(A, i) {                                                 // outward (left) normal of a CW-over-the-top arch polyline at i
@@ -395,7 +493,12 @@ function assemble(acc, tex, opts, lite) {
   { float k = vPbr.z; totalEmissiveRadiance += (1.0 - step(0.5, abs(k - 1.0))) * uHead * 1.5 + (1.0 - step(0.5, abs(k - 2.0))) * uTail * 0.85 + (1.0 - step(0.5, abs(k - 3.0))) * uHead * vec3(0.8, 0.4, 0.06); }`);
   };
   body.customProgramCacheKey = () => 'goat-body' + (tex ? '-tex' : '');
-  const glass = new THREE.MeshStandardMaterial({ color: 0x080c0f, roughness: 0.18, metalness: 0, transparent: true, opacity: 0.8, side: THREE.DoubleSide, envMapIntensity: 1.1 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.12, metalness: 0, transparent: true, opacity: 1, side: THREE.DoubleSide, envMapIntensity: 1.1 });
+  glass.onBeforeCompile = sh => {                                    // per-vertex alpha (GLASS kinds)
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float galpha; varying float vGa;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGa = galpha;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGa;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vGa;');
+  };
+  glass.customProgramCacheKey = () => 'goat-glass';
   const mBody = new THREE.Mesh(new THREE.BufferGeometry(), body), mGlass = new THREE.Mesh(new THREE.BufferGeometry(), glass);
   mBody.name = 'goat-body'; mGlass.name = 'goat-glass'; mGlass.renderOrder = 1; group.add(mBody, mGlass);
   const on = new Map(GOAT_PARTS.map(n => [n, true]));
@@ -410,10 +513,12 @@ function assemble(acc, tex, opts, lite) {
     const gb = new THREE.BufferGeometry(); gb.setAttribute('position', cat(O, 'p', 3)); gb.setAttribute('normal', cat(O, 'n', 3)); gb.setAttribute('uv', cat(O, 'uv', 2)); gb.setAttribute('color', cat(O, 'col', 3)); gb.setAttribute('pbr', cat(O, 'pbr', 3));
     gb.computeBoundingSphere(); mBody.geometry.dispose(); mBody.geometry = gb;
     // glass: far side (-z) first, so the near panes blend over the cabin and the far panes
-    const tri = []; for (const e of Gl) for (let t = 0; t < e.p.length; t += 9) tri.push({ z: (e.p[t + 2] + e.p[t + 5] + e.p[t + 8]) / 3, p: e.p.subarray(t, t + 9), n: e.n.subarray(t, t + 9) });
+    const tri = []; for (const e of Gl) for (let t = 0; t < e.p.length; t += 9) tri.push({ z: (e.p[t + 2] + e.p[t + 5] + e.p[t + 8]) / 3, p: e.p.subarray(t, t + 9), n: e.n.subarray(t, t + 9), k: e.k });
     tri.sort((a, b) => a.z - b.z);
-    const gp = new Float32Array(tri.length * 9), gn = new Float32Array(tri.length * 9); tri.forEach((t, i) => { gp.set(t.p, 9 * i); gn.set(t.n, 9 * i); });
-    const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(gp, 3)); gg.setAttribute('normal', new THREE.BufferAttribute(gn, 3)); gg.computeBoundingSphere();
+    const gp = new Float32Array(tri.length * 9), gn = new Float32Array(tri.length * 9), gc = new Float32Array(tri.length * 9), ga = new Float32Array(tri.length * 3);
+    tri.forEach((t, i) => { gp.set(t.p, 9 * i); gn.set(t.n, 9 * i); for (let v = 0; v < 3; v++) { gc[9 * i + 3 * v] = t.k.c.r; gc[9 * i + 3 * v + 1] = t.k.c.g; gc[9 * i + 3 * v + 2] = t.k.c.b; ga[3 * i + v] = t.k.a; } });
+    const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(gp, 3)); gg.setAttribute('normal', new THREE.BufferAttribute(gn, 3));
+    gg.setAttribute('color', new THREE.BufferAttribute(gc, 3)); gg.setAttribute('galpha', new THREE.BufferAttribute(ga, 1)); gg.computeBoundingSphere();
     mGlass.geometry.dispose(); mGlass.geometry = gg;
     G.tris = (gb.attributes.position.count + gg.attributes.position.count) / 3;
   };
@@ -424,31 +529,36 @@ function assemble(acc, tex, opts, lite) {
 // ---- procedural textures ----------------------------------------------------------------------------------------------------
 const TEXC = new Map();
 /** Atlas textures (colour, normal, roughness) at size S (1024 full, 512 lite); null without a DOM. Cached per size + paint. */
-export function goatTextures(S, paintHex, shape) {
+export function goatTextures(S, paintHex, shape) { const it = goatTextureSteps(S, paintHex, shape); let r; while (!(r = it.next()).done); return r.value; }
+/** Generator: paints (or finds) the atlas a section per step (warm-up slicing); returns goatTextures' result. */
+export function* goatTextureSteps(S, paintHex, shape) {
   if (typeof document === 'undefined') return null;
   const key = S + paintHex; if (TEXC.has(key)) return TEXC.get(key);
   const mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d', { willReadFrequently: true }); x.setTransform(S / 1024, 0, 0, S / 1024, 0, 0); return [c, x]; };
   const [cC, C] = mk(), [cH, H] = mk(), [cR, R] = mk();
-  paintAtlas(C, H, R, paintHex, shape ? goatOutline(shape) : null, shape);
-  const nC = normalFromHeight(cH, S, 3.2);
+  yield* paintAtlas(C, H, R, paintHex, shape ? goatOutline(shape) : null, shape);
+  const nC = yield* normalFromHeight(cH, S, 3.2);
   const T = (c, srgb) => { const t = new (THREE.CanvasTexture)(c); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = 4; t.needsUpdate = true; return t; };
   const out = { map: T(cC, true), normal: T(nC, false), rough: T(cR, false) };
   TEXC.set(key, out); return out;
 }
 
-function normalFromHeight(cH, S, k) {
+function* normalFromHeight(cH, S, k) {
   const src = cH.getContext('2d').getImageData(0, 0, S, S).data, c = document.createElement('canvas'); c.width = c.height = S;
   const x = c.getContext('2d'), img = x.createImageData(S, S), d = img.data, hs = (i, j) => src[4 * (Math.min(S - 1, Math.max(0, j)) * S + Math.min(S - 1, Math.max(0, i)))] / 255;
   const s = k * S / 1024;
-  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
-    const dx = (hs(i + 1, j) - hs(i - 1, j)) * s, dy = (hs(i, j + 1) - hs(i, j - 1)) * s;   // canvas y down = -v
-    let nx = -dx, ny = dy, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
-    const o = 4 * (j * S + i); d[o] = (nx * 0.5 + 0.5) * 255; d[o + 1] = (ny * 0.5 + 0.5) * 255; d[o + 2] = (nz * 0.5 + 0.5) * 255; d[o + 3] = 255;
+  for (let j = 0; j < S; j++) {
+    if (j && j % 128 === 0) yield;
+    for (let i = 0; i < S; i++) {
+      const dx = (hs(i + 1, j) - hs(i - 1, j)) * s, dy = (hs(i, j + 1) - hs(i, j - 1)) * s;   // canvas y down = -v
+      let nx = -dx, ny = dy, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
+      const o = 4 * (j * S + i); d[o] = (nx * 0.5 + 0.5) * 255; d[o + 1] = (ny * 0.5 + 0.5) * 255; d[o + 2] = (nz * 0.5 + 0.5) * 255; d[o + 3] = 255;
+    }
   }
   x.putImageData(img, 0, 0); return c;
 }
 
-function paintAtlas(C, H, R, paintHex, O, shape) {
+function* paintAtlas(C, H, R, paintHex, O, shape) {
   let seed = 90210; const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296, rr = (a, b) => a + (b - a) * rnd();
   const rgba = (hex, a) => { const c = new THREE.Color(hex); return `rgba(${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)},${a})`; };
   const grey = (v, a = 1) => `rgba(${v},${v},${v},${a})`;
@@ -469,8 +579,10 @@ function paintAtlas(C, H, R, paintHex, O, shape) {
   fillR(C, { r: [0, 0, 1024, 1024] }, '#808080'); fillR(H, { r: [0, 0, 1024, 1024] }, grey(128)); fillR(R, { r: [0, 0, 1024, 1024] }, grey(160));
   for (const L of PAINT) { fillR(C, L, base); fillR(R, L, grey(150)); }
   for (const L of GR) { fillR(C, L, '#bdbcb6'); fillR(R, L, grey(180)); }
+  yield;
   // 2. mottling + sun fade + grain
   for (const L of PAINT) {
+    yield;
     clipTo(C, L); const w = L.r[2] - L.r[0], hh = L.r[3] - L.r[1];
     for (let i = 0; i < w * hh / 900; i++) blot(C, L.r[0] + rnd() * w, L.r[1] + rnd() * hh, rr(8, 60), rnd() < 0.5 ? shade(1.18) : shade(0.82), rr(0.05, 0.14));
     if (L === LAY.top) { C.fillStyle = 'rgba(150,148,125,0.1)'; C.fillRect(L.r[0], L.r[1], w, hh); }
@@ -479,6 +591,7 @@ function paintAtlas(C, H, R, paintHex, O, shape) {
     clipTo(H, L); H.globalAlpha = 0.05; H.fillStyle = grain(H); H.fillRect(L.r[0], L.r[1], w, hh); H.globalAlpha = 1; H.restore();
   }
   for (const L of GR) {
+    yield;
     clipTo(C, L); const w = L.r[2] - L.r[0], hh = L.r[3] - L.r[1];
     for (let i = 0; i < w * hh / 500; i++) blot(C, L.r[0] + rnd() * w, L.r[1] + rnd() * hh, rr(4, 30), rnd() < 0.6 ? 'rgba(70,62,50,A)' : 'rgba(230,228,220,A)', rr(0.06, 0.2));
     C.globalAlpha = 0.16; C.fillStyle = grain(C); C.fillRect(L.r[0], L.r[1], w, hh); C.globalAlpha = 1;
@@ -500,21 +613,24 @@ function paintAtlas(C, H, R, paintHex, O, shape) {
     path(R, L, pts, close); R.strokeStyle = grey(215); R.lineWidth = w; R.stroke();
   };
   const raised = (L, x0, y0, x1, y1, v = 190) => { const [a, b] = P(L, x0, y1), [c, d] = P(L, x1, y0); H.fillStyle = grey(v); H.fillRect(a, b, c - a, d - b); C.fillStyle = 'rgba(40,42,36,0.5)'; C.fillRect(a, b, c - a, d - b); };
+  yield;
   // 3. side: panel lines, door, hinges, fuel door, body crease, window rubbers, tail-light housing
   const wsAt = O.wsAt, cw = O.cowl;
-  seam(Ls, [[bPil, -0.085], [bPil, gtop - 0.01]]); seam(Ls, [[bPil, -0.085], [cw[0] - 0.01, -0.085], [cw[0] - 0.01, belt]]);
+  const xD = cw[0] - 0.008, xF = cw[0] + 0.012;                       // door front edge, fender rear edge (= the geometry)
+  seam(Ls, [[bPil, -0.085], [bPil, gtop - 0.01]]); seam(Ls, [[bPil, -0.085], [xD, -0.085], [xD, belt]]);
   seam(Ls, [[bPil, gtop - 0.035], [wsAt(gtop - 0.035) - 0.05, gtop - 0.035]]);
-  seam(Ls, [[cw[0] + 0.04, belt + 0.01], [O.hoodF[0] - 0.03, O.hoodF[1] - 0.07]]);                       // hood / fender seam
-  seam(Ls, [[cw[0] + 0.03, belt], [cw[0] + 0.03, 0.2]]);                                                   // cowl / fender seam
+  seam(Ls, [[xF, cw[1] - 0.01], [xF, 0.2]]);                                                               // fender rear edge
   seam(Ls, [[O.tail, 0.53], [bPil - 0.02, 0.53]], false, 1.1);                                               // tub crease
-  for (const yh of [0.06, 0.44]) raised(Ls, cw[0] - 0.075, yh, cw[0] - 0.02, yh + 0.065);
+  for (const yh of [0.1, 0.47]) raised(Ls, xD - 0.13, yh, xD + 0.05, yh + 0.046);                           // under the hinges
   { const [fx, fy] = P(Ls, -1.6, 0.36), rad = 0.055 * ppm(Ls); H.beginPath(); H.arc(fx, fy, rad, 0, 7); H.strokeStyle = grey(50); H.lineWidth = 1.6; H.stroke(); C.beginPath(); C.arc(fx, fy, rad, 0, 7); C.strokeStyle = 'rgba(25,25,18,0.6)'; C.lineWidth = 1.2; C.stroke(); }
   for (const win of [[bPil + 0.08, 0.715, wsAt(0.715) - 0.085, 1.085], [O.tail + 0.2, 0.715, bPil - 0.1, 1.085]]) {
     const [a, b] = P(Ls, win[0] - 0.02, win[3] + 0.02), [c, d] = P(Ls, win[2] + 0.02, win[1] - 0.02);
     C.strokeStyle = 'rgba(18,18,16,0.9)'; C.lineWidth = 3.5; C.strokeRect(a, b, c - a, d - b); H.strokeStyle = grey(165); H.lineWidth = 3; H.strokeRect(a, b, c - a, d - b);
   }
+  yield;
   // 4. dents (height) on the lower panels
   for (let i = 0; i < 26; i++) { const x = rr(O.tail + 0.1, 1.8), y = rr(-0.05, 0.5), [px, py] = P(Ls, x, y), rad = rr(0.02, 0.08) * ppm(Ls); blot(H, px, py, rad, 'rgba(70,70,70,A)', rr(0.3, 0.7)); blot(H, px - rad * 0.3, py - rad * 0.3, rad * 0.6, 'rgba(200,200,200,A)', 0.25); }
+  yield;
   // 5. edge wear: chips along the outlines (more low down and round the door), a lighter rub band
   const chipAlong = (L, pts, dens, band = 0.012) => {
     for (let i = 0; i < pts.length - 1; i++) {
@@ -536,19 +652,21 @@ function paintAtlas(C, H, R, paintHex, O, shape) {
   for (const s of [-1, 1]) { chipAlong(Lt, [[O.tail, s * (B - 0.03)], [O.ws[0], s * (B - 0.03)]], 0.3, 0.015); chipAlong(Lt, [[cw[0], s * (B - 0.01)], [O.hoodF[0], s * (B - 0.01)]], 0.35, 0.015); }
   chipAlong(Lt, [[O.hoodF[0], -B], [O.hoodF[0], B]], 0.4); chipAlong(Lt, [[O.tail, -B], [O.tail, B]], 0.3);
   for (const L of [LAY.endF, LAY.endB]) chipAlong(L, [[-B, ys], [-B, 0.66], [B, 0.66], [B, ys]], 0.3, 0.02);
+  yield;
   // 6. rust: streaks from hinges, door corners, window corners, the drip rail; blotches at the sill and round the arches
   const streak = (L, x, y, len, w = 2.2) => {
     const [px, py] = P(L, x, y), l = len * ppm(L), g = C.createLinearGradient(px, py, px, py + l); g.addColorStop(0, `rgba(110,52,20,${rr(0.6, 0.95)})`); g.addColorStop(0.6, 'rgba(100,50,22,0.35)'); g.addColorStop(1, 'rgba(100,50,22,0)');
     C.fillStyle = g; C.fillRect(px - w / 2, py, w, l); R.fillStyle = grey(225, 0.7); R.fillRect(px - w / 2, py, w, l * 0.6);
   };
   const rustSpot = (L, x, y, s) => { const [px, py] = P(L, x, y); blot(C, px, py, s * 1.8, 'rgba(95,52,24,A)', 0.55); blot(C, px, py, s, 'rgba(60,30,14,A)', 0.8); blot(R, px, py, s * 1.5, 'rgba(235,235,235,A)', 0.8); blot(H, px, py, s, 'rgba(90,90,90,A)', 0.4); };
-  for (const yh of [0.06, 0.44]) for (let k = 0; k < 3; k++) streak(Ls, cw[0] - rr(0.03, 0.07), yh, rr(0.06, 0.2));
+  for (const yh of [0.1, 0.47]) for (let k = 0; k < 3; k++) streak(Ls, xD - rr(0.01, 0.12), yh, rr(0.06, 0.2));
   for (const x of [bPil + 0.08, wsAt(0.715) - 0.085, O.tail + 0.2, bPil - 0.1]) for (let k = 0; k < 3; k++) streak(Ls, x + rr(-0.02, 0.02), 0.71, rr(0.08, 0.3), rr(1.4, 2.8));
   for (let i = 0; i < 34; i++) streak(Ls, rr(O.tail + 0.05, O.ws[0]), gtop - 0.005, rr(0.05, 0.3), rr(1.2, 2.6));
   for (let i = 0; i < 40; i++) rustSpot(Ls, rr(O.tail + 0.05, 1.9), rr(ys + 0.01, 0.06), rr(2, 7));
   rustSpot(Ls, bPil + 0.03, -0.07, 4); rustSpot(Ls, cw[0] - 0.03, -0.07, 4); rustSpot(Ls, -1.6, 0.31, 3); for (let k = 0; k < 4; k++) streak(Ls, -1.6 + rr(-0.04, 0.04), 0.31, rr(0.05, 0.15));
   for (let i = 0; i < 18; i++) rustSpot(Lt, rr(O.tail, O.hoodF[0]), (rnd() < 0.5 ? -1 : 1) * rr(B - 0.08, B), rr(1, 3.5));
   for (const L of [LAY.endF, LAY.endB]) for (let i = 0; i < 8; i++) rustSpot(L, rr(-B, B), rr(ys, 0.25), rr(1.5, 4));
+  yield;
   // 7. mud: darker toward the bottom, splatter + drips round the arches, dust on the top
   for (const L of [Ls, LAY.endF, LAY.endB]) {
     clipTo(C, L); clipTo(R, L);
@@ -568,12 +686,13 @@ function paintAtlas(C, H, R, paintHex, O, shape) {
   C.restore();
   { clipTo(C, Ls); const g = C.createLinearGradient(0, PY(Ls, belt + 0.06), 0, PY(Ls, belt - 0.06)); g.addColorStop(0, 'rgba(20,22,14,0)'); g.addColorStop(0.5, 'rgba(20,22,14,0.35)'); g.addColorStop(1, 'rgba(20,22,14,0)'); C.fillStyle = g; C.fillRect(Ls.r[0], PY(Ls, belt + 0.06), Ls.r[2] - Ls.r[0], PY(Ls, belt - 0.06) - PY(Ls, belt + 0.06));
     for (let i = 0; i < 60; i++) { const x = rr(O.tail, 1.9), [px, py] = P(Ls, x, rr(-0.1, 0.45)); blot(C, px, py, rr(8, 30), 'rgba(80,62,40,A)', rr(0.15, 0.35)); } C.restore(); }
-  // 8. top: hood seams + vents, cowl, roof ribs + drip rails
-  for (const s of [-1, 1]) seam(Lt, [[cw[0] + 0.04, s * (B - 0.06)], [O.hoodF[0] - 0.02, s * (B - 0.06)]]);
-  seam(Lt, [[cw[0] + 0.04, -B + 0.06], [cw[0] + 0.04, B - 0.06]]);
-  for (const s of [-1, 1]) for (let i = 0; i < 6; i++) { const x = 1.25 + i * 0.045, z = s * 0.26; seam(Lt, [[x, z - 0.1], [x, z + 0.1]], false, 2); const [a, b] = P(Lt, x + 0.012, z - 0.1), [c, d] = P(Lt, x + 0.02, z + 0.1); H.fillStyle = grey(175); H.fillRect(a, b, c - a, d - b); }
+  yield;
+  // 8. top: bonnet seams, cowl, roof ribs + drip rails
+  for (const s of [-1, 1]) seam(Lt, [[xF + 0.016, s * (B - 0.16)], [O.hoodF[0] - 0.03, s * (B - 0.16)]]);   // bonnet edges (the fender step)
+  seam(Lt, [[xF + 0.016, -B + 0.16], [xF + 0.016, B - 0.16]]);
   for (const z of [-0.3, -0.1, 0.1, 0.3]) { const [a, b] = P(Lt, O.tail + 0.15, z - 0.025), [c, d] = P(Lt, O.ws[0] - 0.12, z + 0.025); H.fillStyle = grey(150); H.fillRect(a, b, c - a, d - b); }
   for (const s of [-1, 1]) seam(Lt, [[O.tail + 0.02, s * (B - 0.06)], [O.ws[0] - 0.02, s * (B - 0.06)]], false, 1.2);
+  yield;
   // 9. front: mesh grille (no slots) + bezels; back: tailgate seams, hinges, blank plate
   const Lf = LAY.endF, Lb = LAY.endB, gy0 = O.noseB[1] + 0.03, gy1 = O.hoodF[1] - 0.06, gzz = B * 0.48;
   { const [a, b] = P(Lf, -gzz, gy1), [c, d] = P(Lf, gzz, gy0); C.fillStyle = 'rgba(22,22,20,0.95)'; C.fillRect(a, b, c - a, d - b); R.fillStyle = grey(190); R.fillRect(a, b, c - a, d - b);

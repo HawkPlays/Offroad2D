@@ -14,7 +14,8 @@ import { edgeDrop, ropeHull, ropeRowZ, ropeEndZ } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30, gorgeRivers } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
-import { buildGoat, goatTextures } from './gl-goat.js';
+import { buildGoat, goatTextures, goatSteps, goatTextureSteps } from './gl-goat.js';
+import { fanSprite, glowSprite } from './lights.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
 import { waterGeometry, bankGeometry, wetBandGeometry, fordShore, fordWetGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
 import { Spotter } from './spotter.js';
@@ -1301,6 +1302,7 @@ export class RendererGL {
     const front = Math.max(fb.x1, hb.x1), ly = clamp(hb.y0 + 0.12, fb.y0, hb.y1);
     const G = TUNING.render.gl, spot = new THREE.SpotLight(0xfff0d0, 0, G.lampDist, G.lampAngle, 0.55, 1.2);
     spot.position.set(front, ly, 0); spot.target.position.set(front + 10, ly - 1.6, 0); body.add(spot, spot.target);
+    const lfx = this._lampFxBuild(body, goat ? goat.heads : [[front, ly, B * 0.42], [front, ly, -B * 0.42]], goat ? goat.tails : []);   // headlight beams + lens glows, tail glows
     // wheels (gl-wheel.js, parametric: physics tyre radius + width): tread art wrapped around, face art on both caps; untextured
     // until the art has loaded (+ a hub bar so the rolling reads). Children of the chassis frame (posed per frame).
     // tyre art per truck (look.tyreArt: bogger | buggy | truggy | fango, '' = default), its tread + face normal maps; lug relief
@@ -1350,11 +1352,12 @@ export class RendererGL {
     let stack = { x: cb.x0 - 0.09, y: cb.y1 + 0.3, z: B * 0.5, twin: true };   // = the Bogger's drawn stacks, one each side (z and -z): both smoke
     if (lk.style && lk.style !== 'truck' && lk.style !== 'bogger') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
     const hood = { x: lerp(hb.x0, hb.x1, 0.6), y: hb.y1 + 0.05, z: 0 };     // overheat steam
-    root.traverse(o => { if (o.isMesh) { o.castShadow = o.name !== 'goat-glass'; o.receiveShadow = true; } });
+    root.traverse(o => { if (o.isMesh && o.name !== 'lampfx') { o.castShadow = o.name !== 'goat-glass'; o.receiveShadow = true; } });
     this.scene.add(root);
     if (!this.truckBlob) { this.truckBlob = this._blob(12, 6, TUNING.render.gl.blobTruck, this.scene); }
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(6, 4, TUNING.render.gl.blobTyre, this.scene));
     this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
+    this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.tailBase = tailM.color.clone();
     if (goat) { this.truck.goat = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM }; this.truck.shockZ = B - 0.07; }   // coil tops inside the wells (not through the flares)
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
     // wet look (gl-scene wetPatch): every lit part darkens + glosses under the chassis-frame water line; tyres whole (front / rear axle)
@@ -1418,6 +1421,62 @@ export class RendererGL {
     const K = this.truck; if (!K) return;
     for (const c of [...K.body.children]) if (c !== K.spot && c !== K.spot.target) K.body.remove(c);
     K.body.add(obj);
+  }
+  /** Headlight beams + lens glows, tail glows (TUNING.render.gl.lampFx), children of the body. Per head lens: a beam fan in the
+   *  body's x-y plane (light in the air ahead; depth-tested: ground, body and near tyre cut it) + halo / core glows; per tail lens
+   *  red glows. Glows are camera-facing quads AT the lens, depth-tested, scaled by how far the lens faces the camera (this view
+   *  looks from behind-right: the heads show only at hard right yaw, the tails while the tail face is seen): never through the
+   *  body. Additive, no depth write. None headless. */
+  _lampFxBuild(body, heads, tails = []) {
+    if (this.headless || !heads || !heads.length) return null;
+    const T = this._lampTex || (this._lampTex = (() => {
+      const f = fanSprite(), g = glowSprite(255, 236, 200, 2.4), r = glowSprite(255, 44, 30, 2.2); if (!f || !g || !r) return null;
+      const t = c => { const x = new THREE.CanvasTexture(c); x.colorSpace = THREE.SRGBColorSpace; return x; };
+      return { fan: t(f.img), glow: t(g), red: t(r) };
+    })());
+    if (!T) return null;
+    const L = TUNING.render.gl.lampFx, mat = map => new THREE.MeshBasicMaterial({ map, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, opacity: 0 });
+    const beamG = new THREE.PlaneGeometry(L.len, 2 * L.len * Math.tan(L.spread)).translate(L.len / 2, 0, 0), quad = new THREE.PlaneGeometry(1, 1), zMax = Math.max(...heads.map(h => h[2]));
+    const add = m => { m.visible = false; m.castShadow = m.receiveShadow = false; m.name = 'lampfx'; body.add(m); return m; };
+    const lamps = heads.map(h => {
+      const beam = add(new THREE.Mesh(beamG, mat(T.fan))); beam.position.set(h[0] + 0.01, h[1], h[2]); beam.rotation.z = L.aim; beam.renderOrder = 3;
+      const halo = add(new THREE.Mesh(quad, mat(T.glow))), core = add(new THREE.Mesh(quad, mat(T.glow))); halo.renderOrder = core.renderOrder = 4;
+      return { p: new THREE.Vector3(...h), n: new THREE.Vector3(1, 0, 0), head: true, near: h[2] >= zMax - 1e-6, beam, halo, core };
+    });
+    for (const h of tails) {
+      const halo = add(new THREE.Mesh(quad, mat(T.red))), core = add(new THREE.Mesh(quad, mat(T.red))); halo.renderOrder = core.renderOrder = 4;
+      lamps.push({ p: new THREE.Vector3(...h), n: new THREE.Vector3(-1, 0, 0), head: false, halo, core });
+    }
+    return { lamps, body, q: new THREE.Quaternion(), qi: new THREE.Quaternion(), o: new THREE.Vector3(), w: new THREE.Vector3(), c: new THREE.Vector3(-C30, S30, 1).normalize() };
+  }
+  /** Per frame: lamp level k (lampLevel, smoothed: stall dim, crank dip) x atmosphere factor n (+ brake for the tails) -> beam /
+   *  glow opacity; glows x the lens facing (smoothstep of lens normal . toward-camera over L.face). */
+  _lampFx(F, k, n, brake = 0) {
+    if (!F) return;
+    const L = TUNING.render.gl.lampFx, I = k * n;
+    F.body.updateMatrixWorld(); F.body.getWorldQuaternion(F.q); F.qi.copy(F.q).invert();
+    for (const l of F.lamps) {
+      if (l.beam) { l.beam.visible = I > 0.004; l.beam.material.opacity = I * L.beam[l.near ? 0 : 1]; }
+      const d = F.w.copy(l.n).applyQuaternion(F.q).dot(F.c), x = Math.max(0, Math.min(1, (d - L.face[0]) / (L.face[1] - L.face[0]))), face = x * x * (3 - 2 * x);
+      const lit = l.head ? Math.max(I, k * L.dayCore) : I * (L.tail[0] + L.tail[1] * brake), G = l.head ? [L.halo, L.core] : [L.tailHalo, L.tailCore];
+      F.o.copy(l.n).multiplyScalar(L.off);                             // just in front of the lens (along its normal), body-local
+      for (const [m, [sz, a]] of [[l.halo, G[0]], [l.core, G[1]]]) {
+        const v = a * lit * face * (l.head && !l.near ? L.far : 1);
+        m.visible = v > 0.004; m.material.opacity = v; m.scale.set(sz, sz, 1);
+        m.position.copy(l.p).add(F.o); m.quaternion.copy(F.qi);       // camera-facing (world identity)
+      }
+    }
+  }
+  /** Generator: the slow CPU part of a rig build, a slice per step (the loading-screen warm-up drains it between frames): the
+   *  code-built Goat's atlas paint + part geometry for the current tier (cached in gl-goat.js; setVehicle / prewarmRig then only
+   *  merge + upload). both: the other tier's build too (an AUTO tier switch mid-run then only re-merges). Nothing for placeholders. */
+  *rigSteps(shape, both = false) {
+    if (!shape || !shape.look || shape.look.model !== 'goat') return;
+    const pt = shape.paint || {}, paint = pt.body || '#5f6e3d', cur = this._goatLite();
+    for (const lite of both ? [cur, !cur] : [cur]) {
+      const tex = this.headless ? null : yield* goatTextureSteps(lite ? 512 : 1024, paint, shape);
+      yield* goatSteps(shape, { lite, tex, paint });
+    }
   }
   /** Low tier draws the cut-down Goat body. */
   _goatLite() { return !!(this.q && this.q.T && !this.q.T.detail); }
@@ -1591,7 +1650,7 @@ export class RendererGL {
     K.root.traverse(o => {
       if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
       const hit = G.get(o.geometry); if (hit) { out.push([o, hit]); return; }   // shared geometry: once
-      if (o.name === 'rim') return;                                     // inside the tyre
+      if (o.name === 'rim' || o.name === 'lampfx') return;            // inside the tyre / headlight beams + glows (light, not body)
       if (o.name === 'tyre') {                                          // tyre: its outer cylinder (r, ±tw/2 and centre), 20 angles: no vertex scan
         const pts = []; for (let i = 0; i < 20; i++) { const a = i / 20 * Math.PI * 2; for (const z of [-K.tw / 2, 0, K.tw / 2]) pts.push(Math.cos(a) * K.r, Math.sin(a) * K.r, z); }
         G.set(o.geometry, pts); out.push([o, pts]); return;
@@ -1730,6 +1789,8 @@ export class RendererGL {
       const A = this.atmo, lk = this._lampK * (0.35 + 0.65 * A.night);
       this.truck.spot.intensity = this._lampK * lerp(G.lampI, G.lampNightI, A.night);
       this.truck.lampM.color.setRGB(0.25 + lk * 0.75, 0.24 + lk * 0.7, 0.2 + lk * 0.55);
+      this._lampFx(this.truck.lfx, this._lampK, TUNING.render.gl.lampFx.atmo[this.atmoName] ?? (A.night || 0), clamp(v.brake || 0, 0, 1));
+      { const tk = TUNING.render.gl.lampFx.tailLens, b = clamp(v.brake || 0, 0, 1) * this._lampK; this.truck.tailM.color.copy(this.truck.tailBase).multiplyScalar(tk[0] + tk[1] * this._lampK + tk[2] * b); }   // tail lenses: lamps on + brake brightening
       this._mark('rig'); this._rope(v); this._mark('rope');
       this._tyreLight(v, SR); this._mark('rig');
     }

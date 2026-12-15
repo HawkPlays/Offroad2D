@@ -58,12 +58,12 @@ window.o2dShot = async (q = 0.85) => {
   return { art: !!R[1].art, w: c.width, h: c.height, url: c.toDataURL('image/jpeg', q) };
 };
 /** GL frame only (look checks): zoom = ppm multiplier, dx / dy = view centre offset (m) from the followed camera; JPEG. */
-window.o2dGL = async ({ zoom = 1, dx = 0, dy = 0, q = 0.88 } = {}) => {
-  const { R, f } = await ready(), G = R[1], b0 = G.ppmBase;
+window.o2dGL = async ({ zoom = 1, dx = 0, dy = 0, q = 0.88, patch = null } = {}) => {   // patch: vehicle state overrides (e.g. {yaw: 0.6})
+  const { R } = await ready(), f = patch ? { ...S.f, vehicle: { ...S.f.vehicle, ...patch } } : S.f, G = R[1], b0 = G.ppmBase;
   G.ppmBase = b0 * zoom; G.draw(f); G.ppmBase = b0;
   if (dx || dy) { G._placeCamera(G._ox - dx * G.ppm, G._oy + dy * G.ppm, f.vehicle.z || 0); G.gl.clear(); G.gl.render(G.bg.scene, G.bg.camera); G.gl.clearDepth(); G.gl.render(G.scene, G.camera); }
   const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
-  return { art: !!G.art, w: c.width, h: c.height, x: +f.vehicle.x.toFixed(1), y: +f.vehicle.y.toFixed(1), winch: !!(f.vehicle.winch && f.vehicle.winch.attached), url: c.toDataURL('image/jpeg', q) };
+  return { art: !!G.art, w: c.width, h: c.height, x: +f.vehicle.x.toFixed(1), y: +f.vehicle.y.toFixed(1), yaw: +((f.vehicle.yaw || 0) * 57.3).toFixed(1), winch: !!(f.vehicle.winch && f.vehicle.winch.attached), url: c.toDataURL('image/jpeg', q) };
 };
 /** GL close-up of one tyre (near side wheel `i` = the one with the largest z when i < 0): zoom = ppm multiplier; JPEG. */
 window.o2dTyre = async ({ i = -1, zoom = 6, q = 0.9, L = null } = {}) => {   // L: light overrides of the current atmosphere (e.g. {sd: [-0.9, 0.2, 0.25]} = a grazing sun)
@@ -76,6 +76,23 @@ window.o2dTyre = async ({ i = -1, zoom = 6, q = 0.9, L = null } = {}) => {   // 
   G.gl.clear(); G.gl.render(G.bg.scene, G.bg.camera); G.gl.clearDepth(); G.gl.render(G.scene, G.camera);
   const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
   return { w: c.width, h: c.height, r: +o.radius.toFixed(3), url: c.toDataURL('image/jpeg', q) };
+};
+/** GL 3/4 look (perspective camera round the truck): yaw = angle from +z (near side) toward +x (nose), pitch up, dist m; JPEG. */
+window.o2dView = async ({ yaw = 0.75, pitch = 0.2, dist = 7.5, fov = 30, cx = 0, cy = 0.45, q = 0.9 } = {}) => {   // cx / cy: look-at offset (m, body x / up)
+  await ready(); const G = S.R[1], f = S.f; G.draw(f);
+  const T = await import('../engine/vendor/three.mjs'), p = G.truck.body.localToWorld(new T.Vector3(cx, cy, 0));
+  const cam = new T.PerspectiveCamera(fov, G.w / G.h, 0.1, 300); cam.position.set(p.x + dist * Math.sin(yaw) * Math.cos(pitch), p.y + dist * Math.sin(pitch), p.z + dist * Math.cos(yaw) * Math.cos(pitch)); cam.lookAt(p);
+  G.gl.clear(); G.gl.render(G.bg.scene, G.bg.camera); G.gl.clearDepth(); G.gl.render(G.scene, cam);
+  const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
+  return { w: c.width, h: c.height, url: c.toDataURL('image/jpeg', q) };
+};
+/** Headlight state probe: draws n frames with the vehicle state patched (e.g. {engineOn: false, stalled: true} or
+ *  {hardcore: {...v.hardcore, cranking: true}}), returns the GL lamp level + beam / glow opacities per frame (last `keep`). */
+window.o2dLamp = async (patch = {}, n = 60, keep = 12) => {
+  await ready(); const G = S.R[1], f = S.f, out = [];
+  for (let i = 0; i < n; i++) { const v = { ...f.vehicle, ...(typeof patch === 'function' ? patch(f.vehicle) : patch) }; G.draw({ ...f, vehicle: v, dt: 1 / 60 });
+    const L = G.truck.lfx && G.truck.lfx.lamps.find(l => l.near); out.push([+G._lampK.toFixed(3), L ? +L.beam.material.opacity.toFixed(3) : null, L ? +L.core.material.opacity.toFixed(3) : null]); }
+  return { atmo: G.atmoName, lamp: out.slice(-keep) };
 };
 /** Bench A/B in one page: alternates fn(true) / fn(false) rounds of n draws (GL draw + 1-px readback), p50 / p90 per side + stats. */
 window.o2dAB = async (fn, n = 120, rounds = 3) => {

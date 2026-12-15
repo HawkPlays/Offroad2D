@@ -476,7 +476,7 @@ test('rollover: roof/chassis collision, stuck on roof, recover', ['recover', 'fu
   }
   // (b) full throttle into a quarter-pipe: goes past vertical, falls over backwards onto its roof
   {
-    const R = 4.5, pts = [[-100, 0], [20, 0]];   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels; Goat hardtop (roof to the tail): R 4 stalls at 117° on the roof's tail corner and falls back
+    const R = 7.8, pts = [[-100, 0], [20, 0]];   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels; Goat hardtop (roof to the tail): R 4 stalls at 117° on the roof's tail corner and falls back; Goat 2b (rack strip 1.39 m + upright screen): R 4-7 stall at 114-143° on the rack's tail end (chaotic), R 7.8 flips onto the rack
     for (let k = 1; k <= 12; k++) { const a = k * Math.PI / 24; pts.push([20 + R * Math.sin(a), R - R * Math.cos(a)]); }
     pts.push([20 + R, R + 6]);
     const cfg = clone(CFG); cfg.drivetrain.highTorque = 1;   // fixture: 4H pull + pipe radius picked so the flip ends on the roof (not a full loop)
@@ -3347,6 +3347,12 @@ function goatFit(check, id, cfg, car, G) {
     if (!cov[j * NX + i] && inn && ring(x, y, 0.02).every(Boolean)) { gap++; gw = gw || [x, y]; }
   }
   check(`${id}: side silhouette = the physics outline within 2 cm (no clipping, no gaps; roof gear / snorkel / mirrors / ladder / winch may leave it)`, clip === 0 && gap === 0, `clip ${clip} cells${cw ? ' e.g. ' + cw.map(n3) : ''}, gap ${gap} cells${gw ? ' e.g. ' + gw.map(n3) : ''}`);
+  for (const st of cfg.chassis.collide || []) if (st.kind === 'rack') {   // collision rack strip: the drawn rack top sits on it (upside down it rests there)
+    let ry = -9, rx0 = 9, rx1 = -9; for (const P of GT.partPositions('rack')) for (let i = 0; i < P.length; i += 3) { ry = Math.max(ry, P[i + 1]); if (P[i + 1] > Math.max(...st.points.map(q => q[1])) - 0.06) { rx0 = Math.min(rx0, P[i]); rx1 = Math.max(rx1, P[i]); } }
+    const sy = Math.max(...st.points.map(q => q[1])), sx0 = Math.min(...st.points.map(q => q[0])), sx1 = Math.max(...st.points.map(q => q[0]));
+    check(`${id}: rack top = the collision strip (top within 1 cm, the strip under the drawn top rails end to end within 4 cm)`, Math.abs(ry - sy) <= 0.01 && Math.abs(rx0 - sx0) <= 0.04 && Math.abs(rx1 - sx1) <= 0.04,
+      `rack top ${n3(ry)} vs ${n3(sy)} m, x ${n3(rx0)} .. ${n3(rx1)} vs ${n3(sx0)} .. ${n3(sx1)}`);
+  }
   const t0 = GT.tris; GT.setPart('rack', false); const t1 = GT.tris; GT.setPart('rack', true);
   check(`${id}: parts toggle (rack off drops its triangles, back on restores)`, t1 < t0 && GT.tris === t0 && GOATM.GOAT_PARTS.every(n => GT.parts.has(n)), `${t0} -> ${t1} -> ${GT.tris}`);
   const lite = GOATM.buildGoat(car.getShape(), { lite: true });

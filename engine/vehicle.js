@@ -385,7 +385,9 @@ export class Vehicle {
     });
     this.chassis.setUserData({ kind: 'chassis', contacts: [] });
     phys.track(this.chassis);
-    for (const s of c.shapes) {
+    // chassis.collide: collision-only parts (e.g. the roof-rack top strip): fixtures like the shapes, but not body panels and not
+    // in the body box (roll inertia, water box, intake), so mass / COM / inertia (setMassData) and every derived number stay put
+    for (const s of [...c.shapes, ...(c.collide || [])]) {
       this.chassis.createFixture({
         shape: new planck.PolygonShape(s.points.map(p => Vec2(p[0], p[1]))),
         density: 0, friction: c.friction, restitution: c.restitution ?? 0.05,
@@ -1927,6 +1929,7 @@ export class Vehicle {
     const c = this.cfg;
     return {
       shapes: c.chassis.shapes.map(s => ({ kind: s.kind, points: s.points })),
+      collide: (c.chassis.collide || []).map(s => ({ kind: s.kind, points: s.points })),   // collision-only parts (drawn by their part: rack)
       wheelRadius: c.wheels.radius,
       halfTrack: this.halfTrack, tyreWidth: this.tyreWidth, wheelbase: this.wheelbase,
       axles: c.axles.map((a, i) => ({ x: a.mount[0], y0: a.mount[1], y1: a.mount[1] + this.axleInfo[i].travel })),   // hub height at full droop / full bump (drawn wheel arches)
