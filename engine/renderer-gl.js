@@ -1833,23 +1833,26 @@ export class RendererGL {
       const t = this.sun.target.position; this.sun.position.set(t.x + sd.x * 60, t.y + sd.y * 60, t.z + sd.z * 60); }
     const rd = A.rd || [0.5, 0.4, -1]; this.rim.position.set(cx + rd[0] * 60, cy + rd[1] * 60, cz + rd[2] * 60); this.rim.target.position.set(cx, cy, cz);
     // contact shadows sit on the ground a tyre touches: none when the drawn ground is far below it (bridge deck, airborne)
-    const onG = o => o.grounded && o.y - o.radius - this._groundAt(o.x, o.z ?? 0) < 0.25;
+    // contact weight per tyre (0..1) from its gap over the drawn ground: full within 3 cm, none past 25 cm. Continuous: the physics
+    // `grounded` flag blinks while crawling over a bump (micro-hops), and a blob keyed to it flickered on / off every few frames
+    const gW = o => { const g = o.y - o.radius - this._groundAt(o.x, o.z ?? 0); return g >= 0.25 ? 0 : clamp(1 - (g - 0.03) / 0.22, 0, 1); };
+    const ease = (b, op) => { const k = Math.min(1, (dt > 0 ? dt : 1 / 60) * 12), u = b.userData; u.opE = u.opE == null || !(dt > 0) ? op : u.opE + (op - u.opE) * k; return u.opE; };   // short render-side ease (no step)
     if (this.truckBlob) {
       const tb = this.truckBlob;
       if (!this.terrain) tb.visible = false; else
       if (v && !SR && v.wheels && v.wheels.length) {
         let x0 = Infinity, x1 = -Infinity, zc = 0, ng = 0;
-        for (const o of v.wheels) { x0 = Math.min(x0, o.x); x1 = Math.max(x1, o.x); zc += (o.z ?? cz) / v.wheels.length; if (onG(o)) ng++; }
-        const r = this.truck.r, hz = (this.shape.halfTrack || 0.9) + this.truck.tw / 2 + 0.12;
-        this._blobPlace(tb, (x0 + x1) / 2, zc, (x1 - x0) / 2 + r * 1.1, hz, v.yaw || 0, ng ? G.blobTruck * (0.35 + 0.65 * ng / v.wheels.length) : 0);
+        for (const o of v.wheels) { x0 = Math.min(x0, o.x); x1 = Math.max(x1, o.x); zc += (o.z ?? cz) / v.wheels.length; ng += gW(o); }
+        const r = this.truck.r, hz = (this.shape.halfTrack || 0.9) + this.truck.tw / 2 + 0.12, n = v.wheels.length;
+        this._blobPlace(tb, (x0 + x1) / 2, zc, (x1 - x0) / 2 + r * 1.1, hz, v.yaw || 0, ease(tb, G.blobTruck * Math.min(1, ng) * (0.35 + 0.65 * ng / n)));
       } else tb.visible = false;
     }
     if (this.tyreBlobs) {                                             // contact darkening under each tyre (deeper at night)
       const ok = v && !SR && this.terrain && v.wheels, A = this.atmo, op = lerp(G.blobTyre, G.blobTyreNight, A.night || 0);
       this.tyreBlobs.forEach((b, i) => {
-        const o = ok && v.wheels[i];
-        if (!o || !onG(o)) { b.visible = false; return; }
-        this._blobPlace(b, o.x, o.z ?? 0, o.radius * 0.95, (this.truck.tw || 0.4) * 0.75, v.yaw || 0, op);
+        const o = ok && v.wheels[i], w = o ? ease(b, op * gW(o)) : 0;
+        if (!o || w <= 0.01) { b.visible = false; if (!o) b.userData.opE = 0; return; }
+        this._blobPlace(b, o.x, o.z ?? 0, o.radius * 0.95, (this.truck.tw || 0.4) * 0.75, v.yaw || 0, w);
       });
     }
     if (SR) this.bg.showroom(this.w, this.h, this.ppm, ox, oy, SR.x, SR.x);
