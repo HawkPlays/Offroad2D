@@ -676,8 +676,152 @@
   "file": "props/props.webp",
   "w": 2048,
   "h": 1024,
-  "bytes": 657438,
+  "bytes": 653672,
   "items": [
+   {
+    "name": "thick_branch",
+    "kind": "branch",
+    "src": "Branches/Thick_branch.png",
+    "raw": [
+     965,
+     421
+    ],
+    "rect": [
+     297,
+     770,
+     220,
+     96
+    ],
+    "metres": 1.8
+   },
+   {
+    "name": "thin_branch",
+    "kind": "branch",
+    "src": "Branches/Thin_branch.jpeg",
+    "raw": [
+     914,
+     209
+    ],
+    "rect": [
+     1377,
+     770,
+     220,
+     50
+    ],
+    "metres": 1.3
+   },
+   {
+    "name": "flowering_shrub",
+    "kind": "bushKnee",
+    "src": "Bushes/Flowering_shrub.jpg",
+    "raw": [
+     922,
+     362
+    ],
+    "rect": [
+     1035,
+     770,
+     170,
+     67
+    ],
+    "metres": 0.5
+   },
+   {
+    "name": "medium_shrub",
+    "kind": "bushKnee",
+    "src": "Bushes/Medium_shrub.jpeg",
+    "raw": [
+     916,
+     629
+    ],
+    "rect": [
+     1547,
+     567,
+     170,
+     117
+    ],
+    "metres": 0.5
+   },
+   {
+    "name": "large_bush",
+    "kind": "bushLarge",
+    "src": "Bushes/Large_bush.jpeg",
+    "raw": [
+     809,
+     724
+    ],
+    "rect": [
+     6,
+     567,
+     220,
+     197
+    ],
+    "metres": 1.6
+   },
+   {
+    "name": "green_shrub",
+    "kind": "bushWaist",
+    "src": "Bushes/Green_shrub.jpg",
+    "raw": [
+     871,
+     767
+    ],
+    "rect": [
+     742,
+     567,
+     180,
+     159
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "green_shrub2",
+    "kind": "bushWaist",
+    "src": "Bushes/Green_shrub2.jpeg",
+    "raw": [
+     842,
+     814
+    ],
+    "rect": [
+     556,
+     567,
+     180,
+     174
+    ],
+    "metres": 0.9
+   },
+   {
+    "name": "cairn",
+    "kind": "cairn",
+    "src": "Objects/Cairn.jpeg",
+    "raw": [
+     866,
+     805
+    ],
+    "rect": [
+     1723,
+     567,
+     120,
+     112
+    ],
+    "metres": 0.5
+   },
+   {
+    "name": "dead_thorny_bush",
+    "kind": "deadBush",
+    "src": "Bushes/Dead_thorny_bush.jpg",
+    "raw": [
+     892,
+     866
+    ],
+    "rect": [
+     232,
+     567,
+     190,
+     184
+    ],
+    "metres": 0.8
+   },
    {
     "name": "debris_bits_01",
     "kind": "debris",
@@ -687,8 +831,8 @@
      1638
     ],
     "rect": [
-     461,
-     597,
+     1199,
+     324,
      240,
      230
     ],
@@ -703,8 +847,8 @@
      856
     ],
     "rect": [
-     707,
-     597,
+     1445,
+     324,
      240,
      230
     ],
@@ -719,8 +863,8 @@
      870
     ],
     "rect": [
+     948,
      6,
-     353,
      240,
      238
     ],
@@ -735,8 +879,8 @@
      880
     ],
     "rect": [
-     1522,
-     353,
+     252,
+     324,
      240,
      235
     ],
@@ -751,8 +895,8 @@
      929
     ],
     "rect": [
-     252,
-     353,
+     1194,
+     6,
      240,
      238
     ],
@@ -767,8 +911,8 @@
      881
     ],
     "rect": [
-     1030,
-     353,
+     1686,
+     6,
      240,
      237
     ],
@@ -783,8 +927,8 @@
      844
     ],
     "rect": [
-     1276,
-     353,
+     6,
+     324,
      240,
      237
     ],
@@ -799,8 +943,8 @@
      828
     ],
     "rect": [
-     6,
-     597,
+     744,
+     324,
      240,
      232
     ],
@@ -815,8 +959,8 @@
      865
     ],
     "rect": [
-     498,
-     353,
+     1440,
+     6,
      240,
      238
     ],
@@ -831,76 +975,60 @@
      898
     ],
     "rect": [
-     1768,
-     353,
+     498,
+     324,
      240,
      235
     ],
     "metres": 0.9
    },
    {
-    "name": "green_grass_clump",
-    "kind": "grass",
-    "src": "Grass/Green_grass_clump.png",
+    "name": "drum",
+    "kind": "drum",
+    "src": "Objects/Drum.jpeg",
     "raw": [
-     1698,
-     1488
+     475,
+     741
     ],
     "rect": [
-     1132,
+     1932,
      6,
-     280,
-     245
+     90,
+     140
     ],
-    "metres": 0.45
+    "metres": 0.9
    },
    {
-    "name": "less_green_grass_clump",
-    "kind": "grass",
-    "src": "Grass/Less_Green_Grass_Clump.png",
+    "name": "fern",
+    "kind": "fern",
+    "src": "Bushes/Fern.jpeg",
     "raw": [
-     1698,
-     1488
+     928,
+     320
     ],
     "rect": [
-     1418,
-     6,
-     280,
-     245
+     1211,
+     770,
+     160,
+     55
     ],
-    "metres": 0.45
+    "metres": 0.5
    },
    {
-    "name": "yellow_grass_clump",
-    "kind": "grass",
-    "src": "Grass/Yellow_Grass_Clump.png",
+    "name": "post",
+    "kind": "post",
+    "src": "Objects/Post.jpeg",
     "raw": [
-     1712,
-     1487
+     232,
+     842
     ],
     "rect": [
-     1704,
-     6,
-     280,
-     243
+     1940,
+     324,
+     39,
+     140
     ],
-    "metres": 0.45
-   },
-   {
-    "name": "yellow_grass_clump_2",
-    "kind": "grass",
-    "src": "Grass/Yellow_Grass_Clump_2.png",
-    "raw": [
-     1728,
-     1466
-    ],
-    "rect": [
-     744,
-     353,
-     280,
-     238
-    ],
-    "metres": 0.45
+    "metres": 1.1
    },
    {
     "name": "exposed_roots_sparsed",
@@ -911,10 +1039,10 @@
      1869
     ],
     "rect": [
-     372,
+     162,
      6,
-     252,
-     340
+     208,
+     280
     ],
     "metres": 0.35
    },
@@ -927,12 +1055,28 @@
      1463
     ],
     "rect": [
-     786,
+     662,
      6,
-     340,
-     310
+     280,
+     255
     ],
     "metres": 0.4
+   },
+   {
+    "name": "dry",
+    "kind": "scrub",
+    "src": "Bushes/Dry.png",
+    "raw": [
+     968,
+     623
+    ],
+    "rect": [
+     1849,
+     567,
+     170,
+     109
+    ],
+    "metres": 0.6
    },
    {
     "name": "tree_stump",
@@ -943,24 +1087,56 @@
      1672
     ],
     "rect": [
+     376,
      6,
-     6,
-     360,
-     341
+     280,
+     265
     ],
     "metres": 0.9
    },
    {
+    "name": "tussock",
+    "kind": "tussock",
+    "src": "Bushes/Tussock.jpeg",
+    "raw": [
+     880,
+     500
+    ],
+    "rect": [
+     121,
+     770,
+     170,
+     97
+    ],
+    "metres": 0.6
+   },
+   {
+    "name": "tussock2",
+    "kind": "tussock",
+    "src": "Bushes/Tussock2.jpeg",
+    "raw": [
+     906,
+     481
+    ],
+    "rect": [
+     523,
+     770,
+     170,
+     90
+    ],
+    "metres": 0.6
+   },
+   {
     "name": "twig0",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      759,
      633
     ],
     "rect": [
-     1463,
-     597,
+     1061,
+     567,
      178,
      148
     ],
@@ -969,14 +1145,14 @@
    {
     "name": "twig1",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      883,
      606
     ],
     "rect": [
-     1647,
-     597,
+     1245,
+     567,
      207,
      142
     ],
@@ -985,14 +1161,14 @@
    {
     "name": "twig2",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      522,
      785
     ],
     "rect": [
-     1202,
-     597,
+     428,
+     567,
      122,
      184
     ],
@@ -1001,14 +1177,14 @@
    {
     "name": "twig3",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      464,
      453
     ],
     "rect": [
      6,
-     835,
+     770,
      109,
      106
     ],
@@ -1017,14 +1193,14 @@
    {
     "name": "twig4",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      1035,
      952
     ],
     "rect": [
-     953,
-     597,
+     1691,
+     324,
      243,
      223
     ],
@@ -1033,13 +1209,13 @@
    {
     "name": "twig5",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      640,
      1330
     ],
     "rect": [
-     630,
+     6,
      6,
      150,
      312
@@ -1049,14 +1225,14 @@
    {
     "name": "twig6",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      246,
      305
     ],
     "rect": [
-     257,
-     835,
+     971,
+     770,
      58,
      71
     ],
@@ -1065,14 +1241,14 @@
    {
     "name": "twig7",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      864,
      986
     ],
     "rect": [
-     252,
-     597,
+     990,
+     324,
      203,
      231
     ],
@@ -1081,14 +1257,14 @@
    {
     "name": "twig8",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      354,
      533
     ],
     "rect": [
-     1860,
-     597,
+     1458,
+     567,
      83,
      125
     ],
@@ -1097,14 +1273,14 @@
    {
     "name": "twig9",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      554,
      350
     ],
     "rect": [
-     121,
-     835,
+     699,
+     770,
      130,
      82
     ],
@@ -1113,14 +1289,14 @@
    {
     "name": "twig10",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      540,
      675
     ],
     "rect": [
-     1330,
-     597,
+     928,
+     567,
      127,
      158
     ],
@@ -1129,18 +1305,34 @@
    {
     "name": "twig11",
     "kind": "twig",
-    "src": "Twigs_branches.png",
+    "src": "Branches/Twigs_branches.png",
     "raw": [
      445,
      188
     ],
     "rect": [
-     321,
-     835,
+     1603,
+     770,
      104,
      44
     ],
     "len": 0.236
+   },
+   {
+    "name": "half_buried_tyre",
+    "kind": "tyre",
+    "src": "Objects/Half_buried_tyre.jpeg",
+    "raw": [
+     778,
+     475
+    ],
+    "rect": [
+     835,
+     770,
+     130,
+     79
+    ],
+    "metres": 0.55
    }
   ]
  },

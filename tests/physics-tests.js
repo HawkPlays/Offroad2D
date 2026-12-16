@@ -3663,15 +3663,15 @@ test('winch rope bends: over a ledge crest and over an obstacle (wood log, bould
     check(`${cs.name}: the winch (${cs.gas ? 'gas ' + cs.gas : 'rope only'}) gets every wheel past it, no snap`, t != null && !wn.broken, rows.at(-1));
   }
 });
-test('webgl edge props (headless): seeded per level (same twice), drawn edge line inward <= the tyre gap - inKeep (none near obstacles), outward <= line.out, crumble <= edgeMax past it, stones outside the tyre track, grass / roots / stumps never on the trail top (none on rock), debris + lying twigs on the trail top only (no digging / water ground), roots rootW wide, LOW draws fewer, twig sheet cut apart, triangle budget', ['render', 'smoke'], check => {
+test('webgl edge props (headless): seeded per level (same twice, bushes + objects too), drawn edge line inward <= the tyre gap - inKeep (none near obstacles), outward <= line.out, crumble <= edgeMax past it, stones outside the tyre track, grass / roots / stumps never on the trail top (none on rock), debris + lying twigs on the trail top only (no digging / water ground), roots rootW wide, LOW draws fewer, twig sheet cut apart, triangle budget', ['render', 'smoke'], check => {
   const { art, man } = GLART, P = TUNING.render.gl.props, T = TRAIL, rim = T.rim, PR = GLPROPS;
   const its = (man.props && man.props.items) || [], rects = its.map(i => i.rect);
   const overlap = rects.some((a, i) => rects.some((b, j) => j > i && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]));
-  check('props atlas: 10 debris, 4 grass, stump, 2 roots, >= 8 separate twigs, no overlapping rects', ['debris', 10, 'grass', 4, 'stump', 1, 'rootHang', 1, 'rootSide', 1].every((k, i, A) => i % 2 || its.filter(t => t.kind === k).length === A[i + 1]) && its.filter(t => t.kind === 'twig').length >= 8 && !overlap,
+  check('props atlas: 10 debris, stump, 2 roots, >= 8 separate twigs, 10 bushes, 2 branches, 4 objects, no overlapping rects', ['debris', 10, 'stump', 1, 'rootHang', 1, 'rootSide', 1, 'bushWaist', 2, 'bushKnee', 2, 'bushLarge', 1, 'scrub', 1, 'deadBush', 1, 'fern', 1, 'tussock', 2, 'branch', 2, 'post', 1, 'cairn', 1, 'drum', 1, 'tyre', 1].every((k, i, A) => i % 2 || its.filter(t => t.kind === k).length === A[i + 1]) && its.filter(t => t.kind === 'twig').length >= 8 && !overlap,
     `${its.length} items, twigs ${its.filter(t => t.kind === 'twig').length}, overlap ${overlap}`);
   const build = id => { const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art; G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [], water: lv.water || [] }); return { G, phys, lv }; };
   const sig = G => { let h = 0; G.props.group.traverse(o => { if (!o.geometry) return; const a = o.isInstancedMesh ? o.instanceMatrix.array : o.geometry.attributes.position.array; for (let i = 0; i < a.length; i += 7) h = (h * 31 + Math.round(a[i] * 1000)) | 0; }); return h; };
-  const bad = [], cnt = { grass: 0, roots: 0, debris: 0, stones: 0, stumps: 0, twigs: 0 };
+  const bad = [], cnt = { grass: 0, roots: 0, debris: 0, stones: 0, stumps: 0, twigs: 0, bushes: 0, objects: 0 }, kinds = new Set(), perLevel = [];
   let edgeLo = Infinity, edgeHi = -Infinity, inMax = 0, triMax = 0, lowShare = 0, n = 0;
   for (const id of Object.keys(LEVELS)) {
     const { G, phys, lv } = build(id), E = G.props, TR = G.terrain, surfAt = (x, z) => { let g = null, by = -Infinity; for (const r of TR.ground) { const b = r.base; if (b.length < 2 || x < b[0][0] || x > b[b.length - 1][0]) continue; const y = TR.surfY(x, z); if (y > by) { by = y; g = r; } } return g ? g.surface : ''; };
@@ -3694,6 +3694,22 @@ test('webgl edge props (headless): seeded per level (same twice), drawn edge lin
     for (const g of E.items.grass) { cnt.grass++; if (Math.abs(g.z) < rim + off(g.x, g.z) - 1e-6) bad.push(`${id}: grass on the trail top x ${n2(g.x)}`); if (/rock|stone|boulder/.test(surfAt(g.x, 0))) bad.push(`${id}: grass on rock x ${n2(g.x)}`); }
     for (const r of E.items.roots) { cnt.roots++; if (r.w < P.rootW[0] - 1e-9 || r.w > P.rootW[1] + 1e-9) bad.push(`${id}: root ${n2(r.w)} m`); if (/rock|stone|boulder/.test(surfAt(r.x, 0))) bad.push(`${id}: root on rock`); }
     for (const t of E.items.stumps) { cnt.stumps++; if (Math.abs(t.z) <= rim + off(t.x, t.z)) bad.push(`${id}: stump on the trail`); }
+    // bushes: never on the trail top / tyre track, base never above the rim top; near (foreground) = low kinds, <= nearMax, top under
+    // the rig line on screen; ferns on forest palettes only. Objects: far side, clear of logs / bridges / signs / water, all kept on LOW
+    const BU = P.bush, OB = P.obj, pal = (lv.scenery && lv.scenery.pal) || 'forest', lvObjs = [...(lv.logs || []).map(l => [l.x - (l.r || 0.3), l.x + (l.r || 0.3)]),
+      ...(lv.bridges || []).map(b => [Math.min(b.from[0], b.to[0]) - 2.5, Math.max(b.from[0], b.to[0]) + 2.5]), ...(lv.water || []).map(q => [q.x0 - 0.5, q.x1 + 0.5]), ...(lv.signs || []).map(g => [g.x, g.x])];
+    let core = 0, nb = 0, no = 0;
+    for (const b of E.items.bushes) { cnt.bushes++; nb++; core += b.core ? 1 : 0; kinds.add(b.bk);
+      if (Math.abs(b.z) < rim + off(b.x, b.z) - 1e-6) bad.push(`${id}: bush on the trail top x ${n2(b.x)}`);
+      if (b.y > TR.surfY(b.x, Math.sign(b.z) * rim) + 1e-6) bad.push(`${id}: bush base above the rim x ${n2(b.x)}`);
+      if (b.side > 0 && (b.h > BU.nearMax + 1e-6 || !BU.low.includes(b.bk) || b.y + b.h - b.z * 0.5 > TR.surfY(b.x, 0) - T.half * 0.5 - BU.rigPad + 1e-6)) bad.push(`${id}: near ${b.bk} ${n2(b.h)} m over the rig line x ${n2(b.x)}`);
+      if (b.bk === 'fern' && pal !== 'forest') bad.push(`${id}: fern on a ${pal} level`);
+      if (lvObjs.some(([a, c]) => b.x > a && b.x < c)) bad.push(`${id}: bush on a log / bridge / water / sign x ${n2(b.x)}`); }
+    for (const o of E.items.objects) { cnt.objects++; no++; kinds.add(o.bk);
+      if (o.z > -(rim + off(o.x, o.z)) || !o.core) bad.push(`${id}: object ${o.bk} not far side / not kept on LOW`);
+      if (lvObjs.some(([a, c]) => o.x + o.w / 2 > a - OB.clear && o.x - o.w / 2 < c + OB.clear)) bad.push(`${id}: ${o.bk} touches a log / bridge / water / sign x ${n2(o.x)}`); }
+    if (nb && Math.abs(core / nb - P.lowShare) > 0.15) bad.push(`${id}: LOW keeps ${n2(core / nb)} of the bushes`);
+    perLevel.push(`${id} ${nb}/${no}`);
     for (const d of E.items.debris) cnt.debris++;
     cnt.stones += E.items.stones.length; cnt.twigs += E.items.twigs.length;
     E.group.traverse(o => {
@@ -3713,6 +3729,9 @@ test('webgl edge props (headless): seeded per level (same twice), drawn edge lin
     `widest ${n3(outer)} (tyreZ ${L.tyreZ}), gap ${n3(gap)}, in max ${n3(inMax)}, line ${n3(edgeLo)} .. ${n3(edgeHi)} m`);
   check('props placed per rules on every level (deterministic, edges / banks only, decals on the top)', !bad.length && cnt.grass > 50 && cnt.roots > 10 && cnt.debris > 20 && cnt.stones > 200,
     `${bad.slice(0, 4).join('; ')} | grass ${cnt.grass} roots ${cnt.roots} stumps ${cnt.stumps} debris ${cnt.debris} twigs ${cnt.twigs} stones ${cnt.stones}`);
+  check('bushes + objects: per rules (trail top / tyre track free, low foreground under the rig line, ferns forest only, objects clear of logs / bridges / signs / water, a few per level, LOW 40 % of bushes, objects kept), every bush kind + >= 3 object kinds used',
+    !bad.length && cnt.bushes > 100 && cnt.objects >= 4 && ['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock'].every(k => kinds.has(k)) && ['branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => kinds.has(k)).length >= 3,
+    `bushes / objects: ${perLevel.join(', ')}; missing ${['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock', 'branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => !kinds.has(k)).join(' ')}`);
   check('LOW keeps ~lowShare of the props; crumble <= 8.5k triangles per section mesh', Math.abs(lowShare / n - P.lowShare) < 0.15 && triMax <= 8500, `low share ${n2(lowShare / n)}, crumble tris max ${triMax}`);
 });
 test('webgl tyre treads: the tread lug count = the face shoulder lug count (whole copies, a tread lug under each shoulder lug); the art squeeze is reported', ['render', 'smoke'], check => {

@@ -1,7 +1,7 @@
 # Grandpa's Goat body (GL, code-built)
 
 `engine/gl-goat.js` builds crawler01's body in code (Three.js, no GLB). `look.model: "goat"` in the truck JSON switches it on;
-every other rig keeps the placeholder (`_rigParts`). Refs: `assets/raw/Jeep_empty_wells_side.jpg` (main) +
+every other rig keeps the placeholder (`_rigParts`). Refs: `assets/raw/Refs/Jeep_empty_wells_side.jpg` (main) +
 `Jeep_with_wheels_ref.jpg` (scale), style: `Style-brief-offroad2d.txt` (semi-realistic, worn, muted olive, no toy look).
 
 ## Fit

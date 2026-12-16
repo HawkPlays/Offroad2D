@@ -23,27 +23,28 @@ const ONLY = arg('--only') ? new Set(arg('--only').split(',')) : null, PREVIEW =
 // raw file -> output + use. kind: sky (no tiling), layer (alpha key + tile x), tex (seamless x+y, POT), face (tile x, top = trail top),
 // tread (tile along the length), wheel (circle cut), ref (measured only, not shipped), skip (not used in this pass)
 const MAP = [
-  ['Day.jpg',                    'sky_day',      'sky',   'sky, atmosphere day'],
-  ['Dusk.webp',                  'sky_dusk',     'sky',   'sky, atmosphere dusk'],
-  ['Overcast.jpg',               'sky_overcast', 'sky',   'sky, atmosphere overcast'],
-  ['Night.jpg',                  'sky_night',    'sky',   'sky, atmosphere night'],
-  ['Far_mountain_bg.jpg',        'bg_mountains', 'layer', 'far parallax layer (mountains)'],
-  ['Mid_forest_bg.jpg',          'bg_pines',     'layer', 'mid parallax layer (pines + mist)'],
-  ['Treeline_bg.jpg',            'bg_bushes',    'layer', 'near parallax layer (bushes)'],
-  ['Jeep_tyre.png',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): circular mask at the outer edge (hollow: 3D rim)'],
-  ['Jeep_tread_2.png',           'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default): centre sipes'],
-  ['Bogger_tyre.png',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
-  ['Bogger_tread.png',           'wheel_tread_bogger', 'treadv', 'tread wrap (vertical strip), Mega Bogger'],
-  ['Buggy_tyre.png',             'wheel_face_buggy',   'wheel', 'wheel cap, Rock Buggy (crawler03)'],
-  ['Buggy_tread.png',            'wheel_tread_buggy',  'treadv', 'tread wrap (vertical strip), Rock Buggy'],
-  ['Truggy_tyre.png',            'wheel_face_truggy',  'wheel', 'wheel cap, V8 Truggy (crawler04)'],
-  ['Truggy_tread.jpeg',          'wheel_tread_truggy', 'treadv', 'tread wrap (vertical strip), V8 Truggy'],
-  ['Fango_tyre.png',             'wheel_face_fango',   'wheel', 'wheel cap, Fango GT (crawler05)'],
-  ['Fango_tread.png',            'wheel_tread_fango',  'treadv', 'tread wrap (vertical strip), Fango GT'],
-  ['Jeep_with_wheels_ref.jpg',   null,           'ref',   'reference: wheel size / position vs physics (not shipped)'],
-  ['Jeep_empty_wells_side.jpg',  null,           'skip',  'future GLB body source (not processed yet)'],
-  ['Jeep_empty_wells_front.jpg', null,           'skip',  'future GLB body source (not processed yet)'],
-  ['Jeep_empty_wells_rear.jpg',  null,           'skip',  'future GLB body source (not processed yet)'],
+  ['Sky/Day.jpg',                    'sky_day',      'sky',   'sky, atmosphere day'],
+  ['Sky/Dusk.webp',                  'sky_dusk',     'sky',   'sky, atmosphere dusk'],
+  ['Sky/Overcast.jpg',               'sky_overcast', 'sky',   'sky, atmosphere overcast'],
+  ['Sky/Night.jpg',                  'sky_night',    'sky',   'sky, atmosphere night'],
+  ['Layers/Far_mountain_bg.jpg',        'bg_mountains', 'layer', 'far parallax layer (mountains)'],
+  ['Layers/Mid_forest_bg.jpg',          'bg_pines',     'layer', 'mid parallax layer (pines + mist)'],
+  ['Layers/Treeline_bg.jpg',            'bg_bushes',    'layer', 'near parallax layer (bushes)'],
+  ['Tyres/Jeep_tyre.png',              'wheel_face',   'wheel', 'wheel cap (both sides), Jeep crawler01 (default): circular mask at the outer edge (hollow: 3D rim)'],
+  ['Tyres/Jeep_tread_2.png',           'wheel_tread',  'treadv', 'tread wrap (vertical strip), Jeep crawler01 (default): centre sipes'],
+  ['Tyres/Bogger_tyre.png',            'wheel_face_bogger',  'wheel', 'wheel cap, Mega Bogger (crawler02 look.tyreArt)'],
+  ['Tyres/Bogger_tread.png',           'wheel_tread_bogger', 'treadv', 'tread wrap (vertical strip), Mega Bogger'],
+  ['Tyres/Buggy_tyre.png',             'wheel_face_buggy',   'wheel', 'wheel cap, Rock Buggy (crawler03)'],
+  ['Tyres/Buggy_tread.png',            'wheel_tread_buggy',  'treadv', 'tread wrap (vertical strip), Rock Buggy'],
+  ['Tyres/Truggy_tyre.png',            'wheel_face_truggy',  'wheel', 'wheel cap, V8 Truggy (crawler04)'],
+  ['Tyres/Truggy_tread.jpeg',          'wheel_tread_truggy', 'treadv', 'tread wrap (vertical strip), V8 Truggy'],
+  ['Tyres/Fango_tyre.png',             'wheel_face_fango',   'wheel', 'wheel cap, Fango GT (crawler05)'],
+  ['Tyres/Fango_tread.png',            'wheel_tread_fango',  'treadv', 'tread wrap (vertical strip), Fango GT'],
+  ['Refs/Jeep_with_wheels_ref.jpg',   null,           'ref',   'reference: wheel size / position vs physics (not shipped)'],
+  ['Refs/Jeep_empty_wells_side.jpg',  null,           'skip',  'future GLB body source (not processed yet)'],
+  ['Refs/Jeep_empty_wells_front.jpg', null,           'skip',  'future GLB body source (not processed yet)'],
+  ['Refs/Jeep_empty_wells_rear.jpg',  null,           'skip',  'future GLB body source (not processed yet)'],
+  ['Refs/Jeep_rear_taillight_crop.jpg', null,     'ref',   'reference: rear tail lights (Goat body, not shipped)'],
 ];
 const SIZE = { sky: 2048, layer: 2048, tex: 1024, face: 2048, tread: 1024, treadv: 1024, wheel: 1024 };   // wheel: min(raw circle, 1024)
 const QUAL = { sky: 80, layer: 85, tex: 82, face: 84, tread: 84, treadv: 84, wheel: 86 };
@@ -588,7 +589,10 @@ function resize16(im, S) {
 }
 
 // -- main ---------------------------------------------------------------------------------------------------------------------
-const files = fs.existsSync(RAW) ? fs.readdirSync(RAW).filter(f => !f.startsWith('.') && fs.statSync(path.join(RAW, f)).isFile()).sort() : [];
+// raw files by folder (Sky/, Layers/, Tyres/, Refs/; Textures/ = PBR zips below, Props/ = tools/process-props.mjs)
+const walk = (d, r = '') => fs.readdirSync(d).filter(f => !f.startsWith('.')).flatMap(f => { const p = path.join(d, f), q = r ? r + '/' + f : f;
+  return fs.statSync(p).isDirectory() ? (/^(textures|props)$/i.test(q) ? [] : walk(p, q)) : [q]; });
+const files = fs.existsSync(RAW) ? walk(RAW).sort() : [];
 const TDIR = fs.existsSync(RAW) ? fs.readdirSync(RAW).find(f => /^textures$/i.test(f)) : null;
 const zips = TDIR ? fs.readdirSync(path.join(RAW, TDIR)).filter(f => f.endsWith('.zip')).sort() : [];
 console.log(`assets/raw: ${files.length} files`);

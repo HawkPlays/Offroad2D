@@ -58,12 +58,29 @@ export const TUNING = {
         // rim is the drop + haze: they floated); rootW = root card width (m)
         stoneGroup: { n: [3, 6], r: [0.025, 0.075], skew: 1.4, small: [0.01, 0.022], smallShare: 0.3 }, grassN: [2, 4], grassS: [0.6, 1.4], grassLean: 0.35, bankShare: 0, bankZ: [0.3, 1.5], rootW: [0.35, 0.7], debrisRim: 0.35, shHi: 1.3,
         dens: { dirt: 1, grassdirt: 1.25, mud: 0.55, clay: 0.6, gravel: 0.55, rock: 0.2 }, stoneDens: { dirt: 0.8, grassdirt: 0.7, mud: 0.35, clay: 0.5, gravel: 1.6, rock: 1.8 },
-        lowShare: 0.4, grassFace: 0, grassCrop: 0.16, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
+        lowShare: 0.4, grassFace: 0, grassCrop: 0.16, grassW: 0.72, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
         rootTints: [[1.22, 1.18, 1.12], [1.1, 1.04, 0.98], [1.0, 0.97, 0.92], [1.18, 1.1, 1.0]],
         // debris / lying-twig decals: saturation, contrast toward mid (art colour), alpha, surface tint share (was 0.3: reddish)
         decal: { sat: 0.65, con: 0.65, mid: [0.2, 0.14, 0.09], alpha: 0.85, tint: 0.1 },
         stoneCol: { rock: [0.62, 0.62, 0.62], gravel: [0.7, 0.69, 0.66], dirt: [0.62, 0.55, 0.46], grassdirt: [0.6, 0.54, 0.45], mud: [0.45, 0.38, 0.3], clay: [0.62, 0.5, 0.4] },
-        clodCol: [0.62, 0.48, 0.36] },
+        clodCol: [0.62, 0.48, 0.36],
+        // bushes (keyed photo cards, sway; gl-props _bushes): clusters per m on the far / near side (n bushes each, step m apart), scale,
+        // far: z past the drawn rim + base sunk (x height) under the rim top; near (foreground): z past the rim, low kinds only, height
+        // <= nearMax and under the rig line (near lane tyre bottoms on screen - rigPad); clear = m off logs, bridges, signs, water;
+        // tint jitter, shade (x colour: the photo art read bright in the sun); stiffness (sway x height: grass ~1, woody less); mix per scenery palette (ferns: forest only), dryK x on rock /
+        // gravel / clay ground, rockDens = share kept on rock
+        bush: { rate: 0.45, nearRate: 0.14, n: [2, 4], step: [0.35, 1.2], s: [0.8, 1.25], farZ: [0.08, 0.4], sink: [0.06, 0.14],
+          nearZ: [0.03, 0.12], nearMax: 0.6, rigPad: 0.08, clear: 0.6, tint: 0.07, shade: 0.86, rockDens: 0.55,
+          low: ['bushKnee', 'fern', 'tussock', 'scrub'],
+          stiff: { bushWaist: 0.35, bushKnee: 0.45, bushLarge: 0.22, scrub: 0.3, deadBush: 0.12, fern: 0.75, tussock: 0.9 },
+          mix: { forest: { bushWaist: 3, bushKnee: 3, bushLarge: 1.6, tussock: 2, fern: 2.5, scrub: 0.5, deadBush: 0.3 },
+            alpine: { bushWaist: 2, bushKnee: 2, bushLarge: 0.8, tussock: 3, scrub: 1.5, deadBush: 1 },
+            dry: { bushWaist: 0.6, bushKnee: 1, bushLarge: 0.3, tussock: 2, scrub: 3, deadBush: 2 },
+            canyon: { bushWaist: 0.4, bushKnee: 0.8, bushLarge: 0.2, tussock: 1.5, scrub: 3, deadBush: 2.5 } },
+          dryK: { bushWaist: 0.4, bushKnee: 0.5, bushLarge: 0.3, fern: 0.2, scrub: 2.5, deadBush: 2.5 } },
+        // objects (static cards, every tier): one per 1 / rate m slot (far side; tries random spots per slot), mix, z past the drawn rim, flat-ground limit (m bump over the card
+        // width), clear m off logs / bridges / signs / water, sink x height (branches 0.4 of it)
+        obj: { rate: 1 / 45, tries: 10, mix: { branch: 2, post: 1, cairn: 1, drum: 1, tyre: 1 }, z: [0.15, 0.45], flat: 0.12, clear: 2.0, sink: 0.08 } },
       water: { shallow: '#6e5a3a', deep: '#2c2216', foam: '#8a7a5c', deepD: 0.6, fadeD: 0.12, foamD: 0.07, shallowA: 0.5, deepA: 0.93, bank: 0.06, wetH: 0.12, wetA: 0.38, faceD: 0.35, faceTopA: 0.45, faceA: 0.94, nTile: 2.4, nStr: 0.06, swellL: 2.6, swellA: 0.16, rough: 0.55, env: 1.0, ford: 0.05, fordLook: 0.35, fordFade: 1.0, fordWet: 0.6, fordCol: '#5e4b32', dry: 25, splash: '#5e4c34',
         // gorge rivers (river pack): tile m of the primary / detail layers, flow m/s across the trail, sideways drift, normal strength,
         // detail share, crest / trough shade (+-), foam on the crests (height foam0..foam1, alpha), sky reflection, foam + body (murky

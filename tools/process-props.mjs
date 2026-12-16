@@ -14,20 +14,62 @@ const ATLAS = 2048, PAD = 6, QUAL = 86;
 // raw file -> [kind, longest side px in the atlas, metres the longest side spans in the world (renderer default)]
 const ITEMS = [
   ...Array.from({ length: 10 }, (_, i) => [`Debris_bits/Debris_bits_${String(i + 1).padStart(2, '0')}.png`, 'debris', 240, 0.9]),
-  ['Grass/Green_grass_clump.png', 'grass', 280, 0.45],
-  ['Grass/Less_Green_Grass_Clump.png', 'grass', 280, 0.45],
-  ['Grass/Yellow_Grass_Clump.png', 'grass', 280, 0.45],
-  ['Grass/Yellow_Grass_Clump_2.png', 'grass', 280, 0.45],
-  ['Roots/Tree_stump.png', 'stump', 360, 0.9],
-  ['Roots/Exposed_roots_sparsed.png', 'rootHang', 340, 0.35],
-  ['Roots/Exposed_roots_sideways.png', 'rootSide', 340, 0.4],
-  ['Twigs_branches.png', 'twig', 480, 0],   // sheet: the scale applies to the whole sheet, each twig keeps its share
+  // (Grass/*.png: painted clumps, retired 2026-12-16: cartoony next to the photo art; grass cards use the tussock photos)
+  ['Roots/Tree_stump.png', 'stump', 280, 0.9],
+  ['Roots/Exposed_roots_sparsed.png', 'rootHang', 280, 0.35],
+  ['Roots/Exposed_roots_sideways.png', 'rootSide', 280, 0.4],
+  ['Branches/Twigs_branches.png', 'twig', 480, 0],   // sheet: the scale applies to the whole sheet, each twig keeps its share
+  // opaque photos on a flat neutral grey (keyed here: key()): bushes (sway) + branches + objects. metres = real HEIGHT (bushes,
+  // objects) or LENGTH (branches) of the item; the renderer scales by it (gl-props.js bushes / objects)
+  ['Bushes/Green_shrub.jpg', 'bushWaist', 180, 0.9], ['Bushes/Green_shrub2.jpeg', 'bushWaist', 180, 0.9],
+  ['Bushes/Medium_shrub.jpeg', 'bushKnee', 170, 0.5], ['Bushes/Flowering_shrub.jpg', 'bushKnee', 170, 0.5],
+  ['Bushes/Large_bush.jpeg', 'bushLarge', 220, 1.6],
+  ['Bushes/Dry.png', 'scrub', 170, 0.6], ['Bushes/Dead_thorny_bush.jpg', 'deadBush', 190, 0.8],
+  ['Bushes/Fern.jpeg', 'fern', 160, 0.5],
+  ['Bushes/Tussock.jpeg', 'tussock', 170, 0.6], ['Bushes/Tussock2.jpeg', 'tussock', 170, 0.6],
+  ['Branches/Thick_branch.png', 'branch', 220, 1.8], ['Branches/Thin_branch.jpeg', 'branch', 220, 1.3],
+  ['Objects/Post.jpeg', 'post', 140, 1.1], ['Objects/Cairn.jpeg', 'cairn', 120, 0.5],
+  ['Objects/Drum.jpeg', 'drum', 140, 0.9], ['Objects/Half_buried_tyre.jpeg', 'tyre', 130, 0.55],
 ];
+const KEYED = /\.jpe?g$|^Bushes\/Dry|^Branches\/Thick/;   // no alpha: key the grey studio background (+ its soft floor shadow)
+const KEY_RES = 1024;                                          // keyed at this size (the atlas items are <= 220 px: ~3x their on-screen size at HIGH)
 
 function ff(argv, input) {
   const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...argv], { input, maxBuffer: 1 << 29 });
   if (r.status !== 0) throw new Error('ffmpeg: ' + String(r.stderr));
   return r.stdout;
+}
+/** Key a studio photo: flat neutral background B (border median) + its soft neutral floor shadow -> alpha. Background-like
+ *  texels (neutral, luma B-ish or a darker shadow share) flood-filled from the border; enclosed holes = strict bg match;
+ *  object texels next to the background unmixed against B (alpha = |C - B| / |F - B|, F = the nearby solid colour): no grey halo. */
+function key(im) {
+  const { w, h, d } = im, N = w * h, L = new Float32Array(N), Cc = new Float32Array(N);
+  for (let i = 0; i < N; i++) { const r = d[4 * i], g = d[4 * i + 1], b = d[4 * i + 2]; L[i] = (r + g + b) / 3; Cc[i] = Math.max(r, g, b) - Math.min(r, g, b); }
+  const bd = []; for (let x = 0; x < w; x += 4) bd.push(L[x], L[(h - 1) * w + x]); for (let y = 0; y < h; y += 4) bd.push(L[y * w], L[y * w + w - 1]);
+  bd.sort((a, b) => a - b); const B = bd[bd.length >> 1];
+  // bg-like: neutral (chroma <= tc) and luma within [B * shLo, B + 14]; shadow texels are neutral and darker
+  const tc = 9, shLo = 0.62, like = i => Cc[i] <= tc + Math.max(0, L[i] - B) * 0.1 && L[i] >= B * shLo && L[i] <= B + 14;
+  const bg = new Uint8Array(N), st = [];
+  const seed = i => { if (!bg[i] && like(i)) { bg[i] = 1; st.push(i); } };
+  for (let x = 0; x < w; x++) { seed(x); seed((h - 1) * w + x); } for (let y = 0; y < h; y++) { seed(y * w); seed(y * w + w - 1); }
+  while (st.length) { const i = st.pop(), x = i % w, y = (i / w) | 0; if (x > 0) seed(i - 1); if (x < w - 1) seed(i + 1); if (y > 0) seed(i - w); if (y < h - 1) seed(i + w); }
+  for (let i = 0; i < N; i++) if (!bg[i] && Cc[i] <= 5 && Math.abs(L[i] - B) <= 7) bg[i] = 2;   // enclosed holes (between leaves)
+  // edge unmix: object texels within 2 px of the background
+  const out = new Uint8Array(N * 4), near = (x, y, r) => { for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h && bg[Y * w + X]) return true; } return false; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x, o = 4 * i; if (bg[i]) continue;
+    let r = d[o], g = d[o + 1], b = d[o + 2], a = 255;
+    if (near(x, y, 2)) {
+      let fr = 0, fg = 0, fb = 0, n = 0;                                        // solid colour nearby: texels >= 3 px from the background
+      for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const j = Y * w + X; if (bg[j] || near(X, Y, 2)) continue; fr += d[4 * j]; fg += d[4 * j + 1]; fb += d[4 * j + 2]; n++; }
+      const dc = Math.hypot(r - B, g - B, b - B), df = n ? Math.hypot(fr / n - B, fg / n - B, fb / n - B) : 70;
+      const al = Math.min(1, dc / Math.max(25, df));
+      if (al < 0.08) continue;
+      r = B + (r - B) / al; g = B + (g - B) / al; b = B + (b - B) / al; a = al * 255;
+    }
+    out[o] = Math.max(0, Math.min(255, r)); out[o + 1] = Math.max(0, Math.min(255, g)); out[o + 2] = Math.max(0, Math.min(255, b)); out[o + 3] = a;
+  }
+  return { w, h, d: out, B };
 }
 function load(f) {
   const r = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', f]);
@@ -107,7 +149,12 @@ const parts = [];
 for (const [f, kind, px, metres] of ITEMS) {
   const file = path.join(RAW, f);
   if (!fs.existsSync(file)) { console.log(`  MISSING ${f}`); continue; }
-  const im = load(file);
+  let im = load(file);
+  if (KEYED.test(f)) {
+    if (Math.max(im.w, im.h) > KEY_RES) { const k = KEY_RES / Math.max(im.w, im.h); im = { w: Math.round(im.w * k), h: Math.round(im.h * k), d: new Uint8Array(ff(['-i', file, '-frames:v', '1', '-vf', `scale=${Math.round(im.w * k)}:${Math.round(im.h * k)}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'rgba', '-'])) }; }
+    im = key(im);
+    if (process.env.PREVIEW) ff([...rawIn(im), '-frames:v', '1', path.join(process.env.PREVIEW, path.basename(f).replace(/\.\w+$/, '.png'))], Buffer.from(im.d.buffer));
+  }
   if (kind === 'twig') {
     const C = components(im), big = Math.max(...C.boxes.map(b => b.n)), keep = C.boxes.filter(b => b.n > big * 0.04);
     const sc = px / Math.max(im.w, im.h);
@@ -120,21 +167,22 @@ for (const [f, kind, px, metres] of ITEMS) {
     continue;
   }
   const r = abox(im); const c = crop(im, r);
-  parts.push({ name: path.basename(f, '.png').replace(/[^A-Za-z0-9]+/g, '_').toLowerCase(), kind, src: f, im: c, sc: px / Math.max(r.w, r.h), metres });
+  parts.push({ name: path.basename(f).replace(/\.\w+$/, '').replace(/[^A-Za-z0-9]+/g, '_').toLowerCase(), kind, src: f, im: c, sc: px / Math.max(r.w, r.h), metres });
 }
 for (const p of parts) {
   const w = Math.max(4, Math.round(p.im.w * p.sc)), h = Math.max(4, Math.round(p.im.h * p.sc));
   p.raw = [p.im.w, p.im.h]; p.im = bleed(resize(p.im, w, h));
 }
 // -- shelf pack (tallest first) ----------------------------------------------------------------------------------------------------
-parts.sort((a, b) => b.im.h - a.im.h);
-let x = PAD, y = PAD, shelf = 0;
+parts.sort((a, b) => b.im.h - a.im.h || b.im.w - a.im.w);   // first fit, decreasing height: each item on the first shelf with room
+const shelves = [];
 for (const p of parts) {
-  if (x + p.im.w + PAD > ATLAS) { x = PAD; y += shelf + PAD; shelf = 0; }
-  p.x = x; p.y = y; x += p.im.w + PAD; shelf = Math.max(shelf, p.im.h);
+  let sh = shelves.find(s => s.x + p.im.w + PAD <= ATLAS);
+  if (!sh) { const l = shelves[shelves.length - 1]; sh = { y: l ? l.y + l.h + PAD : PAD, h: p.im.h, x: PAD }; shelves.push(sh); }
+  p.x = sh.x; p.y = sh.y; sh.x += p.im.w + PAD;
 }
-const H = 2 ** Math.ceil(Math.log2(y + shelf + PAD));
-if (y + shelf + PAD > ATLAS) throw new Error(`props atlas overflow: ${y + shelf + PAD} px > ${ATLAS}`);
+const used = shelves.length ? shelves[shelves.length - 1].y + shelves[shelves.length - 1].h + PAD : PAD, H = 2 ** Math.ceil(Math.log2(used));
+if (used > ATLAS) throw new Error(`props atlas overflow: ${used} px > ${ATLAS}`);
 const A = { w: ATLAS, h: H, d: new Uint8Array(ATLAS * H * 4) };
 for (const p of parts) for (let yy = 0; yy < p.im.h; yy++) A.d.set(p.im.d.subarray(4 * yy * p.im.w, 4 * (yy + 1) * p.im.w), 4 * ((p.y + yy) * ATLAS + p.x));
 bleed(A, 3);                                                     // the gaps between items take their neighbours' colour too

@@ -115,7 +115,7 @@ export class EdgeProps {
   constructor(R) {
     this.R = R; this.group = new THREE.Group(); this.group.name = 'props';
     this.u = { uTime: { value: 0 }, uWind: { value: 0 } };
-    this.low = false; this.items = { grass: [], roots: [], twigs: [], stumps: [], debris: [], stones: [], clods: [], spills: 0 };
+    this.low = false; this.items = { grass: [], roots: [], twigs: [], stumps: [], debris: [], stones: [], clods: [], spills: 0, bushes: [], objects: [] };
     this.cores = [];                                                   // [mesh, core count, full count, instanced]
   }
   /** Build every section of the level (level: setLevel's static level; atlas: the props texture or null). */
@@ -140,8 +140,18 @@ export class EdgeProps {
       const s = g.surface, cls = surfClass(s)[0], fc = faceClass(s), water = isWater(s);
       return { g, s, cls, fc, water, o: sd => EL.offMesh(g, x, sd), dens: water ? 0 : (P.dens[cls] ?? 1), soil: fc === 'dirt', dig: digs(s, R.surfaces && R.surfaces[s]) };
     };
+    // bushes + objects: their own stream (the older dressing keeps its placement); keep-outs: logs / rocks, bridges, water,
+    // signs, anchors, posts, pumps (pad = clear m round each)
+    const rndB = prng((this.seed ^ 0x5bd1e995) >>> 0), rndO = prng((this.seed ^ 0x9e3779b9) >>> 0), things = []; this._nb = 0;
+    for (const l of [...(level.logDefs || []), ...(level.logs || [])]) if (l && l.x != null) things.push([l.x - (l.r || 0.3), l.x + (l.r || 0.3)]);
+    for (const b of level.bridges || []) if (b.from && b.to) things.push([Math.min(b.from[0], b.to[0]) - 2.5, Math.max(b.from[0], b.to[0]) + 2.5]);
+    for (const q of level.water || []) things.push([q.x0 - 0.5, q.x1 + 0.5]);
+    for (const g of runs) if (isWater(g.surface)) things.push([g.base[0][0] - 0.6, g.base[g.base.length - 1][0] + 0.6]);
+    for (const a of [...(level.anchors || []), ...(level.signs || []), ...(level.stages || []), ...(level.checkpoints || []), ...(level.refuel || []), level.finish]) if (a && a.x != null) things.push([a.x - (a.w || 0) / 2, a.x + (a.w || 0) / 2]);
+    const near = (x, pad) => things.some(([a, b]) => x > a - pad && x < b + pad);
+    const sc = level.scenery || {}, pal = sc.pal || 'forest';
     const SEC = P.section;
-    for (let xa = x0; xa < x1; xa += SEC) this._section(xa, Math.min(x1, xa + SEC), { TR, T, P, rim, rnd, info, blocked, faceZ, atlas, man, EL });
+    for (let xa = x0; xa < x1; xa += SEC) this._section(xa, Math.min(x1, xa + SEC), { TR, T, P, rim, rnd, rndB, rndO, x0, x1, info, blocked, near, pal, faceZ, atlas, man, EL });
     return this;
   }
 
@@ -246,7 +256,7 @@ export class EdgeProps {
       let x = xc;
       for (let i = 0; i < n; i++, x += bank ? lerp(0.25, 0.9, rnd()) : lerp(0.08, 0.3, rnd())) {
         const I = blocked(x) ? null : info(x); if (!I || I.water || I.cls === 'rock' || I.fc === 'rock') continue;
-        const it = pick('grass'), sc = lerp(P.grassS[0], P.grassS[1], rnd()), w = 0.62 * sc * (bank ? 0.8 : 1), yTop = TR.surfY(x, s * rim), o = I.o(s), e = edgeOffset(x, s, seed);
+        const it = pick('grass') || pick('tussock'), sc = lerp(P.grassS[0], P.grassS[1], rnd()), w = (it && it.kind === 'grass' ? 0.62 : P.grassW) * sc * (bank ? 0.8 : 1), yTop = TR.surfY(x, s * rim), o = I.o(s), e = edgeOffset(x, s, seed);
         const d = bank ? lerp(0.0, 0.04, rnd()) : lerp(0.02, 0.06, rnd()), z = bank ? -(rim + o + lerp(P.bankZ[0], P.bankZ[1], rnd())) : s > 0 ? rim + o + e + 0.015 + 0.03 * rnd() : -(rim + o + e + 0.03 + 0.04 * rnd());
         const lean = rnd() < 0.4 ? (rnd() - 0.5) * 2 * P.grassLean : 0;
         card(it, { kind: 'grass', x, y: yTop - d, z, w, lean, bank, flip: rnd() < 0.5, tint: this._grassTint(rnd, I), sway: [lerp(0, 6.28, rnd()), lerp(0.7, 1.3, rnd())], core: rnd() < P.lowShare, sink: 0.04 });
@@ -278,6 +288,7 @@ export class EdgeProps {
         card(pick('stump'), o); this.items.stumps.push(o);
       }
     }
+    this._bushes(xa, xb, C, cards);
     // -- decals on the trail top: debris patches + lying twigs (not on digging / water ground: ruts re-shape it) -------------
     const decals = [];
     for (const [kind, rate] of [['debris', P.rate.debris], ['twig', P.rate.twigTop]]) for (let x = xa + rnd() * 3; x < xb; x += this._gap(rnd, rate * this._dAt(info, x, kind))) {
@@ -297,6 +308,63 @@ export class EdgeProps {
     for (const s of stones) this.items.stones.push(s);
     for (const s of clods) this.items.clods.push(s);
   }
+  /** Bushes (sway) + objects (static) from the keyed photo art (TUNING props.bush / props.obj; renderer-gl-props.md). Own seeded
+   *  stream C.rndB. Far side: clusters just behind the drawn rim, base sunk under the rim top (any height). Near side (foreground):
+   *  low kinds only, just past the drawn rim, their top kept under the rig line (the near lane's tyre bottoms as the camera sees
+   *  them). Never on the trail top. Ferns on forest levels only; dry scrub / dead bushes weigh more on dry palettes and rock /
+   *  gravel / clay. Objects: a few per level, far side, flat ground, clear of logs, bridges, signs, water. */
+  _bushes(xa, xb, C, cards) {
+    const { TR, T, rim, info, blocked, near, pal, man } = C, rnd = C.rndB, B = TUNING.render.gl.props.bush, O = TUNING.render.gl.props.obj;
+    if (!man) return;
+    const items = man.items, of = k => items.filter(i => i.kind === k), mix = B.mix[pal] || B.mix.forest;
+    const pickW = W => { let t = 0; for (const k in W) t += W[k]; let r = rnd() * t; for (const k in W) { r -= W[k]; if (r <= 0) return k; } return Object.keys(W)[0]; };
+    const zRig = T.half ?? 1.15, cY = x => TR.surfY(x, 0);
+    const flatAt = (x, z, half) => { const ys = [-1, -0.5, 0, 0.5, 1].map(k => TR.surfY(x + k * half, z)); return [Math.max(...ys) - Math.min(...ys), Math.min(...ys)]; };
+    const tint = k => { const j = B.tint, a = B.shade * (1 + (rnd() - 0.5) * 2 * j), h = (rnd() - 0.5) * j; return [a * (1 + h), a, a * (1 - h)]; };
+    for (const s of [-1, 1]) {
+      const rate = (s < 0 ? B.rate : B.nearRate) / ((B.n[0] + B.n[1]) / 2);
+      for (let xc = xa + this._gap(rnd, rate); xc < xb; xc += this._gap(rnd, rate)) {
+        const n = B.n[0] + Math.floor(rnd() * (B.n[1] - B.n[0] + 1));
+        for (let i = 0, x = xc; i < n; i++, x += lerp(B.step[0], B.step[1], rnd())) {
+          const I = blocked(x) || near(x, B.clear) ? null : info(x); if (!I || I.water) continue;
+          const dry = I.cls === 'rock' || I.cls === 'gravel' || I.cls === 'clay', W = {};
+          for (const k in mix) { if (s > 0 && !B.low.includes(k)) continue; W[k] = mix[k] * (dry ? (B.dryK[k] ?? 1) : 1); }
+          if (I.cls === 'rock' && rnd() > B.rockDens) continue;
+          const kind = pickW(W), L = of(kind); if (!L.length) continue;
+          const it = L[Math.floor(rnd() * L.length)], asp = it.rect[3] / it.rect[2];
+          let sc = lerp(B.s[0], B.s[1], rnd()), h = it.metres * sc;
+          const o = I.o(s), rimY = TR.surfY(x, s * rim);
+          let z, y;
+          if (s < 0) { z = -(rim + o + lerp(B.farZ[0], B.farZ[1], rnd())); y = rimY - lerp(B.sink[0], B.sink[1], rnd()) * Math.max(0.6, h); }
+          else {
+            z = rim + o + lerp(B.nearZ[0], B.nearZ[1], rnd()); y = rimY - lerp(B.sink[0], B.sink[1], rnd()) * 0.5;
+            // rig line: the near lane's tyre bottoms on screen (oblique: screen y = y - z sin30) minus a pad; the bush top stays under it
+            const yMax = cY(x) - zRig * 0.5 - B.rigPad + z * 0.5; h = Math.min(h, B.nearMax, yMax - y); if (h < it.metres * B.s[0] * 0.6) continue;
+            sc = h / it.metres;
+          }
+          const w = h / asp, stiff = B.stiff[kind] ?? 0.4;
+          const c = { kind: 'bush', bk: kind, x, y, z, w, h, side: s, flip: rnd() < 0.5, tint: tint(), sway: [lerp(0, 6.28, rnd()), stiff * lerp(0.8, 1.2, rnd())], core: this._lowPick() };
+          cards.push({ it, ...c }); this.items.bushes.push(c);
+        }
+      }
+    }
+    // objects: far side, flat ground, a few per level: one try per slot of 1 / rate m (slots starting in this section; up to
+    // `tries` random spots in the slot until one fits). Own stream: bush tuning never moves them
+    const ro = C.rndO, pickO = W => { let t = 0; for (const k in W) t += W[k]; let r = ro() * t; for (const k in W) { r -= W[k]; if (r <= 0) return k; } return Object.keys(W)[0]; };
+    const SL = 1 / O.rate;
+    for (let x0 = C.x0 + Math.ceil((xa - C.x0) / SL) * SL; x0 < xb; x0 += SL) for (let k = 0; k < O.tries; k++) {
+      const x = x0 + ro() * SL, kind = pickO(O.mix), L = of(kind); if (!L.length || x > C.x1 - 1) continue;
+      const I = blocked(x) || near(x, O.clear) ? null : info(x); if (!I || I.water) continue;
+      const it = L[Math.floor(ro() * L.length)], asp = it.rect[3] / it.rect[2], sc = lerp(B.s[0], B.s[1], ro());
+      const long = kind === 'branch', w = long ? it.metres * sc : it.metres * sc / asp, h = long ? w * asp : it.metres * sc;
+      const z = -(rim + I.o(-1) + lerp(O.z[0], O.z[1], ro())), [bump, yMin] = flatAt(x, -rim, Math.max(0.3, w / 2));
+      if (bump > O.flat || near(x, O.clear + w / 2)) continue;
+      const c = { kind: 'object', bk: kind, x, y: yMin - O.sink * (long ? 0.4 : 1) * h, z, w, h, side: -1, flip: ro() < 0.5, tint: [1, 1, 1].map(() => lerp(0.92, 1.06, ro())), core: true };
+      cards.push({ it, ...c }); this.items.objects.push(c); break;
+    }
+  }
+  /** LOW core pick for bushes: exactly every 1 / lowShare-th one (evenly spread, no random clumping of a small count). */
+  _lowPick() { const k = this._nb = (this._nb || 0) + 1, q = TUNING.render.gl.props.lowShare; return Math.floor(k * q) !== Math.floor((k - 1) * q); }
   /** Trail-top u (arc length along run g's base, as the top mesh: renderer _arcOf) at x. */
   _arcAt(g, x) {
     const B = g.base, A = this.R._arcOf ? this.R._arcOf(g) : null; if (!A) return x;
@@ -311,7 +379,7 @@ export class EdgeProps {
     if (kind === 'stone') return P.stoneDens[I.cls] ?? 1;
     return Math.max(0.05, I.dens);
   }
-  _grassTint(rnd, I) { const k = lerp(0.82, 1.08, rnd()), dry = I.cls === 'gravel' || I.cls === 'clay' ? 0.15 : 0; return [k * (1 + dry * 0.3), k, k * (0.92 - dry * 0.2)]; }
+  _grassTint(rnd, I) { const k = lerp(0.72, 0.95, rnd()), dry = I.cls === 'gravel' || I.cls === 'clay' ? 0.15 : 0; return [k * (1 + dry * 0.3), k, k * (0.92 - dry * 0.2)]; }
   _rootTint(rnd, m = 1) { const P = TUNING.render.gl.props.rootTints, c = P[Math.floor(rnd() * P.length)], k = m * lerp(0.85, 1.1, rnd()); return [c[0] * k, c[1] * k, c[2] * k]; }
   _decalTint(rnd, I) { const c = this.R._surfCol ? this.R._surfCol(I.s, new THREE.Color()) : new THREE.Color(1, 1, 1), k = lerp(0.85, 1.05, rnd()), m = TUNING.render.gl.props.decal.tint; return [k * lerp(1, c.r * 2.2, m), k * lerp(1, c.g * 2.2, m), k * lerp(1, c.b * 2.2, m)]; }
 
@@ -370,8 +438,9 @@ export class EdgeProps {
     const R = this.R, A = man.w, B = man.h; list.sort((a, b) => (b.core ? 1 : 0) - (a.core ? 1 : 0));
     const pos = [], uv = [], col = [], sw = [], nrm = [], idx = []; let coreIdx = 0;
     for (const c of list) {
-      const crop = c.kind === 'grass' ? TUNING.render.gl.props.grassCrop : 0;   // grass art: its painted soil patch at the bottom is cut off
-      const [rx, ry, rw, rh] = c.it.rect, asp = rh / rw * (1 - crop), w = c.w, h = w * asp, rows = c.kind === 'grass' ? 4 : 3, n0 = pos.length / 3;
+      const crop = c.it.kind === 'grass' ? TUNING.render.gl.props.grassCrop : 0;   // painted grass art (retired): its soil patch at the bottom is cut off
+      const bend = c.kind === 'grass' || c.kind === 'bush';
+      const [rx, ry, rw, rh] = c.it.rect, asp = rh / rw * (1 - crop), w = c.w, h = c.h || w * asp, rows = bend ? 4 : 3, n0 = pos.length / 3;
       const u0 = (rx + 1) / A, u1 = (rx + rw - 1) / A, v1 = 1 - (ry + 1) / B, v0 = lerp(1 - (ry + rh - 1) / B, v1, crop);
       for (let r = 0; r <= rows; r++) {
         const t = r / rows; let y, z;
@@ -382,8 +451,8 @@ export class EdgeProps {
           pos.push(c.x + lx + (side - 0.5) * w, y, z);
           uv.push((side ^ (c.flip ? 1 : 0)) ? u1 : u0, lerp(v0, v1, t));
           col.push(c.tint[0], c.tint[1], c.tint[2]);
-          sw.push(t, c.sway ? c.sway[0] : 0, c.kind === 'grass' ? h * c.sway[1] : 0);
-          nrm.push(0, c.kind === 'grass' ? 0.55 : 0.3, 1);
+          sw.push(t, c.sway ? c.sway[0] : 0, bend ? h * c.sway[1] : 0);
+          nrm.push(0, bend ? 0.55 : 0.3, 1);
         }
         if (r) { const a = n0 + (r - 1) * 2; idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
       }
