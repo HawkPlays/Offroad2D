@@ -265,12 +265,48 @@ export const TUNING = {
   // -- surfaces: soft = no 4WD / locker hard-ground penalties (mud, bog, clay, snow, sand, water) -------------------------
   softSurface: /mud|bog|clay|snow|sand|swamp|silt|water|river|ford/,
 
-  // -- traction / slip (per tyre): Fx = N·μ·f(λ), λ = s / max(|v|, vMin), s = contact-patch slip speed ---------------------
-  //   planck friction is Coulomb, so the rising side (λ < peak) is the solver's stick; past the peak μ × f falls (smooth)
-  //   to the surface tail at λ >= tailAt. Tail by surface name (rock / mud class regexes), else dirt; level surfaces may
-  //   set `tail`. tau = low-pass on the patch slip (no stick/slip chatter).
-  slip: { peak: 0.2, tailAt: 0.6, vMin: 2, tau: 0.08, tail: { rock: 0.9, dirt: 0.75, mud: 0.55 },
+  // -- tyre set defaults (per rig: truck JSON `tuning.tyre`; runtime set = Vehicle.tyre, swappable / blendable: rig.js blendTyre) --
+  //   mu         peak grip multiplier (x surface mu)          peakSlip   slip ratio of the grip peak
+  //   spinFloor  grip left at full spin, share of the peak    relax      relaxation length (m of slip distance grip needs to follow)
+  //   crr / crrSoft  rolling-resistance multiplier on hard / soft ground (x surface rr); wheel `inertia` comes from the rig
+  tyre: { mu: 1, peakSlip: 0.15, spinFloor: 0.7, crr: 1, crrSoft: 1, relax: 0.01 },
+
+  // -- traction (per tyre, physics preSolve): planck contact friction = surface mu x tyre mu x bite ---------------------------
+  //   slip ratio  λ = patch slip speed / max(|hub speed along the ground|, vMin), clamped to 0..1: at a standstill a turning
+  //               tyre still gets a slip (sign rule), creeping tread (< peakSlip·vMin) counts as hooked up
+  //   hooked      the tyre sticks (planck static friction) up to breakLoose x the peak force; pushed past it, it slides, λ
+  //               passes peakSlip and it is LOOSE
+  //   loose       bite follows the curve: 1 at peakSlip falling (smooth) to the tyre's spinFloor at full spin (λ 1); it hooks
+  //               up again only when λ falls back to peakSlip (back off the gas)
+  //   relaxation  bite moves to its target over the tyre's `relax` m of slip distance (no time filter): parked = frozen
+  //   rrFade      0 = off: rolling resistance is a pure friction torque (stops a tyre, never reverses it, holds a parked rig on a
+  //               slight slope: 'neutral = still'). > 0 (m/s, e.g. 0.1): x clamp(tread speed / rrFade, 0, 1), no hold at a standstill
+  //   rock / mud  surface-name classes (impact sounds, bot gear choice)
+  slip: { vMin: 1.2, breakLoose: 1.25, rrFade: 0,
     rock: /rock|stone|boulder|slab|ledge|granite|concrete/, mud: /mud|bog|clay|swamp|silt|snow/ },
+
+  // -- surfaces: grip multiplier `mu` (x tyre mu) and rolling resistance `rr` (Crr, share of wheel load, x tyre crr) per class.
+  //   A level's `surfaces` adds names / overrides these. planks = bridge decks (legacy name wetwood), logs = timber (wood),
+  //   boulder = loose rocks / rock logs. Soft ground costs far more to roll through than rock (mud 7x, sand 10x).
+  //   Optional per surface: spinFloor (overrides the tyre's), dig, split, drag, rrSink (soft terrain, physics-tuning.md)
+  surfaces: {
+    rock:      { mu: 1.05, rr: 0.015 },
+    boulder:   { mu: 1.05, rr: 0.015 },
+    gravel:    { mu: 0.72, rr: 0.045 },
+    dirt:      { mu: 0.85, rr: 0.030 },
+    grassdirt: { mu: 0.78, rr: 0.040 },
+    clay:      { mu: 0.40, rr: 0.060 },
+    mud:       { mu: 0.26, rr: 0.110 },
+    sand:      { mu: 0.55, rr: 0.150 },
+    planks:    { mu: 0.40, rr: 0.020 },
+    logs:      { mu: 0.60, rr: 0.020 },
+    ford:      { mu: 0.55, rr: 0.070 },
+    ice:       { mu: 0.08, rr: 0.010 },
+    berm:      { mu: 0.72, rr: 0.085, dig: 0 },   // soft dirt trail-edge berms (TRAIL)
+    // mud preset "deep": near lane softer (split), digs 2x, a sunk tyre bulldozes (drag x load x sink / r on the hub, rrSink 0):
+    // stopped in it, 2WD or open diffs stay stuck; 4WD + both lockers reverse out; momentum in L / L+ carries through
+    deepmud:   { mu: 0.26, rr: 0.080, dig: 2, split: 0.95, drag: 0.3, rrSink: 0 },
+  },
 
   // -- mud digging: sink += kDig · max(0, s − slip0) · mudDepth · (load share) dt per rut cell under the tyre (physics RUT);
   //   sink lowers the wheel (the rut is a real hole) and rolling resistance × (1 + rrSink · sink / r)
@@ -439,18 +475,11 @@ export const TUNING = {
 
 /** Gear config for a committed range + direction (reverse -> 'R', neutral -> 'N'). */
 export const gearOf = (range, reverse, neutral) => TUNING.gears[neutral ? 'N' : reverse ? 'R' : range] || TUNING.gears.H;
-/** Surface tail of f(λ) for a surface name / def. */
-export function slipTail(name, def) {
-  const S = TUNING.slip;
-  if (def && def.tail != null) return def.tail;
-  return S.mud.test(name) ? S.tail.mud : S.rock.test(name) ? S.tail.rock : S.tail.dirt;
-}
-/** f(λ) / f(peak): 1 up to the peak, smooth fall to the tail at tailAt and beyond. */
-export function slipCurve(lam, tail) {
-  const S = TUNING.slip;
-  if (lam <= S.peak) return 1;
-  const k = Math.min(1, (lam - S.peak) / (S.tailAt - S.peak));
-  return 1 - (1 - tail) * k * k * (3 - 2 * k);
+/** Loose-tyre bite vs slip ratio (share of the peak): 1 up to peakSlip, smooth fall to `floor` at full spin (λ = 1). */
+export function slipCurve(lam, peak, floor) {
+  if (lam <= peak) return 1;
+  const k = Math.min(1, (lam - peak) / (1 - peak));
+  return 1 - (1 - floor) * k * k * (3 - 2 * k);
 }
 /** Hard ground (4WD / locker penalties apply)? */
 export const hardGround = name => !!name && !TUNING.softSurface.test(name);

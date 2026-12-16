@@ -15,6 +15,7 @@
 - `engine/physics.js` world, terrain, ruts, logs, bridges, water (physics-tuning.md).
 - `engine/vehicle.js` truck, drivetrain, hardcore rules, steering (drivetrain.md, steering-trail.md).
 - `engine/tuning.js` `TUNING` = the single tuning object (physics-tuning.md).
+- `engine/rig.js` per-rig `tuning` block: `resolveRig`, `deriveRig`, tyre set `tyreSet` / `blendTyre` (vehicles.md, tyres.md). No DOM.
 - `engine/renderer.js`, `fx.js`, `lights.js`, `spotter.js`, `rough.js` (renderer.md).
 - `engine/render-math.js` shared render geometry + camera framing (both renderers + tests); `engine/renderer-gl.js` WebGL renderer, the default (`?r=canvas` = 2D fallback; renderer-gl.md).
 - `engine/save.js`, `runrules.js`, `actions.js` (no DOM; save.md).

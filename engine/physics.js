@@ -3,7 +3,7 @@
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
 import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, edgeNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv, ropeHull, ropeEndZ } from './trail.js';
-import { TUNING, slipTail, slipCurve } from './tuning.js';
+import { TUNING, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
 
 const Vec2 = planck.Vec2;
@@ -23,19 +23,13 @@ const BELLY_RS = 0.02, BELLY_EPS = 2e-4, ENV0 = { u: 0 }, ENV1 = { u: 0 };   // 
 const _bV = new Float64Array(24), _bU = new Float64Array(24);   // _bellyAt sample scratch (height, lateral offset)
 export const LANES = 0x7ff * CAT.LANE;   // 11 lane bits (32 .. 32768): 4 tyres + 1 belly per truck
 
-// mu = tyre friction coefficient, rr = rolling-resistance coefficient (fraction of wheel load).
-export const DEFAULT_SURFACES = {
-  dirt:    { mu: 0.85, rr: 0.030, color: '#7b5d3c' },
-  rock:    { mu: 1.05, rr: 0.015, color: '#6e7379' },
-  mud:     { mu: 0.26, rr: 0.110, color: '#463325' },
-  wetwood: { mu: 0.40, rr: 0.020, color: '#8b6b47' },
-  wood:    { mu: 0.60, rr: 0.020, color: '#9a7850' },
-  ice:     { mu: 0.08, rr: 0.010, color: '#bcd9e6' },
-  berm:    { mu: 0.72, rr: 0.085, color: '#8a6a43', dig: 0 },   // soft dirt trail-edge berms (TRAIL)
-  // mud preset "deep": near lane softer (split), digs 2x, a sunk tyre bulldozes (drag x load x sink / r on the hub, rrSink 0):
-  // stopped in it, 2WD or open diffs stay stuck; 4WD + both lockers reverse out; momentum in L / L+ carries through
-  deepmud: { mu: 0.26, rr: 0.08, color: '#3a2a1e', dig: 2, split: 0.95, drag: 0.3, rrSink: 0 },
-};
+// mu = grip multiplier (x tyre mu), rr = rolling-resistance coefficient (share of wheel load): TUNING.surfaces + a colour.
+// wetwood / wood = the legacy names of planks / logs (same objects).
+const SURF_COL = { dirt: '#7b5d3c', rock: '#6e7379', boulder: '#6e7379', mud: '#463325', planks: '#8b6b47', logs: '#9a7850', ice: '#bcd9e6', berm: '#8a6a43', deepmud: '#3a2a1e',
+  gravel: '#8f846f', ford: '#4c6a6c', clay: '#7a5a3e', grassdirt: '#5e5838', sand: '#c2a878' };
+export const DEFAULT_SURFACES = {};
+for (const [k, v] of Object.entries(TUNING.surfaces)) DEFAULT_SURFACES[k] = { ...v, color: SURF_COL[k] || '#7b5d3c' };
+DEFAULT_SURFACES.wetwood = DEFAULT_SURFACES.planks; DEFAULT_SURFACES.wood = DEFAULT_SURFACES.logs;
 
 const INF = 1e9;
 // allocation-free contact helpers (preSolve runs per contact per sub-step): one reused WorldManifold, point velocities by hand
@@ -77,15 +71,13 @@ export const RUT = { res: 0.25, maxDepth: 0.35, slip: TUNING.dig.slip0, rate: TU
 // abut: the ground under each deck end is filled flush with the unloaded deck line this far into the span (abutGround), so a
 // sagging deck end or a tyre between plank and bank finds solid ground (no gap, no rock face under the deck end)
 export const BRIDGE = { sag: 0.03, rail: 1.85, angDamp: 0.25, breakSpeed: 9.0, fastTime: 0.6, breakVn: 4.5, abut: 0.8 };   // sturdy (2026-11-24 r3): only a hard slam (4.5 m/s) or a near-flat-out run (32 km/h held 0.6 s) breaks it
-// tyre bite vs wheelspin: planck friction is Coulomb (the same mu sticking or sliding), so a spinning tyre pulled as hard as
-// a gripping one and feathering the gas earned nothing. Real tread grips best near zero slip; a spinning carcass polishes
-// rock / rolls loose stones and loses bite. Tyre mu x (1 − loss · smoothstep((slip − s0) / (s1 − s0))), slip = the tyre's
-// low-passed contact-patch sliding speed (m/s, time constant tau: no stick/slip chatter); loss = surface `spin` if set, else
-// by name (mud / bog / clay: lugs clear and dig, less; gravel / scree: rolling stones, more; ice most), else `spin`.
-// Part 1 spec (TUNING.slip) replaces that smoothstep: tyre mu × f(λ), λ = low-passed patch slip / max(|hub speed|, vMin),
-// f = 1 up to the peak (λ 0.15; below it planck's stick does the rising side) falling smoothly to the surface tail at λ >= 0.6
-// (rock 0.8, dirt 0.65, mud 0.45; level surfaces may set `tail`). s0 / s1 / spin are kept only for old callers.
-export const TYRE = { s0: 0.35, s1: 3, spin: 0.07, tau: TUNING.slip.tau };
+// tyre bite vs wheelspin (TUNING.slip, preSolve): planck friction is Coulomb, so the contact itself is the static side: a HOOKED
+// tyre sticks up to breakLoose x its peak force. Pushed past that it slides, the slip ratio passes the tyre's peakSlip and it is
+// LOOSE: bite follows slipCurve (1 at the peak, down to the tyre's spinFloor at full spin) and it hooks up again only once the
+// slip ratio is back at peakSlip. Bite moves to its target over the tyre's relaxation length of slip distance (parked = frozen).
+// The tyre numbers come from the truck's runtime tyre set (tire.set = Vehicle.tyre); TYRE0 = a tyre without one.
+const TYRE0 = TUNING.tyre;
+const NOSLIP = typeof process !== 'undefined' && !!(process.env && process.env.O2D_NOSLIP);
 export const LOG = { glance: 0.16, glanceBody: 0.15, faceMu: 0.12, wallMu: 0.02, faceNy: 0.7, settle: 90, embed: 0.25, hz: 3.2, vhz: 8, zeta: 0.85, hover: 0.006, slack: 0.12, gain: 2, maxGain: 5, vslack: 0.015, vmaxGain: 2.5,
   twistHz: 4.5, twistZeta: 1, twist: 0.25, creep: 0.12, angularDamping: 2.5, linearDamping: 0.3 };
 const digOf = (name, s) => (s && s.dig != null ? s.dig : /mud|bog/.test(name) ? 1 : /clay/.test(name) ? 0.6 : 0);
@@ -881,21 +873,27 @@ export class PhysicsWorld {
     }
     const z = o.tire ? o.tire.z : null;
     const name = s.terrain ? this.surfaceAt(s.surface, px, py, z, !!s.lane) : s.surface;
-    const sf = this.surface(name);
+    const sf = this.surface(s.rock && !s.terrain && name === 'rock' ? 'boulder' : name);   // loose rocks / rock logs: the boulder class
     let mu = sf.mu * (o.tire ? o.tire.grip : (o.bodyMu ?? 0.5));
     // surface `split` (deep mud): the near lane (+z) is softer than the far one, mu x (1 - split·z/laneZ) (clamped): an open diff
     // spins its near-side tyre away, a locker pulls with the far side
     if (sf.split && z != null) mu *= 1 - sf.split * Math.max(-1, Math.min(1, z / TUNING.terrain.laneZ));
-    if (o.tire) {                                                      // slip curve f(λ) (TUNING.slip): per tyre, once per sub-step
+    if (o.tire) {                                                      // tyre bite (TUNING.slip): per tyre, once per sub-step
       const t = o.tire;
       if (t.kt) this._tyreSpring(t, contact, wm);                      // tyre spring (Part 2): soft contact (planck patch)
       if (t._ss !== this._subN) {
         const tb = (sA ? fB : fA).getBody(), vT = velAt(tb, px, py, _vA), vO = velAt((sA ? fA : fB).getBody(), px, py, _vB);
         const n = wm.normal, sl = Math.abs((vT.x - vO.x) * n.y - (vT.y - vO.y) * n.x), vH = tb.getLinearVelocity();
         const vg = Math.abs((vH.x - vO.x) * n.y - (vH.y - vO.y) * n.x);   // hub speed along the ground tangent
-        t._ss = this._subN; t.slip = (t.slip || 0) + (sl - (t.slip || 0)) * (1 - Math.exp(-SUB_DT / TYRE.tau));
-        t.lam = t.slip / Math.max(vg, TUNING.slip.vMin);
-        t.bite = (typeof process !== "undefined" && process.env.O2D_NOSLIP) ? 1 : slipCurve(t.lam, slipTail(name, this.surface(name)));   // dev: O2D_NOSLIP=1 = pre-Part-1 (flat Coulomb) grip
+        const S = TUNING.slip, ts = t.set || TYRE0, lam = Math.min(1, sl / Math.max(vg, S.vMin));
+        t._ss = this._subN; t.slip = sl; t.lam = lam;
+        if (t.loose) { if (lam <= ts.peakSlip) t.loose = false; } else if (lam > ts.peakSlip) t.loose = true;
+        if (NOSLIP) t.bite = 1;                                         // dev: O2D_NOSLIP=1 = flat Coulomb grip
+        else if (!t.loose) t.bite = S.breakLoose;                       // hooked: the contact sticks, up to breakLoose x the peak force
+        else {                                                          // loose: toward the curve over the relaxation length of slip distance
+          const tgt = slipCurve(lam, ts.peakSlip, sf.spinFloor ?? ts.spinFloor), k = sl * SUB_DT / ts.relax;
+          t.bite += (tgt - t.bite) * (k < 1 ? k : 1);
+        }
       }
       mu *= t.bite;
     }
@@ -913,10 +911,10 @@ export class PhysicsWorld {
       const vn = -((vT.x - vO.x) * nx + (vT.y - vO.y) * ny);
       // one record per contact per BASE step: the 2nd sub-step updates it (impulse summed over the sub-steps, vn = max)
       let rec = contact._recStep === this._stepId && contact._rec && contact._rec.body === ob ? contact._rec : null;
-      if (rec) { rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; if (vn > rec.vn) rec.vn = vn; rec.base = rec.impulse; rec.cur = 0; }
+      if (rec) { rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; rec.rr = sf.rr || 0; if (vn > rec.vn) rec.vn = vn; rec.base = rec.impulse; rec.cur = 0; }
       else {
-        rec = contact._rec && contact._rec.body === ob ? contact._rec : (contact._rec = { x: 0, y: 0, nx: 0, ny: 0, surface: null, mu: 0, lane: null, impulse: 0, vn: 0, terrain: false, base: 0, cur: 0, body: ob });
-        rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; rec.lane = s.lane || null; rec.impulse = 0; rec.vn = vn; rec.terrain = !!s.terrain; rec.base = 0; rec.cur = 0;
+        rec = contact._rec && contact._rec.body === ob ? contact._rec : (contact._rec = { x: 0, y: 0, nx: 0, ny: 0, surface: null, mu: 0, rr: 0, lane: null, impulse: 0, vn: 0, terrain: false, base: 0, cur: 0, body: ob });
+        rec.x = px; rec.y = py; rec.nx = nx; rec.ny = ny; rec.surface = name; rec.mu = mu; rec.rr = sf.rr || 0; rec.lane = s.lane || null; rec.impulse = 0; rec.vn = vn; rec.terrain = !!s.terrain; rec.base = 0; rec.cur = 0;
         ud.contacts.push(rec); contact._recStep = this._stepId;          // same contact, next step: its record object is reused (no garbage)
       }
       contact._o2d = rec;

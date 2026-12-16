@@ -5,11 +5,26 @@
 //   resolveRig(cfg)   mirrors the block onto the fields the engine / renderer / tests read (cfg.chassis.mass, cfg.wheels.radius,
 //                     cfg.axles[i].suspension, cfg.engine.inertia, cfg.drivetrain, cfg.track). Idempotent (cfg._rig); a truck
 //                     JSON without a block gets one derived from its legacy fields (deriveRig), so the sim has one code path.
+//   tyreSet / blendTyre   the runtime tyre parameter set (Vehicle.tyre / setTyre): plain numbers, blendable (air-down).
 //   deriveRig(cfg)    the block the old in-code derivation produced (springs from the axle-load split at TUNING.suspension hz /
 //                     sag, dampers from zeta, tyre spring from tireK ...): the starting point of a new rig (tools/rig-tuning.mjs).
 import { TUNING } from './tuning.js';
 
 const G = 9.81, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/** Tyre-set numbers (blend linearly): TUNING.tyre keys + the wheel spin inertia. */
+export const TYRE_KEYS = ['mu', 'peakSlip', 'spinFloor', 'crr', 'crrSoft', 'relax', 'inertia'];
+/** Full runtime tyre set from a (partial) tyre block, on top of `base` (default TUNING.tyre): every TYRE_KEYS number present. */
+export function tyreSet(t = {}, base = TUNING.tyre) {
+  const o = {};
+  for (const k of TYRE_KEYS) o[k] = t[k] ?? base[k];
+  return o;
+}
+/** Tyre set between a (k = 0) and b (k = 1), into `out` (allocation-free when out is given): air-down blends two sets. */
+export function blendTyre(a, b, k, out = {}) {
+  for (const key of TYRE_KEYS) out[key] = a[key] + (b[key] - a[key]) * k;
+  return out;
+}
 
 /** bumpStopLength (m) whose round trip 1 − len / T gives exactly `at` (the share of travel the stop engages at). */
 function stopLength(T, at) {

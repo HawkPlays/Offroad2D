@@ -22,7 +22,7 @@
   },
   "tuning": {
     "chassis": { "mass": 1400, "inertia": 1900, "com": [0.05, -0.12], "track": 1.56 },
-    "tyre": { "radius": 0.46, "width": 0.36800000000000005, "maxDefl": 0.0736, "inertia": 5, "mu": 1 },
+    "tyre": { "radius": 0.46, "width": 0.36800000000000005, "maxDefl": 0.0736, "inertia": 5, "mu": 1, "peakSlip": 0.15, "spinFloor": 0.7, "crr": 1, "crrSoft": 1, "relax": 0.01 },
     "axles": [
       {
         "travel": 0.36,

@@ -2,13 +2,13 @@
 
 ## TUNING
 - `engine/tuning.js` `TUNING` is the single tuning object. Put new numbers there, not inline.
-- Keys: `sim render gears lug shift fourWD locks slip dig whine softSurface terrain suspension weight variance water fx`.
+- Keys: `sim render gears lug shift fourWD locks tyre slip surfaces dig whine softSurface terrain suspension weight variance water fx`.
 - Per-truck overrides live in the truck JSON (vehicles.md). Drivetrain numbers: drivetrain.md.
 
 ## World and stepping
 - `PhysicsWorld(level)`; no DOM.
 - `step(frameDt)` → base steps (`FIXED_DT` 1/120). Each = `SUBSTEPS` 2 planck solves of `SUB_DT` 1/240 with `subStep` hooks (vehicle springs/dampers + driveline impulses). Base-step forces span both (autoClearForces off).
-- One contact record per contact per base step (impulse summed, vn max; global `STEP_SEQ`: planck pools Contact objects across worlds). Records `{x,y,nx,ny,surface,mu,impulse,vn,terrain}`.
+- One contact record per contact per base step (impulse summed, vn max; global `STEP_SEQ`: planck pools Contact objects across worlds). Records `{x,y,nx,ny,surface,mu,rr,impulse,vn,terrain}`.
 - Exports: `stepFixed()`, `getStatic()` (+`trail`, `rough`, props/signs pass-through), `getDynamic(out?)` (+ `ruts {ver, nz, lane, runs[{run, d}]}`, `planks[i].b` = bridge index), `rutDepthAt(x, z?)` (binary search), `maxRutDepth()`, `surfaceAt(base,x,y,z?,ground?)`, `addLane/releaseLane`, `groundAt(x)`, `waterAt(x)`, `time`, `anchors`, `addLog()`, `addBridge(def)`, `hash()`, `RUT LOG TRAIL CAT LANES`.
 - `events[]`: `winch-break stall crank start restart shutdown no-start axle-snap overheat cooled rollover damage out-of-fuel fell-off bridge-break impact lock-engage crank-cough`.
 
@@ -18,9 +18,8 @@
 - Stock backup (not in git): `/root/o2d_tools/p2/planck.orig.mjs`.
 
 ## Tyres
-- Slip curve `TUNING.slip`: tyre mu × f(λ), λ = low-passed patch slip / max(|hub v|, `vMin` 2). 1 up to λ `peak` 0.2, smooth to the tail at λ ≥ 0.6: rock 0.9 / dirt-class 0.75 / mud-class 0.55 (user decision: softer than spec so crawls clear risers). Level surface `tail` overrides. Dev `O2D_NOSLIP=1` = flat Coulomb.
+- Grip model, tyre set, surfaces, rolling resistance: `tyres.md`.
 - Tyre spring = soft planck contact, per axle from the tuning block (`tyreStiffness`, `tyreDamping`, rigid past `tyre.maxDefl`). Baseline kt = 6·k0 (4 felt best but failed the 'L+ capped' + 'wheelspin' launch tests), ζ 0.3, rigid past 0.16 R. Soft contacts skip TOI: TOI on resting soft tyres pumped a wheel-hop limit cycle.
-- ±5 % per-wheel grip (`valueNoise` over distance).
 
 ## Corner suspension (`_suspension`, per sub-step)
 - Every number comes from the rig's tuning block (`tuning.axles[]`, vehicles.md): k0, progression, preload, bump / rebound damping, digressive knee, bump stop, unsprung mass, tyre spring. `TUNING.suspension` (hz 0.95, sag, ζ …) is only the BASELINE recipe `deriveRig` uses for a new rig; `rollMax` / `rollI` stay global.

@@ -4159,7 +4159,7 @@ export class Renderer {
       'whl  w r/s   T Nm  N kN slip susp sink sq% surf',
     ];
     for (const o of v.wheels) {
-      lines.push(`${o.name.replace('front', 'F').replace('rear', 'R').padEnd(3)} ${pad(f1(o.omega), 6)} ${pad(f0(o.driveTorque), 6)} ${pad(f1(o.load / 1000), 5)} ${pad(f1(o.slip), 4)} ${pad(f0(o.compression * 100), 3)}% ${pad(f0((o.sink || 0) * 100), 3)}cm ${pad(f1((o.sq || 0) * 100), 3)} ${o.surface || 'air'} z${(o.z || 0).toFixed(2)}`);
+      lines.push(`${o.name.replace('front', 'F').replace('rear', 'R').padEnd(3)} ${pad(f1(o.omega), 6)} ${pad(f0(o.driveTorque), 6)} ${pad(f1(o.load / 1000), 5)} ${pad(f1(o.slip), 4)} ${pad(f0(o.compression * 100), 3)}% ${pad(f0((o.sink || 0) * 100), 3)}cm ${pad(f1((o.sq || 0) * 100), 3)} ${o.surface || 'air'} z${(o.z || 0).toFixed(2)} ${o.loose ? 'LOOSE' : 'hook'} ${(o.bite ?? 1).toFixed(2)}`);   // tyre: hooked / broken loose + bite vs its peak
     }
     const h = v.hardcore;
     if (h) lines.push(`AX F ${f0(h.axleStress[0] * 100)}%${h.axleBroken[0] ? ' SNAP' : ''} R ${f0(h.axleStress[1] * 100)}%${h.axleBroken[1] ? ' SNAP' : ''} XF ${f0(h.xferHeat * 100)}%${h.xferHot ? ' HOT' : ''} ENG ${f0(h.engineHeat * 100)}%${h.engineHot ? ' HOT' : ''}${h.stalled ? ' STALL' : ''} lug ${f0(h.lug * 100)}%`,

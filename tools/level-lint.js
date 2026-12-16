@@ -5,6 +5,7 @@
 // A rule row is {scope, rule, ok, detail}; rule ids are the keys of RULES.
 import * as LX from '../engine/levelx.js';
 import { resolveRig } from '../engine/rig.js';
+import { TUNING } from '../engine/tuning.js';
 
 export const LIMITS = {
   signs: { textMax: LX.SIGN_TEXT_MAX, upper: true },                          // sign text (strings/en.json value) length / case
@@ -21,6 +22,7 @@ export const LIMITS = {
   rough: { amp: [0.02, 0.30], wave: [0.4, 3], styles: ['wave', 'lumps', 'roots', 'potholes'] },
   fuel: { per100m: [1.5, 14], plan: 9, endReserve: 0.1 },                     // per100m = measured crawl burn band (stock-tank %, physics test); plan = design burn used by the static leg check; endReserve = tank left at the finish
   stuck: { max: 70 },                                                         // stage `stuck` tip length (non-tutorial levels)
+  slope: { minLen: 1.0, minRise: 0.25, tolDeg: 0.5 },                         // slope-grip (warn): a stretch steeper than atan(surface mu) + tolDeg that is >= minLen m along the ground or rises / drops >= minRise m
   manifest: { blurb: 20, trait: 20, chips: 2, convexPts: 8 },
 };
 export const SCHEMA = ['name', 'chassis', 'wheels', 'axles', 'engine', 'drivetrain', 'brakes', 'winch'];
@@ -32,6 +34,36 @@ const inBridge = (lv, x, pad = 0) => (lv.bridges || []).some(br => { const [a, b
 const inRange = (list, x) => (list || []).some(q => x >= q.x0 && x <= q.x1);
 const groundY = (lv, x) => { const y = LX.groundYOf(lv, x); return Number.isFinite(y) ? y : 0; };
 const part = l => l.z0 != null || l.z1 != null;
+
+/** Surface defs of a level: TUNING.surfaces (+ the legacy names) with the level's own on top. */
+export function surfacesOf(lv) {
+  const S = { ...TUNING.surfaces, wetwood: TUNING.surfaces.planks, wood: TUNING.surfaces.logs };
+  for (const k in (lv.surfaces || {})) S[k] = { ...(S[k] || {}), ...lv.surfaces[k] };
+  return S;
+}
+/** Sustained slopes steeper than the grip of their surface allows: consecutive ground segments (same direction) each over
+ *  atan(mu) + tolDeg, together >= LIMITS.slope.minLen along the ground or >= minRise high. Surface = the run's, or a
+ *  full-width zone's override. [{x0, x1, surface, mu, cap, deg (mean), max, len, h, dir up|down}] between spawn and finish, bridges exempt. */
+export function steepSlopes(lv) {
+  const S = surfacesOf(lv), out = [], DEG = 180 / Math.PI, tol = LIMITS.slope.tolDeg;
+  const surfAt = (x, base) => { const z = (lv.zones || []).find(q => q.surface && !q.side && q.z0 == null && q.z1 == null && x >= (q.x0 ?? -1e9) && x <= (q.x1 ?? 1e9)); return z ? z.surface : base || 'dirt'; };
+  let cur = null;
+  const close = () => { if (cur && (cur.len >= LIMITS.slope.minLen || cur.h >= LIMITS.slope.minRise) && cur.x1 > lv.spawn.x && cur.x0 < lv.finish.x && !inBridge(lv, (cur.x0 + cur.x1) / 2, 1)) { cur.deg = Math.atan2(cur.h, cur.x1 - cur.x0) * DEG; out.push(cur); } cur = null; };
+  for (const r of lv.ground) {
+    for (let i = 1; i < r.points.length; i++) {
+      const a = r.points[i - 1], b = r.points[i], dx = b[0] - a[0], dy = b[1] - a[1];
+      if (!(dx > 1e-9)) { continue; }                                  // vertical step: the faces rule
+      const name = surfAt((a[0] + b[0]) / 2, r.surface), mu = (S[name] || S.dirt).mu, cap = Math.atan(mu) * DEG, deg = Math.atan2(Math.abs(dy), dx) * DEG, dir = dy > 0 ? 'up' : 'down';
+      if (deg > cap + tol) {
+        if (cur && (cur.dir !== dir || cur.surface !== name)) close();
+        if (!cur) cur = { x0: a[0], x1: b[0], surface: name, mu, cap, max: deg, len: 0, h: 0, dir };
+        cur.x1 = b[0]; cur.max = Math.max(cur.max, deg); cur.len += Math.hypot(dx, dy); cur.h += Math.abs(dy);
+      } else close();
+    }
+  }
+  close();
+  return out;
+}
 
 /** Rising ground faces steeper than LIMITS.face.deg and taller than faceH (consecutive steep segments add up) + full-width zone steps:
  *  [{x, crest, h, zone?}] between spawn and finish (bridge gorges exempt). */
@@ -83,6 +115,7 @@ export function sectionsOf(lv) {
 /** All rule rows for one level. ctx = {vehicles: {id: json}, strings, icons, vehicleIds}. */
 export function lintLevel(id, lv, ctx) {
   const rows = [], add = (rule, ok, detail = '') => rows.push({ scope: id, rule, ok: !!ok, detail });
+  const warn = (rule, clean, detail = '') => rows.push({ scope: id, rule, ok: true, warn: !clean, detail });   // report-only rule: listed, never fails the lint
   const L = LIMITS, tut = !!lv.tutorial, st = lv.stages || [], len = lv.finish.x - lv.spawn.x;
   const rigs = LX.allowedRigs(lv, ctx.vehicleIds) || ctx.vehicleIds, rigCfg = rigs.map(r => ctx.vehicles[r]).filter(Boolean);
   const minR = Math.min(...rigCfg.map(v => v.wheels.radius));
@@ -133,6 +166,9 @@ export function lintLevel(id, lv, ctx) {
   const tagAt = f => (lv.obstacles || []).find(o => tags.includes(o.tag) && Math.abs(o.x - f.x) <= L.face.tagTol && (o.tag === 'mash-gate' || anchors.some(a => a.x === o.anchor)));
   add('faces', faces.length <= 1 && faces.every(tagAt) && (!tut || faces.length === 1),
     faces.map(f => `x ${n2(f.x)}-${n2(f.crest)} h ${n2(f.h)} > ${L.face.deg}°${f.zone ? ' zone' : ''} ${(tagAt(f) || { tag: 'UNTAGGED' }).tag}`).join(', ') || `none (> ${L.face.deg}° and > ${n2(faceH)} m)`);
+  // ---- sustained slopes vs the grip of their surface (warn: the list for the level rebuild); a tagged face (winch / gate) is named as such
+  const steep = steepSlopes(lv), tagOf = q => ((lv.obstacles || []).find(o => tags.includes(o.tag) && o.x >= q.x0 - L.face.tagTol && o.x <= q.x1 + L.face.tagTol) || {}).tag;
+  warn('slope-grip', !steep.length, steep.map(q => `x ${n2(q.x0)}-${n2(q.x1)} ${q.surface} ${q.dir} ${q.deg.toFixed(1)}° (max ${q.max.toFixed(1)}°) > cap ${q.cap.toFixed(1)}° (mu ${q.mu}), ${n2(q.len)} m, ${q.dir === 'up' ? 'rise' : 'drop'} ${n2(q.h)}${tagOf(q) ? ' [' + tagOf(q) + ']' : ''}`).join('; ') || 'every sustained slope <= atan(surface mu)');
   const tall = faces.filter(f => { const o = tagAt(f); return o && f.h > L.face.maxH[o.tag]; });
   add('step-height', !tall.length, tall.map(f => `x ${n2(f.x)} h ${n2(f.h)} > ${L.face.maxH[tagAt(f).tag]} (${tagAt(f).tag})`).join(', ') || `tagged faces <= ${JSON.stringify(L.face.maxH)}, ordinary <= ${n2(faceH)} m`);
   const gp = gaps(lv, L.gap.depthWheelFrac * minR, L.gap.maxWidth);
@@ -215,6 +251,7 @@ export function report(rows, log = console.log, only = null) {
     bad += f.length;
     log(`${f.length ? 'FAIL' : 'PASS'}  lint ${s} (${rs.length} rules)`);
     for (const r of f) log(`      FAIL ${r.rule}  [${r.detail}]`);
+    for (const r of rs.filter(r => r.warn)) log(`      WARN ${r.rule}  [${r.detail}]`);
   }
   return bad;
 }

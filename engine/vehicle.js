@@ -7,7 +7,7 @@
 import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
 import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope, ropeEndZ } from './trail.js';
 import { TUNING, kmh, hardGround } from './tuning.js';
-import { resolveRig } from './rig.js';
+import { resolveRig, tyreSet, TYRE_KEYS } from './rig.js';
 
 const Vec2 = planck.Vec2;
 const DIR = -1;                 // forward (+x) rolling == negative angular velocity
@@ -341,6 +341,9 @@ export class Vehicle {
     this.wheelbase = xf - xr; this._rearLx = xr;                    // heading pivot (rear axle, chassis-local x)
     this.halfTrack = cfg.track / 2;                                 // wheel-centre |lz| (m)
     this.tyreWidth = wc.width;
+    // runtime tyre set (peak mu, peak slip, spin floor, Crr, relaxation length, wheel inertia): every wheel's tire.set points at
+    // this one object, so setTyre (swap / blend, e.g. air-down) takes effect on the next sub-step
+    this.tyre = tyreSet(wc); this.tyreBase = tyreSet(wc);
     this._zs = { lo: 0, hi: 0 };      // chassis z span (partial-log contacts; set in _lateralSync: z ± the drawn chassis half-width)
     // yawed chassis: its z span at world x (the nose of a truck angled away from a boulder misses it); one reused object
     const zAt = { zs: { lo: 0, hi: 0 } };
@@ -410,14 +413,13 @@ export class Vehicle {
         const body = world.createBody({ type: 'dynamic', position: freeW, allowSleep: false, angularDamping: 0.02 });
         const lz = side === 'L' ? -this.halfTrack : this.halfTrack, zw = this.z + lz;
         const lane = phys.addLane(zw, this.tyreWidth);
-        this._grip = wc.grip ?? 1;
-        const tire = { side, grip: wc.grip ?? 1, z: zw, w: this.tyreWidth, lane, kt: info.kt, ct: info.ct, tMax: info.tMax };   // kt/ct/tMax: soft tyre contact (physics preSolve)
+        const tire = { side, grip: this.tyre.mu, set: this.tyre, loose: false, bite: TUNING.slip.breakLoose, z: zw, w: this.tyreWidth, lane, kt: info.kt, ct: info.ct, tMax: info.tMax };   // kt/ct/tMax: soft tyre contact (physics preSolve)
         body.createFixture({
           shape: new planck.CircleShape(wc.radius), density: 0, friction: 1, restitution: 0,
           filterGroupIndex: -1, filterCategoryBits: CAT.VEHICLE, filterMaskBits: (0xffff & ~(CAT.GROUND | LANES)) | lane.bit,
           userData: { tire },
         });
-        body.setMassData({ mass: info.mu, center: Vec2(0, 0), I: wc.inertia });   // unsprung corner mass (TUNING.suspension.unsprung)
+        body.setMassData({ mass: info.mu, center: Vec2(0, 0), I: this.tyre.inertia });   // unsprung corner mass (TUNING.suspension.unsprung)
         body.setUserData({ kind: 'wheel', contacts: [] });
         phys.track(body);
         const joint = world.createJoint(new planck.WheelJoint(
@@ -452,6 +454,14 @@ export class Vehicle {
     this._placeWheels();
   }
 
+  /** Swap the runtime tyre set (any TYRE_KEYS subset; e.g. blendTyre(car.tyreBase, aired, k)). Deterministic: call it from the
+   *  sim side (controls / actions), not from render code. */
+  setTyre(set) {
+    const t = this.tyre, i0 = t.inertia;
+    for (const k of TYRE_KEYS) if (set[k] != null) t[k] = set[k];
+    if (t.inertia !== i0) for (const w of this.wheels) w.body.setMassData({ mass: w.info.mu, center: Vec2(0, 0), I: t.inertia });
+  }
+
   _placeWheels() {
     this._lateralSync();
     for (const w of this.wheels) {
@@ -459,6 +469,7 @@ export class Vehicle {
       w.body.setTransform(this.chassis.getWorldPoint(Vec2(w.mountL.x + w.shift + w.axisL.x * c, w.mountL.y + w.axisL.y * c)), 0);
       w.body.setLinearVelocity(this.chassis.getLinearVelocity());
       w.body.setAngularVelocity(0);
+      w.tire.loose = false; w.tire.bite = TUNING.slip.breakLoose; w.tire.slip = 0; w.tire.lam = 0;   // placed = hooked up (no stale slip after a respawn)
     }
   }
 
@@ -1398,18 +1409,18 @@ export class Vehicle {
     const VA = T.variance;
     for (let wi = 0; wi < 4; wi++) {
       const w = this.wheels[wi], recs = w.body.getUserData().contacts;
-      w.tire.grip = this._grip * (1 + VA.muJitter * valueNoise(w.body.getPosition().x / VA.muWave, 7.3 * wi + 0.5));   // ±5 % per-wheel grip jitter
+      w.tire.grip = this.tyre.mu * (1 + VA.muJitter * valueNoise(w.body.getPosition().x / VA.muWave, 7.3 * wi + 0.5));   // ±5 % per-wheel grip jitter
       let imp = 0, rr = 0, surf = null;
       for (let i = 0; i < recs.length; i++) {
         imp += recs[i].impulse;
-        const sr = this.phys.surface(recs[i].surface).rr || 0;
+        const sr = recs[i].rr;
         if (sr >= rr) { rr = sr; surf = recs[i].surface; }
       }
       w.load = imp / dt;
       w.surface = surf;
       if (surf) {
-        if (hardGround(surf)) rr *= 1 + (dl.fourWD ? F4.drag : 0) + T.locks.scrub * nLock;
-        else if (this.phys.digOf(surf) > 0) {                         // drag sink: up with the rut at once, slow recovery when not spinning
+        if (hardGround(surf)) rr *= this.tyre.crr * (1 + (dl.fourWD ? F4.drag : 0) + T.locks.scrub * nLock);
+        else if ((rr *= this.tyre.crrSoft, this.phys.digOf(surf) > 0)) {                         // drag sink: up with the rut at once, slow recovery when not spinning
           const d = this.phys.rutDepthAt(w.body.getPosition().x, w.z), s0 = w.sink || 0;
           w.sink = d >= s0 ? d : Math.abs(w.tire.slip || 0) >= T.dig.slip0 ? s0 : Math.max(d, s0 - T.dig.recover * dt);
           rr *= 1 + (this.phys.surface(surf).rrSink ?? T.dig.rrSink) * w.sink / R;   // deep mud: rrSink 0 (its sink drags the hub)
@@ -1432,7 +1443,10 @@ export class Vehicle {
         if (k > 0) { let mu = 0; for (let i = 0; i < recs.length; i++) if (recs[i].mu > mu) mu = recs[i].mu;
           Tbr = Math.max(Tbr, Tbr + (brkW * ST.brakeK * mu * w.load * R - Tbr) * k * k * (3 - 2 * k)); }
       }
-      w.joint.setMaxMotorTorque(Math.max(Tbr, drvW.includes(wi) ? Tst : 0) + rr * w.load * R);
+      // rolling resistance = a friction torque on the wheel (joint motor toward zero spin): it slows a rolling tyre and can never
+      // push a stopped one. TUNING.slip.rrFade > 0 also fades it out below that tread speed (off: a parked rig in neutral then creeps)
+      const fade = T.slip.rrFade > 0 ? Math.min(1, Math.abs(w.body.getAngularVelocity() - this.chassis.getAngularVelocity()) * R / T.slip.rrFade) : 1;
+      w.joint.setMaxMotorTorque(Math.max(Tbr, drvW.includes(wi) ? Tst : 0) + rr * w.load * R * fade);
     }
     if (this.phys.water && this.phys.water.length) this._water(dt);   // spec-00 level water: grip, buoyancy, drag, intake stall
     this._brakeDive(dt, brk, rng);
@@ -1998,7 +2012,7 @@ export class Vehicle {
       o.driveTorque = w.driveTorque;                   // N*m from the driveline (forward +)
       o.surfaceSpeed = DIR * (o.omega - st.omega) * R; // tyre tread speed relative to chassis (forward +)
       o.slip = o.surfaceSpeed - st.speed;              // m/s of wheelspin (+) / lock-up (-)
-      o.bite = w.tire.bite ?? 1;                       // tyre grip share left by wheelspin (physics TYRE: 1 = full bite)
+      o.bite = w.tire.bite ?? 1; o.loose = !!w.tire.loose;   // tyre bite vs its peak (hooked: up to slip.breakLoose; loose: 1 .. spinFloor)
       const recs = w.body.getUserData().contacts;
       o.contacts.length = 0;
       let load = 0, surf = null;

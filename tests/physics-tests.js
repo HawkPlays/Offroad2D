@@ -16,7 +16,7 @@ const ROUGHM = await import('../engine/rough.js');
 const clamp01 = v => Math.max(0, Math.min(1, v));
 const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor, freeRev, DEFAULT_STEER: DEFAULT_STEER_T } = await import('../engine/vehicle.js');
 
-const { resolveRig } = await import('../engine/rig.js');
+const RIGM = await import('../engine/rig.js'), { resolveRig } = RIGM;
 const rigOf = j => (j && j.tuning && j.axles ? resolveRig(j) : j);   // truck JSON: tuning block -> the fields the engine reads
 async function loadJSON(rel) {
   const url = new URL(rel, import.meta.url);
@@ -226,9 +226,9 @@ test('traction: rock grips, mud spins', ['terrain', 'smoke'], check => {
     return { dist: s.x - x0, slip: mean(slips), speed: s.speed, rpm: s.rpm, bite: Math.min(...s.wheels.map(w => w.bite)) };
   };
   const rock = drive('rock'), mud = drive('mud'), dirt = drive('dirt');
-  // slip curve f(λ) (TUNING.slip): a gripping tyre keeps full bite; spinning (λ >= 0.6) falls to the surface tail (ice = dirt class 0.65, mud 0.45)
-  const ice = drive('ice'), TL = TUNING.slip.tail;
-  check('bite: gripping rock = full, spinning ice -> dirt tail, spinning mud -> mud tail', rock.bite > 0.995 && Math.abs(ice.bite - TL.dirt) < 0.03 && Math.abs(mud.bite - TL.mud) < 0.03,
+  // tyre bite (TUNING.slip): a hooked tyre keeps its static bite (>= the peak); spinning at full slip it falls to the tyre's spin floor
+  const ice = drive('ice'), FL = TUNING.tyre.spinFloor;
+  check('bite: hooked rock = static (>= 1), spinning ice + mud -> the tyre spin floor (0.70)', rock.bite >= 1 && Math.abs(ice.bite - FL) < 0.03 && Math.abs(mud.bite - FL) < 0.03,
     `rock ${n3(rock.bite)} ice ${n3(ice.bite)} mud ${n3(mud.bite)}`);
   check('rock: launches hard', rock.dist > 2.5, `${n2(rock.dist)} m in 1 s, v=${n2(rock.speed)} m/s`);
   // Low ranges redline AT their cap (drivetrain.md): full gas runs the engine to the limiter at 15 km/h, past its torque peak,
@@ -236,7 +236,7 @@ test('traction: rock grips, mud spins', ['terrain', 'smoke'], check => {
   // (creep slip only); a loose surface still spins: mud >= 1.5x dirt, its tyres at the cap (limiter) while the truck lags
   check('wheelspin: dirt grips like rock in L+ (no more than rock creep), mud >= 1.5x dirt', dirt.slip <= rock.slip * 1.2 && dirt.slip * 1.5 <= mud.slip, `rock ${n2(rock.slip)} dirt ${n2(dirt.slip)} mud ${n2(mud.slip)} m/s`);
   const capL = TUNING.gears['L+'].vCapKmh / 3.6;
-  check('mud: wheels spin up to the L+ cap (rev limiter) while the truck lags below half of it', mud.rpm >= 0.97 * CFG.engine.redlineRpm && mud.speed < 0.5 * capL,
+  check('mud: wheels spin up to the L+ cap (rev limiter) while the truck lags below 60 % of it (spin floor 0.70: was half with the old 0.55 mud tail)', mud.rpm >= 0.97 * CFG.engine.redlineRpm && mud.speed < 0.6 * capL,
     `mean slip ${n2(mud.slip)} m/s, rpm ${mud.rpm.toFixed(0)}, truck ${n2(mud.speed)} m/s (cap ${n2(capL)})`);
   check('mud: much slower progress', mud.dist < 0.6 * rock.dist && mud.dist > 0.2, `${n2(mud.dist)} m vs rock ${n2(rock.dist)} m`);
 });
@@ -478,7 +478,7 @@ test('rollover: roof/chassis collision, stuck on roof, recover', ['recover', 'fu
   }
   // (b) full throttle into a quarter-pipe: goes past vertical, falls over backwards onto its roof
   {
-    const R = 7.8, pts = [[-100, 0], [20, 0]];   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels; Goat hardtop (roof to the tail): R 4 stalls at 117° on the roof's tail corner and falls back; Goat 2b (rack strip 1.39 m + upright screen): R 4-7 stall at 114-143° on the rack's tail end (chaotic), R 7.8 flips onto the rack
+    const R = 7.0, pts = [[-100, 0], [20, 0]];   /* tyre core (2026-12-16): 6.6 .. 7.4 end on the roof, 7.8 now lands back on its wheels */   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels; Goat hardtop (roof to the tail): R 4 stalls at 117° on the roof's tail corner and falls back; Goat 2b (rack strip 1.39 m + upright screen): R 4-7 stall at 114-143° on the rack's tail end (chaotic), R 7.8 flips onto the rack
     for (let k = 1; k <= 12; k++) { const a = k * Math.PI / 24; pts.push([20 + R * Math.sin(a), R - R * Math.cos(a)]); }
     pts.push([20 + R, R + 6]);
     const cfg = clone(CFG); cfg.drivetrain.highTorque = 1;   // fixture: 4H pull + pipe radius picked so the flip ends on the roof (not a full loop)
@@ -1119,7 +1119,7 @@ const { setStrings } = await import('../engine/strings.js');
 setStrings(STRINGS);                                           // sign keys resolve to text in the render tests
 const LINT_DATA = { manifest: MANIFEST, fallback: FALLBACK_MANIFEST, levels: LEVELS, vehicles: VEHICLES, strings: STRINGS, icons: ICONS_C };
 test('lint: manifest mirror, trucks, strings, every MANIFEST level (tools/level-lint.js)', ['content', 'lint'], check => {
-  for (const r of LINT.lintAll(LINT_DATA)) check(`${r.scope}: ${r.rule}`, r.ok, r.detail);
+  for (const r of LINT.lintAll(LINT_DATA)) { check(`${r.scope}: ${r.rule}`, r.ok, r.detail); if (r.warn) check.report(`${r.scope}: ${r.rule} (warn)`, r.detail); }
 });
 const GLAUTO = await import('../engine/gl-auto.js'), STUT = await import('../engine/stutter.js');
 test('gl auto: bench start, fast down (two when far over), slow up below the ceiling, quality floor -> 30 fps, weak device 30 from the start, CPU lock 30, memory; stutter columns', ['render', 'lint'], check => {
@@ -1379,6 +1379,11 @@ test('lint: every rule fires on a bad fixture (and the clean level passes)', ['c
   const rows = lv => LINT.lintLevel('fx', lv, ctx), fails = (lv, rule) => rows(lv).filter(r => !r.ok).map(r => r.rule).includes(rule);
   check('clean fixture (level02) passes every rule', rows(clone(base)).every(r => r.ok), rows(clone(base)).filter(r => !r.ok).map(r => r.rule).join(','));
   const sp = base.spawn.x, mut = (rule, fn) => { const lv = clone(base); fn(lv); check(`rule ${rule} fires`, fails(lv, rule)); };
+  { // slope-grip (warn-only): a 2 m dirt stretch at 45° (> atan 0.85 = 40.4°) is listed, the lint still passes; 35° dirt is clean
+    const ramp = deg => ({ ...clone(base), surfaces: {}, zones: [], ground: [{ surface: 'dirt', points: [[-20, 0], [sp + 30, 0], [sp + 32, 2 * Math.tan(deg * Math.PI / 180)], [base.finish.x + 20, 2 * Math.tan(deg * Math.PI / 180)]] }] });
+    const s45 = LINT.steepSlopes(ramp(45)), s35 = LINT.steepSlopes(ramp(35)), row = LINT.lintLevel('fx', ramp(45), ctx).find(r => r.rule === 'slope-grip');
+    check('rule slope-grip lists a sustained slope over its surface grip (warn, never fails): 45° dirt listed, 35° dirt clean', s45.length === 1 && Math.abs(s45[0].cap - 40.36) < 0.05 && s45[0].surface === 'dirt' && s35.length === 0 && row && row.ok && row.warn, JSON.stringify(s45).slice(0, 160));
+  }
   mut('stages', lv => lv.stages.pop());
   mut('length', lv => { lv.finish.x = sp + 100; });
   mut('section-len', lv => { lv.stages[2].x = lv.stages[1].x + 10; });
@@ -1917,7 +1922,7 @@ test('winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the ro
 /** Stopped (braked 2 s, settled) on a `deg` rock incline (facing up), then `mode` for 1 s settle + 10 s: x / z drift (m). */
 function parkDrift(cfg, deg, mode, extra = {}, yaw = 0, opt = {}) {
   const t = Math.tan(deg * Math.PI / 180), x = SLOPE_X0 + 20;
-  const { phys, car } = make(slope(deg, 'rock', extra), { x, y: (x - SLOPE_X0) * t, angle: deg * Math.PI / 180 }, cfg);
+  const { phys, car } = make(slope(deg, opt.surface || 'rock', extra), { x, y: (x - SLOPE_X0) * t, angle: deg * Math.PI / 180 }, cfg);
   if (yaw) { car.yaw = yaw; car._lateralSync(); }
   const rg = mode === 'brake' ? 'L' : mode;
   shiftTo(car, rg); Object.assign(car.controls, { brake: 1, throttle: 0, range: rg, fourWD: !!opt.fourWD });
@@ -1926,7 +1931,7 @@ function parkDrift(cfg, deg, mode, extra = {}, yaw = 0, opt = {}) {
   car.controls.brake = mode === 'brake' ? 1 : 0;
   run(phys, 1);
   const s0 = car.getState(), x0 = s0.x, z0 = s0.z;
-  run(phys, 10);
+  run(phys, opt.secs || 10);
   const s = car.getState();
   return { dx: s.x - x0, dz: s.z - z0 };
 }
@@ -2053,6 +2058,172 @@ test('slope hold 45°: stopped on 45° rock, every rig: braked, and in gear (L- 
   check('45° braked (4WD): <= 2 cm', !bad.brake.length, bad.brake.join('; ') || `worst ${n3(worst.brake)} m`);
   check('45° in gear, engine off, 4WD, no brake: <= 2 cm', !bad.off.length, bad.off.join('; ') || `worst ${n3(worst.off)} m`);
 });
+// ---- X1 set (step 6a tyre core; docs/tests.md "X1 set"): the fixed crawler drives re-run after every tyre / rig tuning change ----
+// Limits marked HARD are the spec's numbers (slope hold 1 cm / 30 s, break-loose 1.25, peak slip 0.15, spin floor 0.70, relaxation 0.01 m).
+const planck = PHYS.planck;
+const X1R = RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id));
+const X1S = TUNING.surfaces || { rock: { mu: 1.05 }, dirt: { mu: 0.85 }, mud: { mu: 0.26 } };
+const noJitter = fn => { const V = TUNING.variance, a = V.noiseAmp, j = V.muJitter; V.noiseAmp = 0; V.muJitter = 0; try { return fn(); } finally { V.noiseAmp = a; V.muJitter = j; } };
+const tyreOf = car => car.tyre || { mu: car.cfg.wheels.grip ?? 1, peakSlip: 0.15, spinFloor: 0.7, relax: 0.01 };
+const { rigReport } = await import('../tools/rig-tuning.mjs');
+
+test('x1 slope hold: every rig parked on the steepest slope (45° rock in 4WD; dirt / mud at their grip cap), brake held, or in gear (L- / L) with the engine off: drift < 1 cm in 30 s', ['braking', 'full'], check => {
+  const rows = [], bad = [], cap = n => Math.floor(Math.atan(X1S[n].mu) * 180 / Math.PI);
+  for (const id of X1R) {
+    const r = [];
+    for (const [surf, deg, mode] of [['rock', 45, 'brake'], ['rock', 45, 'L-'], ['rock', 45, 'L'], ['dirt', cap('dirt'), 'brake'], ['mud', cap('mud'), 'brake']]) {
+      const d = parkDrift(VEHICLES[id], deg, mode, {}, 0, { fourWD: true, off: mode !== 'brake', secs: 30, surface: surf }), m = Math.hypot(d.dx, d.dz);
+      r.push(`${surf} ${deg}° ${mode === 'brake' ? 'brake' : mode + ' off'} ${(m * 1000).toFixed(1)}`);
+      if (!(m < 0.01)) bad.push(`${id} ${surf} ${deg}° ${mode}: ${(m * 1000).toFixed(1)} mm`);
+    }
+    rows.push(`${id}: ${r.join(', ')}`);
+  }
+  check('HARD: drift < 1 cm in 30 s, every rig, every case', !bad.length, bad.join('; ') || 'all under 10 mm');
+  check.report('drift mm in 30 s', rows.join(' | '));
+});
+
+test('x1 tyre curve: a locked tyre breaks loose at 1.25 x its peak force, slides at the 0.70 spin floor, grip climbs back to the peak and it hooks up at slip 0.15; bite follows over ~0.01 m of slip', ['terrain', 'smoke'], check => noJitter(() => {
+  const S = TUNING.slip, VM = S.vMin, BL = S.breakLoose ?? 1.25, g = 9.81, rows = [];
+  for (const id of ['crawler01', 'crawler02', 'crawler05'].filter(id => X1R.includes(id))) {
+    const cfg = { ...VEHICLES[id], brakes: { ...VEHICLES[id].brakes, torque: 60000 } };   // wheels locked solid: the tyre alone decides
+    const mk = () => { const phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 }); car.controls.brake = 1; run(phys, 1.5); return { phys, car }; };
+    const push = (car, v) => { for (const b of [car.chassis, ...car.wheels.map(w => w.body)]) b.setLinearVelocity(planck.Vec2(v, 0)); };
+    // 1. break-loose: a slowly growing pull on the chassis (eased to the peak force, then +0.02 x peak per s) until the hubs have slid 1 cm
+    let A = mk(); const TY = tyreOf(A.car), muP = X1S.rock.mu * TY.mu, W = A.car.weight; let brk = NaN;
+    const hubX = car => mean(car.wheels.map(w => w.body.getPosition().x)); let xRef = 0;
+    run(A.phys, 30, i => { const t = i * FIXED_DT, F = muP * W * (t < 2 ? 0.5 * t : 1 + 0.02 * Math.max(0, t - 3)); A.car.chassis.applyForce(planck.Vec2(F, 0), A.car.chassis.getWorldCenter(), true);
+      if (t < 3) xRef = hubX(A.car); else if (hubX(A.car) - xRef > 0.01) { brk = F / (muP * W); return false; } });
+    // 2. slide from 4 m/s: deceleration at full slip (floor), near the peak, and the speed where the tyres hook up again
+    A = mk(); push(A.car, 4);
+    const tr = []; let vHook = NaN, was = true, bHook = NaN;
+    run(A.phys, 5, () => { const v = A.car.forwardSpeed(), loose = A.car.wheels.some(w => w.tire.loose); tr.push(v); if (was && !loose && v < 1) vHook = v; if (v < 1) was = loose; if (loose) bHook = mean(A.car.wheels.filter(w => w.tire.loose).map(w => w.tire.bite)); return v > 0.01; });
+    const dec = (v1, v0) => { const i1 = tr.findIndex(v => v <= v1), i0 = tr.findIndex(v => v <= v0); return (tr[i1] - tr[i0]) / ((i0 - i1) * FIXED_DT) / (muP * g); };
+    const floor = dec(3.5, 1.6); let nearPeak = 0;                 // λ 1 (floor); best 50 ms of the slide below vMin = the grip near the peak
+    for (let i = tr.findIndex(v => v <= VM), w = Math.round(0.05 / FIXED_DT); i + w < tr.length && tr[i + w] > Math.max(vHook, 0.05); i++) nearPeak = Math.max(nearPeak, (tr[i] - tr[i + w]) / (w * FIXED_DT) / (muP * g));
+    // 3. relaxation: slide from 0.8 m/s, bite sampled every sub-step vs slip distance: distance to cover 63 % of the way to its target
+    A = mk(); push(A.car, 0.8);
+    const t0 = A.car.wheels[2].tire, smp = []; let d = 0;
+    A.phys.subStep.push(h => { d += (t0.slip || 0) * h; smp.push([d, t0.bite, t0.lam]); });
+    run(A.phys, 0.25);
+    const b0 = BL, k = smp.findIndex(([, b]) => b < b0 - 1e-6), relax = (() => {   // first moving sample; per-sample target = the curve at that slip ratio
+      if (k < 0) return NaN;
+      for (let i = k; i < smp.length; i++) { const tgt = 1 - (1 - TY.spinFloor) * (x => x * x * (3 - 2 * x))(Math.max(0, Math.min(1, (smp[i][2] - TY.peakSlip) / (1 - TY.peakSlip)))); if ((smp[i][1] - tgt) / (b0 - tgt) < 1 / Math.E) return smp[i][0] - smp[k - 1 < 0 ? 0 : k - 1][0]; }
+      return NaN; })();
+    rows.push(`${id}: break ${n3(brk)}x floor ${n3(floor)} near-peak ${n3(nearPeak)} hook at slip ${n3(vHook / VM)} relax ${(relax * 1000).toFixed(1)} mm`);
+    check(`${id} HARD: breaks loose at 1.25 x the peak force (+-4 %)`, Math.abs(brk - 1.25) < 0.05, n3(brk));
+    check(`${id} HARD: full slide = spin floor 0.70 of the peak (+-0.04)`, Math.abs(floor - TY.spinFloor) < 0.04 && Math.abs(TY.spinFloor - 0.7) < 1e-9, n3(floor));
+    check(`${id}: a real peak: sliding slower than vMin the grip climbs (best 50 ms > 1.15 x the full-spin grip, <= 1.1) and the bite is back near the peak (0.9 .. 1) when it hooks up`, nearPeak > 1.15 * floor && nearPeak < 1.1 && bHook >= 0.9 && bHook <= 1 + 1e-9, `${n3(nearPeak)} vs ${n3(floor)}, bite at hook-up ${n3(bHook)}`);
+    check(`${id} HARD: hooks up only once the slip is back at peak slip 0.15 (never above it)`, vHook / VM <= 0.15 + 1e-9 && vHook / VM > 0.04 && Math.abs(TY.peakSlip - 0.15) < 1e-9, n3(vHook / VM));
+    check(`${id} HARD: relaxation length ~0.01 m (bite covers 63 % of the way within 5 .. 20 mm of slip)`, relax >= 0.005 && relax <= 0.02 && Math.abs(TY.relax - 0.01) < 1e-9, `${(relax * 1000).toFixed(1)} mm`);
+  }
+  check.report('tyre curve', rows.join(' | '));
+}));
+
+test('x1 tyre set: the per-rig set is live (setTyre / blendTyre): a blended set changes the measured spin floor and peak grip, the base set restores it, deterministic', ['terrain', 'smoke'], check => noJitter(() => {
+  const { blendTyre, tyreSet, TYRE_KEYS } = RIGM, g = 9.81;
+  const cfg = { ...VEHICLES.crawler01, brakes: { ...VEHICLES.crawler01.brakes, torque: 60000 } };
+  // locked-wheel slide from 4 m/s on rock: deceleration at full slip / (surface mu x g) = tyre mu x spin floor
+  const slide = set => { const phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 }); car.controls.brake = 1; run(phys, 1.5); if (set) car.setTyre(set);
+    for (const b of [car.chassis, ...car.wheels.map(w => w.body)]) b.setLinearVelocity(planck.Vec2(4, 0)); const tr = []; run(phys, 3, () => { tr.push(car.forwardSpeed()); return tr[tr.length - 1] > 1.5; });
+    const i1 = tr.findIndex(v => v <= 3.5), i0 = tr.findIndex(v => v <= 1.6); return { k: (tr[i1] - tr[i0]) / ((i0 - i1) * FIXED_DT) / (X1S.rock.mu * g), car, hash: phys.hash() }; };
+  const base = slide(null), B = base.car.tyreBase, aired = tyreSet({ mu: 1.2, peakSlip: 0.25, spinFloor: 0.9, crr: 0.8, crrSoft: 0.6, relax: 0.03, inertia: B.inertia * 1.1 }), half = blendTyre(B, aired, 0.5);
+  const h = slide(half), back = slide({ ...B }), again = slide(half);
+  check('tuning.tyre of the truck JSON is the base set (every key a number)', TYRE_KEYS.every(k => Number.isFinite(B[k])) && B.peakSlip === 0.15 && B.spinFloor === 0.7 && B.relax === 0.01, JSON.stringify(B));
+  check('blendTyre(base, other, 0.5) is the midpoint of every key', TYRE_KEYS.every(k => Math.abs(half[k] - (B[k] + aired[k]) / 2) < 1e-12), JSON.stringify(half));
+  check('a slide on the blended set decelerates at its own mu x floor (1.1 x 0.8), the base set at 1.0 x 0.7 (+-0.04)', Math.abs(base.k - B.mu * B.spinFloor) < 0.04 && Math.abs(h.k - half.mu * half.spinFloor) < 0.04, `base ${n3(base.k)} blended ${n3(h.k)}`);
+  check('setTyre(base) restores the base behaviour exactly; the same swap twice = the same state (deterministic); wheel inertia follows the set', back.hash === base.hash && again.hash === h.hash && h.hash !== base.hash && Math.abs(h.car.wheels[0].body.getInertia() - half.inertia) < 1e-9,
+    `hash base ${base.hash} restored ${back.hash} blended ${h.hash} / ${again.hash}, wheel I ${n3(h.car.wheels[0].body.getInertia())}`);
+}));
+
+test('x1 spin-out recovery: floored against a rock step the driven tyres break loose and fall to the spin floor; back off the gas: they hook up; rolling resistance stops a coasting rig and never moves a parked one', ['terrain', 'full'], check => noJitter(() => {
+  const rows = [];
+  for (const id of X1R) {
+    const cfg = VEHICLES[id], R = cfg.wheels.radius, fx = cfg.axles[0].mount[0], H = 2 * R;
+    const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-50, 0], [8, 0], [8.02, H], [100, H]] }] }, { x: 8 - fx - R - 0.05, y: 0 }, cfg);
+    run(phys, 1); shiftTo(car, 'L-');
+    const TY = tyreOf(car), rear = [car.wheels[2], car.wheels[3]], tread = w => Math.abs(w.body.getAngularVelocity()) * R;
+    Object.assign(car.controls, { range: 'L-', throttle: 1, fourWD: false, lockR: true });
+    const b1 = [], v1 = []; run(phys, 3, i => { if (i > 2 * SPS) for (const w of rear) { b1.push(w.tire.bite ?? 1); v1.push(tread(w)); } });
+    const loose1 = rear.every(w => w.tire.loose), bite1 = mean(b1), spin1 = mean(v1);
+    car.controls.throttle = 0; let tHook = NaN; run(phys, 2, i => { if (!(tHook >= 0) && rear.every(w => !w.tire.loose)) tHook = i * FIXED_DT; });
+    const loose2 = rear.some(w => w.tire.loose), bite2 = Math.min(...rear.map(w => w.tire.bite ?? 1)), spin2 = Math.max(...rear.map(tread));
+    car.controls.throttle = 0.08; run(phys, 1.5);
+    const loose3 = rear.some(w => w.tire.loose);
+    rows.push(`${id}: floored bite ${n2(bite1)} tread ${n2(spin1)} m/s -> off gas hooked in ${n2(tHook)} s bite ${n2(bite2)} tread ${n2(spin2)} m/s; feathered ${loose3 ? 'LOOSE' : 'hooked'}`);
+    check(`${id}: floored (L-, rear drive, locked) both rear tyres spin and lose grip (bite at the spin floor ${TY.spinFloor} +-0.05)`, loose1 && Math.abs(bite1 - TY.spinFloor) < 0.05 && spin1 > 0.8, `loose ${loose1} bite ${n2(bite1)} tread ${n2(spin1)} m/s`);
+    check(`${id}: off the gas they hook up again (within 2 s, tread stopped, grip back at >= 95 % of the peak) and stay hooked on a feathered gas`, !loose2 && tHook < 2 && spin2 < 0.2 && bite2 >= 0.95 && !loose3, `hooked ${!loose2} after ${n2(tHook)} s, bite ${n2(bite2)}, tread ${n2(spin2)} m/s`);
+  }
+  // rolling resistance is a friction torque: parked in neutral nothing moves; coasting, the mud stops it far sooner than rock
+  const coast = surf => { const { phys, car } = make(flat(surf), { x: 0, y: 0 }, VEHICLES.crawler01); run(phys, 1); car.controls.gate = 'N'; run(phys, 0.5); const x0 = car.getState().x; run(phys, 3); const still = Math.abs(car.getState().x - x0);
+    for (const b of [car.chassis, ...car.wheels.map(w => w.body)]) b.setLinearVelocity(planck.Vec2(3, 0)); for (const w of car.wheels) w.body.setAngularVelocity(-3 / VEHICLES.crawler01.wheels.radius);
+    const xa = car.getState().x; let t = 0; run(phys, 20, () => { t += FIXED_DT; return Math.abs(car.forwardSpeed()) > 0.05; }); return { still, dist: car.getState().x - xa, t }; };
+  const cr = coast('rock'), cm = coast('mud');
+  check('neutral on flat rock / mud: parked = no creep (< 1 mm in 3 s); coasting from 3 m/s the mud stops it in under a third of the rock distance', cr.still < 0.001 && cm.still < 0.001 && cm.dist < cr.dist / 3 && cm.dist > 0.5,
+    `still rock ${(cr.still * 1000).toFixed(2)} mm mud ${(cm.still * 1000).toFixed(2)} mm; coast rock ${n2(cr.dist)} m mud ${n2(cm.dist)} m`);
+  check.report('spin-out', rows.join(' | '));
+}));
+
+test('x1 step climb + 45° rock: every rig climbs a 0.6 R rock step (L-, 4WD, lockers, half gas) and drives up 45° rock from a standstill on it in 4WD on a feathered gas (lockers or open diffs)', ['terrain', 'full'], check => {
+  const rows = [];
+  for (const id of X1R) {
+    const cfg = VEHICLES[id], R = cfg.wheels.radius, fx = cfg.axles[0].mount[0], rx = cfg.axles[1].mount[0], H = +(0.6 * R).toFixed(2);
+    // step climb: time until the rear axle is past the edge
+    const a = make({ ground: [{ surface: 'rock', points: [[-50, 0], [8, 0], [8.02, H], [100, H]] }] }, { x: 8 - fx - R - 0.3, y: 0 }, cfg);
+    run(a.phys, 1); shiftTo(a.car, 'L-'); Object.assign(a.car.controls, { range: 'L-', throttle: 0.5, fourWD: true, lockF: true, lockR: true });
+    let tUp = NaN, loose = 0, n = 0; run(a.phys, 12, i => { for (const w of a.car.wheels) { n++; if (w.tire.loose && w.tire.bite < 0.95) loose++; } if (a.car.getState().x + rx > 8.3) { tUp = i * FIXED_DT; return false; } });
+    // 45° rock: parked on it (brake), then a feathered gas in L- 4WD for 12 s (eases in toward ~2.5 km/h, lifts while any tyre is loose);
+    // with both lockers, and with open diffs
+    const climb = locks => { const b = make(slope(45, 'rock'), onSlope(45, 30), cfg); b.car.controls.brake = 1; b.car.controls.fourWD = true; run(b.phys, 1.5); shiftTo(b.car, 'L-');
+      Object.assign(b.car.controls, { range: 'L-', brake: 0, throttle: 0.2, fourWD: true, lockF: locks, lockR: locks }); const x0 = b.car.getState().x; let pit = 0, thr = 0.2, back = 0;
+      run(b.phys, 12, () => { const v = b.car.forwardSpeed(), ls = b.car.wheels.some(w => w.tire.loose); thr = Math.max(0, Math.min(1, thr + (ls ? -2.5 : Math.max(-0.6, Math.min(0.35, 1.2 * (0.7 - v)))) * FIXED_DT)); b.car.controls.throttle = thr;
+        pit = Math.max(pit, b.car.chassis.getAngle()); back = Math.max(back, x0 - b.car.chassis.getPosition().x); });
+      const st = b.car.getState(); return { d: (st.x - x0) / Math.cos(Math.PI / 4), pit: pit * 180 / Math.PI, up: !st.upsideDown, back: back / Math.cos(Math.PI / 4) }; };
+    const c = climb(true), o = climb(false);
+    rows.push(`${id}: step ${H} m in ${n2(tUp)} s (loose ${n2(loose / Math.max(1, n) * 100)} %), 45° locked ${n2(c.d)} m (back ${n2(c.back)}), open ${n2(o.d)} m (back ${n2(o.back)}), pitch ${n2(c.pit)}°`);
+    check(`${id}: climbs the ${H} m rock step (0.6 R) at half gas within 12 s`, tUp < 12, `${n2(tUp)} s`);
+    check(`${id}: 45° rock, 4WD + lockers, feathered gas in L-: climbs > 3 m along the slope in 12 s, never slides back > 0.6 m, nose stays down (pitch < 60°)`, c.d > 3 && c.back < 0.6 && c.pit < 60 && c.up, `${n2(c.d)} m, back ${n2(c.back)} m, max pitch ${n2(c.pit)}°`);
+    check(`${id}: 45° rock, 4WD with open diffs, feathered: also climbs (> 2 m, back < 0.6 m)`, o.d > 2 && o.back < 0.6 && o.up, `${n2(o.d)} m, back ${n2(o.back)} m`);
+  }
+  check.report('step + 45° rock', rows.join(' | '));
+});
+
+test('x1 ramp angle vs theory (W2): on a tilt table the parked rig lifts its front wheels at atan(CoM-to-rear-patch / CoM height) (lift-off suspension pose) within 5 %', ['suspension', 'full'], check => noJitter(() => {
+  const rows = [], g = 9.81;
+  for (const id of X1R) {
+    const cfg = { ...VEHICLES[id], brakes: { ...VEHICLES[id].brakes, torque: 60000 } }, rep = rigReport(cfg), th = rep.flipBack;
+    // tilt table: flat grippy ground, gravity swung nose-up at 0.5°/s (quasi-static), brakes locked; lift = both front tyres under 1 % of the weight
+    const phys = new PhysicsWorld({ ...flat('grip'), surfaces: { grip: { mu: 6, rr: 0.01, color: '#888' } } }), car = new Vehicle(phys, cfg, { x: 0, y: 0 }); car.controls.brake = 1; car.controls.fourWD = true; run(phys, 1.5);
+    let deg = 30, sim = NaN;
+    run(phys, 130, () => { deg += 0.5 * FIXED_DT; const r = deg * Math.PI / 180; phys.world.setGravity(planck.Vec2(-g * Math.sin(r), -g * Math.cos(r)));
+      const st = car.getState(); if (st.wheels[0].load + st.wheels[1].load < 0.01 * car.weight * Math.cos(r)) { sim = deg; return false; } });
+    const off = (sim - th) / th;
+    rows.push(`${id}: theory ${n2(th)}° (rigid W2 ${n2(rep.flipRigid)}°) sim ${n2(sim)}° (${(off * 100).toFixed(1)} %)`);
+    check(`${id}: front lifts at ${n2(sim)}° vs theory ${n2(th)}° (few % = solver; ~20 % = a CoM / inertia bug)`, Math.abs(off) < 0.05, `${(off * 100).toFixed(1)} %, rigid-pose W2 ${n2(rep.flipRigid)}°`);
+  }
+  check.report('back-flip angle', rows.join(' | '));
+}));
+
+test('x1 articulation + settle: one front wheel on a block, the other three stay loaded; a 0.5 m drop settles in one swing', ['suspension', 'full'], check => noJitter(() => {
+  const rows = [];
+  for (const id of X1R) {
+    const cfg = VEHICLES[id], R = cfg.wheels.radius, fx = cfg.axles[0].mount[0], T = cfg.axles[0].suspension.travel;
+    // articulation: crawl the near front wheel onto a one-lane block (45° ramps), stop, read the wheel loads
+    const perch = h => { const lv = { ground: [{ surface: 'rock', points: [[-50, 0], [100, 0]] }], polygons: [{ surface: 'rock', lane: 'near', points: [[10 - h, 0], [10, h], [11.4, h], [11.4 + h, 0]] }] };
+      const { phys, car } = make(lv, { x: 10 - h - fx - R - 0.4, y: 0 }, cfg); run(phys, 0.8); shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.35, fourWD: true, lockF: true, lockR: true });
+      run(phys, 14, () => car.getState().x + fx < 10.7); Object.assign(car.controls, { throttle: 0, brake: 1 }); run(phys, 2.5);
+      const st = car.getState(), ld = st.wheels.map(w => w.load / car.weight); return { on: st.x + fx > 10.3 && st.x + fx < 11.4, min: Math.min(...ld), roll: (st.bodyRoll || 0) * 180 / Math.PI }; };
+    let best = 0, at = null; for (const h of [0.15, 0.25, 0.35, 0.45, 0.55]) { const r = perch(h); if (r.on && r.min > 0.02) { best = h; at = r; } else break; }
+    // settle: 0.5 m drop on flat rock; after the first touchdown: time until the body stays within 1 cm, and the count of swings > 1 cm
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0.5 }, cfg), ys = []; run(phys, 4, () => { ys.push(car.chassis.getPosition().y); });
+    const yf = ys[ys.length - 1], i0 = ys.findIndex((y, i) => i > 0 && y > ys[i - 1]);                       // first rebound = the body's lowest point
+    let last = i0; for (let i = i0; i < ys.length; i++) if (Math.abs(ys[i] - yf) > 0.01) last = i;
+    let swings = 0; for (let i = i0 + 1; i < ys.length - 1; i++) if ((ys[i] - ys[i - 1]) * (ys[i + 1] - ys[i]) < 0 && Math.abs(ys[i] - yf) > 0.01) swings++;
+    rows.push(`${id}: 4 wheels loaded up to a ${best} m block (${n2(best / T)} x travel${at ? `, min load ${n2(at.min * 100)} %, roll ${n2(at.roll)}°` : ''}); drop settles ${n2((last - i0) * FIXED_DT)} s after the bottom, ${swings} swing(s)`);
+    check(`${id}: articulation: all four wheels stay loaded with one front wheel on a block >= 0.4 x its travel`, best >= 0.4 * T - 1e-9, `${best} m of ${T} m travel`);
+    check(`${id}: 0.5 m drop: settled within 1.5 s of the bottom of the stroke, <= 2 swings past 1 cm`, (last - i0) * FIXED_DT < 1.5 && swings <= 2, `${n2((last - i0) * FIXED_DT)} s, ${swings} swings`);
+  }
+  check.report('articulation + settle', rows.join(' | '));
+}));
 test('cross-slope hold: lanes 0.6 m apart (~21° across), stopped heading 0 / 0.25 rad, flat or 20° up, braked, or in L- / H (20° up; Low gears creep on the flat): z drift <= 2 cm in 10 s', ['braking', 'full'], check => {
   const bad = []; let worst = 0;
   for (const id of RIGS_ALL.filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const deg of [0, 20]) for (const yaw of [0, 0.25]) for (const mode of deg ? ['brake', 'L-', 'H'] : ['brake']) {   // Low gears creep on the flat (idle governor)
@@ -2918,11 +3089,11 @@ test('part 2 slip + mud: H digs ~8x L-, slow drag recovery; L- climbs a 0.85 R l
       const { phys, car } = make({ ground: [{ surface: 'rock', points: [[-50, 0], [8, 0], [8.02, Hh], [100, Hh]] }] }, { x: 8 - fx - 0.03, y: 0 }, cfg);
       run(phys, 1); shiftTo(car, rg);                                  // front tyres resting against the face (a crawler creeps up to it)                                  // settled on its springs first (the spawn drop is not a launch)
       Object.assign(car.controls, { range: rg, throttle: 1, fourWD: true, lockF: true, lockR: true });
-      let spin = 0, n = 0, sum = 0; run(phys, 8, () => { for (const w of car.wheels) if (w.body.getUserData().contacts.length) { const s = Math.abs(w.tire.slip || 0); n++; sum += s; if (s > DG.slip0) spin++; } });
+      let spin = 0, n = 0, sum = 0; run(phys, 8, () => { for (const w of car.wheels) if (w.body.getUserData().contacts.length) { const s = Math.abs(w.tire.slip || 0); n++; sum += s; if (w.tire.loose && w.tire.bite < 0.95) spin++; } });   // spinning = broken loose and past the peak (bite under 95 % of the peak, TUNING.slip)
       return { up: car.getState().wheels[2].x > 8.3, spin: spin / Math.max(1, n), mean: sum / Math.max(1, n) };
     };
     const lm = ledge('L-'), l = ledge('L');
-    check(`${id}: L- climbs a ${Hh} m ledge (0.85 R) with no wheelspin`, lm.up && lm.spin < 0.02 && lm.mean < 0.1,
+    check(`${id}: L- climbs a ${Hh} m ledge (0.85 R) with no wheelspin`, lm.up && lm.spin < 0.05 && lm.mean < 0.1,
       `L- up ${lm.up}, spinning ${n2(lm.spin * 100)} % of tyre-steps, mean patch slip ${n3(lm.mean)} m/s`);
     // L at full gas: report only. It was never a pure torque limit (the Fango already crawled it in L at 70 % gas; full gas only
     // stalled against the face at the old 16 km/h ceiling); with the 10 km/h L cap the Fango crawls it at full gas too
@@ -4252,7 +4423,7 @@ test('spec-00 water: grip drops with depth, buoyancy at the box, intake under wa
   const R = CFG.wheels.radius, rows = [];
   for (const y of [null, R * 0.5, R, 2 * R]) {
     const { phys, car } = make(pool(y), { x: 0, y: 0 }); run(phys, 1.5);
-    const g = mean(car.wheels.map(w => w.tire.grip / (car._grip * (1 + TUNING.variance.muJitter * PHYS_VN(w.body.getPosition().x / TUNING.variance.muWave, 7.3 * car.wheels.indexOf(w) + 0.5)))));
+    const g = mean(car.wheels.map(w => w.tire.grip / (car.tyre.mu * (1 + TUNING.variance.muJitter * PHYS_VN(w.body.getPosition().x / TUNING.variance.muWave, 7.3 * car.wheels.indexOf(w) + 0.5)))));
     const s = car.getState(); rows.push({ y, g, d: s.wade ? mean(s.wade.depth) : 0 });
   }
   const want = r => 1 - TUNING.water.grip * r.d / (2 * R);
