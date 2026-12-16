@@ -18,6 +18,29 @@ Fixed crawler drives, re-run after every tyre or rig tuning change: `node tests/
 - `x1 articulation + settle` (full): near front wheel crawled onto a one-lane block; tallest block with all four wheels loaded (> 2 % of the weight) ≥ 0.4 × travel. 0.5 m drop: settled within 1.5 s of the bottom, ≤ 2 swings past 1 cm.
 - Lifted-wheel open-diff stall = `part 2 slip + mud` (per rig) and `differentials: open diff stalls`.
 
+## Tyre air (step 6b; `O2D_ONLY="x1 air" node tests/physics-tests.js --verbose`, ~7 min single process)
+Hard limits: road → crawl 4 s, crawl → road 8 s (± 0.05); stopped only; air-up only with the engine running; rolling radius 2–4 % smaller at crawl; road pressure = the base tyre set, key for key.
+- `x1 air rules` (smoke): timing both ways + road → trail (2.55 s, k 0.405); driving or spinning tyres against a wall = no change (`wait` move), it runs at the next stop; engine off: down works, up refused (`wait` engine) until it runs; compressor idle fuel × 1.6; respawn + tow keep the pressure, `reset()` = road; replayed input = identical hash; `air` action (tap, key P); control lock `air`.
+- `x1 air soft ground` (full): tilt-table CLIMB limit (driving up in L- 4WD + lockers on a feathered gas while gravity swings nose-up 0.5°/s; the steepest angle still climbed at > 0.1 m/s; no grip jitter): crawl ≥ road + 2° mud, + 4° sand, + 2° gravel (trail, Goat only: + 0.5 / 1.5 / 0.8°). Floored launch from a braked stop (L, 4WD, lockers, 5 s): 10° mud road slides back, crawl > 0.5 m up and > 2.5 m better; 24° sand road slides back, crawl > 5 m.
+- `x1 air rock` (full): braked tilt-table slide angle crawl − road 0.8–1.8° (theory + 1.2°; skipped for a rig that tips over backwards first: the Frog); driving climb limit crawl ≥ road + 0.3°; tallest standing-start step in rear drive (front tyres against the face, feathered, 0.02 R steps up to the first miss) crawl ≥ road per rig and ≥ + 0.04 R over the rigs; 45° rock at crawl > 3 m in 12 s; ride height 5–25 mm lower.
+- `x1 air hard pack` (full, flat dirt): coast from 5 m/s in neutral crawl < 60 % (trail < 85 %) of road; L+ top speed 2–4 % lower at crawl; fuel per 100 m at a steady 20 km/h in H 2WD crawl > + 10 %, trail > + 1 %.
+- Not grip-limited, so no air test: a flat floored launch in mud / sand (the gear cap decides) and a rolling step climb (0.6–1.3 R at half gas: a little slower aired down, the gearing).
+
+### Before / after (road / trail / crawl, 2026-12-16)
+| drive | Goat | Hippo | Frog | Rhino | Italian |
+|---|---|---|---|---|---|
+| mud climb limit ° | 17.0 / 18.0 / 19.6 | 15.7 / – / 18.8 | 15.0 / – / 17.4 | 17.1 / – / 20.2 | 17.0 / – / 19.6 |
+| sand climb limit ° | 30.3 / 33.1 / 37.2 | 30.5 / – / 36.9 | 29.0 / – / 35.5 | 27.6 / – / 35.9 | 30.2 / – / 36.8 |
+| gravel climb limit ° | 37.1 / 38.6 / 40.7 | 37.4 / – / 40.9 | 36.2 / – / 38.6 | 36.3 / – / 39.8 | 37.0 / – / 40.4 |
+| 10° mud launch m | −1.7 / 0.1 / 3.2 | −0.2 / 0.2 / 2.9 | −2.4 / −1.1 / 2.7 | −2.2 / −0.4 / 3.0 | −2.7 / −1.5 / 1.0 |
+| 24° sand launch m | −5.2 / 3.9 / 9.7 | −3.1 / 8.2 / 13.0 | −4.1 / 5.0 / 11.8 | −4.1 / 5.6 / 11.4 | −6.0 / 2.6 / 10.3 |
+| rock hold (braked) ° | 53.3 / 53.8 / 54.5 | 55.9 / 56.4 / 57.0 | tips first (54.7) | 54.6 / 55.1 / 55.8 | 53.3 / 53.8 / 54.5 |
+| rock standing step R (road → crawl) | 0.78 → 0.78 | 0.82 → 0.84 | 0.82 → 0.84 | 0.80 → 0.82 | 0.78 → 0.82 |
+| 45° rock at crawl, m in 12 s | 8.0 | 6.8 | 5.8 | 8.0 | 8.0 |
+| dirt coast m | 41.7 / 29.7 / 20.8 | 43.7 / 31.1 / 21.9 | 42.2 / 29.9 / 21.1 | 42.4 / 30.0 / 21.2 | 41.2 / 29.4 / 20.5 |
+| L+ top km/h | 14.18 / 13.99 / 13.69 | 15.82 / 15.63 / 15.34 | 14.27 / 14.09 / 13.80 | 14.30 / 14.12 / 13.84 | 14.90 / 14.71 / 14.40 |
+| fuel %/100 m | 0.363 / 0.401 / 0.491 | 0.391 / 0.435 / 0.454 | 0.632 / 0.690 / 0.808 | 0.457 / 0.500 / 0.573 | 0.481 / 0.569 / 0.683 |
+
 ## Baseline (2026-12-16, 6a follow-up: surface holds + flywheel carry)
 - Slope hold: every case 0.0–0.7 mm.
 - Surface hold (tilt table): slides 0.6–0.8° past the cap on every surface (rock 53.3°, dirt 43.7°, gravel 36.5°, sand 29.5°, clay 23.5°, mud 16.0° for the Jeep).

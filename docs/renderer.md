@@ -52,7 +52,7 @@ Files: `engine/renderer.js` (plain data + trail.js), `engine/fx.js` (pure, node-
 - Buggy hood-nose bulbs: decorative `_lamp` + additive glow (lit with `_lampK`, body-local), never `_headLamp`: check a keeps the roof lamp as the beam origin.
 - Body roll from physics `bodyRoll` × `BODY_ROLL`.
 - Body fx (`fx.createBodyFx`, applied in `_bodyFx` after the camera): engine torque REV TILT only (near side up ≈ 2.5° × f, nose lift; 3.2 Hz spring). NO idle chassis shake (read as jitter); the idle cue is exhaust puffs wobbling `idleSmoke`.
-- Tyre squash `_sqUpdate` (`fx.squash` 9 % at static load → 16 % at ≥ 1.6×, airborne 0, τ 50 ms), about the contact point.
+- Tyre squash `_sqUpdate` (`fx.squash` 9 % at static load → 16 % at ≥ 1.6×, airborne 0, τ 50 ms), about the contact point. Aired down (`v.air.k`, tyres.md): canvas squash × (1 + `air` 0.6 k); GL: the real deeper sink + the wheel drawn `airWide` 10 % wider (sidewall bulge) and `airLong` 2.5 % longer along the ground at crawl.
 - Secondary motion `_secUpdate`: antenna whip (not the wedge), jeep jerry-can bounce, exhaust carries lagged velocity.
 - Tread blur > 15 rad/s; skid marks.
 

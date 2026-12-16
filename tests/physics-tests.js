@@ -2208,6 +2208,173 @@ test('x1 step climb + 45° rock: every rig climbs a 0.6 R rock step (L-, 4WD, lo
   check.report('step + 45° rock', rows.join(' | '));
 });
 
+// -- step 6b: tyre air (TUNING.air). Drives at road / trail / crawl pressure; the numbers in the checks are hard limits ------------
+const AIR = TUNING.air, AIR_N = ['road', 'trail', 'crawl'];
+const X1A = {
+  /** Climb limit: driving up a tilt table (gravity swung nose-up, 0.5°/s near the limit) in L- 4WD + lockers on a feathered gas;
+   *  the steepest angle it still climbs at (> 0.1 m/s) before it stops or slides back. */
+  climb(cfg, surf, air, from) {
+    const g = 9.81, { phys, car } = make(flat(surf), { x: 0, y: 0 }, cfg); run(phys, 1); car.setAir(air); shiftTo(car, 'L-');
+    Object.assign(car.controls, { range: 'L-', throttle: 0.3, fourWD: true, lockF: true, lockR: true }); run(phys, 1.5);
+    let deg = 0, top = 0, thr = 0.3, bad = 0;
+    run(phys, 90, () => { deg += (deg < from ? 6 : 0.5) * FIXED_DT; const r = deg * Math.PI / 180; phys.world.setGravity(planck.Vec2(-g * Math.sin(r), -g * Math.cos(r)));
+      const v = car.forwardSpeed(), ls = car.wheels.some(w => w.tire.loose); thr = Math.max(0, Math.min(1, thr + (ls ? -2.5 : Math.max(-0.6, Math.min(0.6, 1.2 * (0.7 - v)))) * FIXED_DT)); car.controls.throttle = thr;
+      if (v > 0.1) { top = deg; bad = 0; } else if (deg > from && (bad += FIXED_DT) > 3) return false; });
+    return top;
+  },
+  /** Launch: parked on a slope (brake), then floored (L, 4WD, lockers): metres along the slope in `secs` (negative = slid back). */
+  launch(cfg, surf, deg, air, secs = 5) {
+    const { phys, car } = make(slope(deg, surf), onSlope(deg, 30), cfg); car.controls.brake = 1; car.controls.fourWD = true; run(phys, 1.5); car.setAir(air); shiftTo(car, 'L');
+    Object.assign(car.controls, { range: 'L', brake: 0, throttle: 1, fourWD: true, lockF: true, lockR: true }); const x0 = car.getState().x; run(phys, secs);
+    return (car.getState().x - x0) / Math.cos(deg * Math.PI / 180);
+  },
+  /** 45° rock from a standstill, feathered gas in L- 4WD (as 'x1 step climb + 45° rock'): metres along the slope in 12 s. */
+  rock45(cfg, air, locks) {
+    const b = make(slope(45, 'rock'), onSlope(45, 30), cfg); b.car.controls.brake = 1; b.car.controls.fourWD = true; run(b.phys, 1.5); b.car.setAir(air); shiftTo(b.car, 'L-');
+    Object.assign(b.car.controls, { range: 'L-', brake: 0, throttle: 0.2, fourWD: true, lockF: locks, lockR: locks }); const x0 = b.car.getState().x; let thr = 0.2, loose = 0, n = 0;
+    run(b.phys, 12, () => { const v = b.car.forwardSpeed(), ls = b.car.wheels.some(w => w.tire.loose); thr = Math.max(0, Math.min(1, thr + (ls ? -2.5 : Math.max(-0.6, Math.min(0.35, 1.2 * (0.7 - v)))) * FIXED_DT)); b.car.controls.throttle = thr; n++; if (ls) loose++; });
+    return { d: (b.car.getState().x - x0) / Math.cos(Math.PI / 4), loose: loose / n };
+  },
+  /** Braked on a tilt table (as 'x1 surface hold'): the angle the rig first slides at. */
+  slide(cfg, surf, air, from) {
+    const g = 9.81, { phys, car } = make(flat(surf), { x: 0, y: 0 }, cfg); car.controls.brake = 1; car.controls.fourWD = true; run(phys, 1.5); car.setAir(air);
+    let deg = 0, at = NaN;
+    run(phys, 60, () => { deg += (deg < from ? 8 : 0.5) * FIXED_DT; const r = deg * Math.PI / 180; phys.world.setGravity(planck.Vec2(-g * Math.sin(r), -g * Math.cos(r))); if (car.forwardSpeed() < -0.1) { at = deg; return false; } });
+    return at;
+  },
+  /** Rock step (h x R) at half gas in L- 4WD + lockers: seconds until the rear axle is past the edge (NaN = not within 12 s). */
+  step(cfg, air, h = 0.6, drv = { fourWD: true, lockF: true, lockR: true }) {
+    const R = cfg.wheels.radius, fx = cfg.axles[0].mount[0], rx = cfg.axles[1].mount[0], H = +(h * R).toFixed(2);
+    const a = make({ ground: [{ surface: 'rock', points: [[-50, 0], [8, 0], [8.02, H], [100, H]] }] }, { x: 8 - fx - R - 0.3, y: 0 }, cfg);
+    run(a.phys, 1); a.car.setAir(air); shiftTo(a.car, 'L-'); Object.assign(a.car.controls, { range: 'L-', throttle: 0.5, ...drv });
+    let tUp = NaN; run(a.phys, 12, i => { if (a.car.getState().x + rx > 8.3) { tUp = i * FIXED_DT; return false; } });
+    return tUp;
+  },
+  /** Standing-start rock step (h x R): front tyres parked against the face, then a feathered gas in L- (lifts while a driven tyre
+   *  is loose): true when the FRONT axle is up on the step within 10 s. Quasi-static, so it is grip that decides. */
+  stepStand(cfg, air, h, drv = { fourWD: false, lockR: true }) {
+    const R = cfg.wheels.radius, fx = cfg.axles[0].mount[0], H = +(h * R).toFixed(3);
+    const a = make({ ground: [{ surface: 'rock', points: [[-50, 0], [8, 0], [8.02, H], [100, H]] }] }, { x: 8 - fx - R - 0.03, y: 0 }, cfg);
+    a.car.controls.brake = 1; run(a.phys, 1); a.car.setAir(air); shiftTo(a.car, 'L-'); Object.assign(a.car.controls, { range: 'L-', brake: 0, throttle: 0.1, ...drv });
+    let thr = 0.1, up = false;
+    run(a.phys, 10, () => { const ls = a.car.wheels.some(w => w.tire.loose); thr = Math.max(0, Math.min(1, thr + (ls ? -2.5 : 0.25) * FIXED_DT)); a.car.controls.throttle = thr;
+      if (a.car.getState().x + fx > 8.25) { up = true; return false; } });
+    return up;
+  },
+  /** Hard pack (flat dirt): coast-down metres from 5 m/s in neutral; L+ top speed km/h floored; fuel (tank share) per 100 m at a
+   *  steady 20 km/h in H 2WD. */
+  hard(cfg, air) {
+    const R = cfg.wheels.radius;
+    const a = make(flat('dirt'), { x: 0, y: 0 }, cfg); run(a.phys, 1); a.car.setAir(air); a.car.controls.gate = 'N'; run(a.phys, 0.5);
+    for (const b of [a.car.chassis, ...a.car.wheels.map(w => w.body)]) b.setLinearVelocity(planck.Vec2(5, 0)); for (const w of a.car.wheels) w.body.setAngularVelocity(-5 / R);
+    const xa = a.car.getState().x; run(a.phys, 60, () => Math.abs(a.car.forwardSpeed()) > 0.05); const coast = a.car.getState().x - xa;
+    const b = make(flat('dirt'), { x: 0, y: 0 }, cfg); run(b.phys, 1); b.car.setAir(air); shiftTo(b.car, 'L+'); Object.assign(b.car.controls, { range: 'L+', throttle: 1 }); run(b.phys, 8);
+    let vs = 0, n = 0; run(b.phys, 2, () => { vs += b.car.forwardSpeed(); n++; }); const top = vs / n * 3.6;
+    const c = make(flat('dirt'), { x: 0, y: 0 }, cfg); run(c.phys, 1); c.car.setAir(air); let thr = 0.5;
+    const hold = () => { thr = Math.max(0, Math.min(1, thr + 0.8 * (20 / 3.6 - c.car.forwardSpeed()) * FIXED_DT)); c.car.controls.throttle = thr; };
+    run(c.phys, 12, hold); const x0 = c.car.getState().x, f0 = c.car.fuelUsed; run(c.phys, 60, () => { hold(); return c.car.getState().x - x0 < 100; });
+    return { coast, top, fuel: (c.car.fuelUsed - f0) / (c.car.getState().x - x0) * 100 };
+  },
+};
+test('x1 air rules: road -> crawl takes 4 s, crawl -> road 8 s, only while stopped, up only with the engine running; trail = 0.405 of the crawl deflection; back at road the tyre set is the base set; pressure survives a checkpoint respawn / tow, a reset starts at road; replay-identical', ['terrain', 'smoke'], check => {
+  const { airK, airedTyre, TYRE_KEYS } = RIGM, cfg = VEHICLES.crawler01, P = AIR.psi;
+  const mk = () => { const o = make(flat('dirt'), { x: 0, y: 0 }, cfg); o.car.controls.brake = 1; run(o.phys, 1.5); return o; };
+  const until = (o, fn, max = 20) => { let t = NaN; run(o.phys, max, i => { if (fn()) { t = (i + 1) * FIXED_DT; return false; } }); return t; };
+  // timing, stopped + engine running
+  const a = mk(), car = a.car, base = { ...car.tyre };
+  car.controls.air = 2; const tDown = until(a, () => car.air.psi === P[2]), setCrawl = { ...car.tyre }, want = airedTyre(car.tyreBase);
+  check('road -> crawl: 4 s (+-0.05), then the tyre set is the crawl set (base x TUNING.air mul + add), k = 1', Math.abs(tDown - AIR.downS) < 0.05 && car.air.k === 1 && TYRE_KEYS.every(k => Math.abs(setCrawl[k] - want[k]) < 1e-12), `${n2(tDown)} s, set ${JSON.stringify(setCrawl)}`);
+  car.controls.air = 0; const tUp = until(a, () => car.air.psi === P[0]);
+  check('crawl -> road: 8 s (+-0.05); back at road pressure every tyre-set key equals the base set exactly (road results unchanged)', Math.abs(tUp - AIR.upS) < 0.05 && car.air.k === 0 && TYRE_KEYS.every(k => car.tyre[k] === base[k]) && car.wheels.every(w => w.tire.kt === w.info.kt && w.tire.tMax === w.info.tMax), `${n2(tUp)} s`);
+  car.controls.air = 1; const tTrail = until(a, () => car.air.psi === P[1]), kT = car.air.k;
+  check('road -> trail (18 psi): 14 / 22 of the 4 s; deflection share k = 0.405 (deflection ~ 1 / (psi + carcass 4))', Math.abs(tTrail - AIR.downS * (P[0] - P[1]) / (P[0] - P[2])) < 0.05 && Math.abs(kT - 0.405) < 0.002 && Math.abs(airK(P[1]) - kT) < 1e-12, `${n2(tTrail)} s, k ${n3(kT)}`);
+  // stopped only: driving, the pressure does not move in either direction; it carries on at the next stop
+  const b = mk(), cb = b.car; shiftTo(cb, 'L'); Object.assign(cb.controls, { range: 'L', brake: 0, throttle: 0.5 }); run(b.phys, 1.5); cb.controls.air = 2; run(b.phys, 5);
+  const movePsi = cb.air.psi, moveWait = cb.air.wait, vMove = cb.forwardSpeed();
+  Object.assign(cb.controls, { throttle: 0, brake: 1 }); const tStop = until(b, () => cb.air.psi === P[2], 12);
+  cb.controls.air = 0; Object.assign(cb.controls, { brake: 0, throttle: 0.5 }); run(b.phys, 0.3); const p1 = cb.air.psi; run(b.phys, 5);
+  check('moving (> 0.15 m/s): no air goes out or in (wait = move); stopped again the change runs', movePsi === P[0] && moveWait === 'move' && vMove > 1 && tStop < 8 && cb.air.psi === p1 && cb.forwardSpeed() > 1, `driving at ${n2(vMove)} m/s psi ${movePsi} (${moveWait}); stopped: crawl after ${n2(tStop)} s; driving up-request psi ${n2(p1)} -> ${n2(cb.air.psi)}`);
+  // a stuck rig with spinning tyres is not stopped
+  const sp = make({ ground: [{ surface: 'ice', points: [[-50, 0], [8, 0], [8.02, 3], [100, 3]] }] }, { x: 8 - cfg.axles[0].mount[0] - cfg.wheels.radius - 0.05, y: 0 }, cfg); run(sp.phys, 1); shiftTo(sp.car, 'L');
+  Object.assign(sp.car.controls, { range: 'L', throttle: 1, fourWD: true }); run(sp.phys, 2); sp.car.controls.air = 2; run(sp.phys, 4);
+  check('chassis still against a wall but the tyres spinning: not stopped, no change', sp.car.air.psi === P[0] && Math.abs(sp.car.forwardSpeed()) < 0.15 && sp.car.air.wait === 'move', `v ${n2(sp.car.forwardSpeed())} psi ${sp.car.air.psi} ${sp.car.air.wait}`);
+  // engine off: air goes out, none comes in (compressor) until the engine runs
+  const e = mk(), ce = e.car; ce.hc.off = true; ce.controls.air = 2; const tOff = until(e, () => ce.air.psi === P[2]);
+  ce.controls.air = 0; run(e.phys, 5); const offPsi = ce.air.psi, offWait = ce.air.wait; ce.startEngine(); const tOn = until(e, () => ce.air.psi === P[0]);
+  check('engine off: airing down works (4 s); airing up is refused (pressure unchanged after 5 s, wait = engine) and runs once the engine does (8 s)', Math.abs(tOff - AIR.downS) < 0.05 && offPsi === P[2] && offWait === 'engine' && Math.abs(tOn - AIR.upS) < 0.05, `down ${n2(tOff)} s; off: psi ${offPsi} (${offWait}); on: road after ${n2(tOn)} s`);
+  // the compressor loads the idle: more fuel while it runs
+  const f = mk(), cf = f.car; const u0 = cf.fuelUsed; run(f.phys, 4); const idle = cf.fuelUsed - u0; cf.setAir(2); cf.controls.air = 0; const u1 = cf.fuelUsed; run(f.phys, 4); const comp = cf.fuelUsed - u1;
+  check('compressor running: idle fuel x 1.6 (+-0.05)', Math.abs(comp / idle - AIR.idleFuel) < 0.05, `x ${n2(comp / idle)}`);
+  // persistence: checkpoint respawn + tow keep the pressure and the request; reset() (restart) = road
+  const r = mk(), cr = r.car; const snap = cr.checkpointState(); cr.controls.air = 1; until(r, () => cr.air.psi === P[1]);
+  cr.respawn(snap, 5, { damage: 0.3 }); run(r.phys, 1); const afterResp = cr.air.psi, reqResp = cr.controls.air;
+  cr.respawn(cr.checkpointState(), 20, { damage: 0.3 }); run(r.phys, 1); const afterTow = cr.air.psi;
+  cr.reset(); const afterReset = cr.air.psi, reqReset = cr.controls.air, setReset = TYRE_KEYS.every(k => cr.tyre[k] === cr.tyreBase[k]);
+  check('checkpoint respawn + tow keep the pressure (and the request); reset = road pressure, request road, base set', afterResp === P[1] && reqResp === 1 && afterTow === P[1] && afterReset === P[0] && reqReset === 0 && setReset, `respawn ${afterResp} tow ${afterTow} reset ${afterReset}`);
+  // getState + determinism: the same input stream (air cycled while stopped and while moving) twice = the same state
+  const drive = () => { const o = mk(), c = o.car; shiftTo(c, 'L'); c.controls.range = 'L';
+    run(o.phys, 12, i => { const t = i * FIXED_DT; c.controls.air = t < 3 ? 1 : t < 7 ? 2 : 0; c.controls.brake = t < 2 || (t > 6 && t < 9) ? 1 : 0; c.controls.throttle = c.controls.brake ? 0 : 0.6; });
+    const st = c.getState(); return { hash: o.phys.hash(), x: st.x, psi: st.air.psi, k: st.air.k, fuel: st.fuel, want: st.air.want }; };
+  const d1 = drive(), d2 = drive();
+  check('getState().air = {psi, k, flow, wait, want}; replayed input (air changed stopped and moving) = identical hash, x, pressure, fuel', d1.hash === d2.hash && d1.x === d2.x && d1.psi === d2.psi && d1.fuel === d2.fuel && d1.want === 0 && d1.psi > P[2] && d1.psi < P[0], `psi ${n2(d1.psi)} x ${n2(d1.x)} hash ${d1.hash}`);
+  // input action layer: tap on the 'air' control / key P fire the 'air' action
+  const act = AC.createActions(); let n = 0; act.on('air', () => n++); act.press('air'); act.release('air'); act.key('KeyP', false, true);
+  check("action layer: the 'air' control tap and key P each fire 'air' once", n === 2 && AC.ACTIONS.includes('air'), `${n}`);
+  const lk = new LX.ControlLocks({ locked: ['air'] }), cc = { air: 2 }; lk.enforce(cc);
+  check("level control lock 'air': the request is forced back to road", cc.air === 0 && LX.LOCKABLE.includes('air'), `${cc.air}`);
+});
+
+test('x1 air soft ground: aired down the rig climbs clearly steeper mud, sand and gravel (tilt-table climb limit) and launches on slopes where road pressure slides back', ['terrain', 'full'], check => {
+  const rows = [], A3 = [0, 1, 2], bad = [];
+  const LIM = { mud: [2, 0.5], sand: [4, 1.5], gravel: [2, 0.8] };   // min gain of the climb limit (deg): [crawl, trail] vs road
+  for (const id of X1R) { const cfg = VEHICLES[id], tr = id === 'crawler01' || X1R.length === 1;   // trail: one rig (the blend is linear in k)
+    for (const surf of ['mud', 'sand', 'gravel']) {
+      const c = A3.map(a => a === 1 && !tr ? NaN : noJitter(() => X1A.climb(cfg, surf, a, Math.atan(X1S[surf].mu - X1S[surf].rr) * 180 / Math.PI - 6)));
+      rows.push(`${id} ${surf} climb ${c.map(n2).join(' / ')}°`);
+      if (!(c[2] - c[0] >= LIM[surf][0] && (!tr || (c[1] - c[0] >= LIM[surf][1] && c[2] > c[1])))) bad.push(`${id} ${surf} ${c.map(n2).join(' / ')}`);
+    }
+    const m = A3.map(a => X1A.launch(cfg, 'mud', 10, a)), sd = A3.map(a => X1A.launch(cfg, 'sand', 24, a));
+    rows.push(`${id} mud 10° launch ${m.map(n2).join(' / ')} m, sand 24° launch ${sd.map(n2).join(' / ')} m`);
+    if (!(m[0] < 0 && m[2] > 0.5 && m[2] - m[0] > 2.5 && m[1] > m[0])) bad.push(`${id} mud launch ${m.map(n2).join(' / ')}`);
+    if (!(sd[0] < 0 && sd[2] > 5 && sd[1] > sd[0])) bad.push(`${id} sand launch ${sd.map(n2).join(' / ')}`);
+  }
+  check('every rig, road / crawl (trail: Jeep): climb limit gain crawl >= mud 2°, sand 4°, gravel 2° (trail >= 0.5 / 1.5 / 0.8°); floored launch in 5 s: 10° mud road slides back, crawl > 0.5 m up (> 2.5 m better than road); 24° sand road slides back, crawl > 5 m; trail in between', !bad.length, bad.join('; ') || 'all');
+  check.report('air soft', rows.join(' | '));
+});
+
+test('x1 air rock: aired down gives a small gain on rock (braked tilt-table hold +0.8..1.8°, climb limit up, standing-start step a little taller) and still climbs 45° rock', ['terrain', 'full'], check => {
+  const rows = [], bad = []; let sum = 0;
+  for (const id of X1R) { const cfg = VEHICLES[id], R = cfg.wheels.radius;
+    const c = [0, 2].map(a => noJitter(() => X1A.climb(cfg, 'rock', a, 44))), sl = [0, 1, 2].map(a => noJitter(() => X1A.slide(cfg, 'rock', a, 46)));
+    const tall = a => { let best = 0; for (let h = 0.70; h < 1.001; h += 0.02) { if (noJitter(() => X1A.stepStand(cfg, a, h))) best = h; else break; } return best; };   // up to the first miss
+    const s0 = tall(0), s2 = tall(2), r45 = X1A.rock45(cfg, 2, true), z = a => { const o = make(flat('rock'), { x: 0, y: 0 }, cfg); o.car.controls.brake = 1; run(o.phys, 1); o.car.setAir(a); run(o.phys, 2); return o.car.getState().y; };
+    const drop = (z(0) - z(2)) * 1000; sum += s2 - s0;
+    rows.push(`${id} rock hold ${sl.map(n2).join(' / ')}°, climb limit ${c.map(n2).join(' / ')}°, standing step ${n2(s0)} -> ${n2(s2)} R, 45° at crawl ${n2(r45.d)} m, ride height -${drop.toFixed(0)} mm`);
+    const tips = rigReport(cfg).flipBack < Math.atan(1.25 * X1S.rock.mu * (cfg.wheels.grip ?? 1)) * 180 / Math.PI + 3;   // tips over backwards before the tyres slide: no grip reading
+    if (!tips && !(sl[2] - sl[0] >= 0.8 && sl[2] - sl[0] <= 1.8 && sl[1] > sl[0] && sl[1] < sl[2])) bad.push(`${id} hold ${sl.map(n2).join(' / ')}`);
+    if (!(c[1] >= c[0] + 0.3)) bad.push(`${id} climb ${c.map(n2).join(' / ')}`);
+    if (!(s2 >= s0 - 1e-9)) bad.push(`${id} step ${n2(s0)} -> ${n2(s2)}`);
+    if (!(r45.d > 3)) bad.push(`${id} 45° ${n2(r45.d)} m`);
+    if (!(drop > 5 && drop < 25)) bad.push(`${id} ride height ${drop.toFixed(1)} mm`);
+  }
+  check('every rig: braked tilt-table slide angle on rock crawl - road 0.8..1.8° (theory +1.2°: grip x 1.045; not for a rig that tips over backwards first), trail in between; driving climb limit (L- 4WD lockers, feathered) crawl >= road + 0.3°; tallest standing-start step (rear drive, feathered) crawl >= road; 45° rock at crawl > 3 m in 12 s; the softer carcass sits 5..25 mm lower', !bad.length, bad.join('; ') || 'all');
+  check('standing-start step: summed over the rigs the tallest step is higher aired down (>= +0.04 R in total)', sum >= 0.02 * Math.min(2, X1R.length) - 1e-9, `+${n2(sum)} R over ${X1R.length} rigs`);
+  check.report('air rock', rows.join(' | '));
+});
+
+test('x1 air hard pack: aired down costs on firm dirt: coast-down distance, L+ top speed (rolling radius -2..4 %), fuel per 100 m', ['terrain', 'full'], check => {
+  const rows = [], bad = [];
+  for (const id of X1R) { const h = [0, 1, 2].map(a => X1A.hard(VEHICLES[id], a));
+    rows.push(`${id} dirt coast ${h.map(x => n2(x.coast)).join(' / ')} m, L+ top ${h.map(x => n2(x.top)).join(' / ')} km/h, fuel ${h.map(x => (x.fuel * 100).toFixed(3)).join(' / ')} %/100 m`);
+    const sp = 1 - h[2].top / h[0].top;
+    if (!(h[2].coast < 0.6 * h[0].coast && h[1].coast < 0.85 * h[0].coast && h[1].coast > h[2].coast)) bad.push(`${id} coast ${h.map(x => n2(x.coast)).join(' / ')}`);
+    if (!(sp >= 0.02 && sp <= 0.04 && h[1].top < h[0].top)) bad.push(`${id} top ${h.map(x => n2(x.top)).join(' / ')}`);
+    if (!(h[2].fuel > 1.1 * h[0].fuel && h[1].fuel > 1.01 * h[0].fuel && h[2].fuel > h[1].fuel)) bad.push(`${id} fuel ${h.map(x => (x.fuel * 100).toFixed(3)).join(' / ')}`);
+  }
+  check('every rig on flat dirt: coast from 5 m/s crawl < 60 % (trail < 85 %) of road; L+ top speed 2..4 % lower at crawl; fuel per 100 m at 20 km/h crawl > +10 %, trail > +1 %', !bad.length, bad.join('; ') || 'all');
+  check.report('air hard pack', rows.join(' | '));
+});
+
 test('x1 ramp angle vs theory (W2): on a tilt table the parked rig lifts its front wheels at atan(CoM-to-rear-patch / CoM height) (lift-off suspension pose) within 5 %', ['suspension', 'full'], check => noJitter(() => {
   const rows = [], g = 9.81;
   for (const id of X1R) {

@@ -7,7 +7,7 @@
 //             others and a run on the level always uses an allowed rig. No key / no known id = every rig.
 
 /** Lockable control ids (level `controls`). H / N / R are never lockable. */
-export const LOCKABLE = ['4wd', 'lockR', 'lockF', 'winch', 'L-', 'L', 'L+'];
+export const LOCKABLE = ['4wd', 'lockR', 'lockF', 'winch', 'L-', 'L', 'L+', 'air'];
 /** Lockable ids that are H-gate slots (the HUD shifter dims them, the knob can't enter them). */
 export const GATE_LOCKS = ['L-', 'L', 'L+'];
 
@@ -74,6 +74,7 @@ export class ControlLocks {
     if (L.has('lockF') && c.lockF) { c.lockF = false; ch = true; }
     if (L.has('lockR') && c.lockR) { c.lockR = false; ch = true; }
     if (L.has('winch') && c.winch) { c.winch = 0; ch = true; }
+    if (L.has('air') && c.air) { c.air = 0; ch = true; }                // tyre pressure stays at road
     if (c.gate != null && L.has(c.gate)) { c.gate = 'H'; ch = true; }
     if (c.range != null && L.has(c.range)) { c.range = 'H'; ch = true; }
     return ch;

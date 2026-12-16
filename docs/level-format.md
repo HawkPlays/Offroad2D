@@ -26,7 +26,7 @@ New level = one JSON in `levels/` + a `content.json` entry mirrored in `engine/m
 ## Level-system keys (`engine/levelx.js`, all optional)
 A level without them behaves exactly as before.
 - `rigs ["c01", …]` (vehicle ids or `cNN` = crawlerNN; `allowedRigs`/`pickRig`): start screen dims the other trucks (`menu.setRigs`, `.card.off`, glue `applyRigs`); `launch()` swaps a disallowed truck for the first allowed. Content crawls run only the allowed rigs.
-- `controls {locked: [ids], unlocks: [{x, ctrl: id | [ids]}]}` (ids `4wd lockR lockF winch L- L L+`; H/N/R never lock) → `ControlLocks(def, done)`:
+- `controls {locked: [ids], unlocks: [{x, ctrl: id | [ids]}]}` (ids `4wd lockR lockF winch L- L L+ air`; H/N/R never lock) → `ControlLocks(def, done)`:
   - `update(x)` unlocks the first frame the truck CENTRE x ≥ unlock x; permanent for the run (`restore()` only unlocks).
   - `enforce(controls)` forces locked ones off (4WD/lockers false, winch 0, locked gate/range → H). `gateOk(slot)`.
   - HUD: `hud.setLocked(ids)` / `hud.unlock(ids)` (ui.md).

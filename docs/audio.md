@@ -4,6 +4,7 @@
 - `sfx/engine` (engine takes, crank, cooldown), `sfx/vehicle` (gears, suspension, metal, axle, winch), `sfx/terrain` (tyre rolls, mud, water, boulder, pebble rattles), `sfx/ambient` (birds, wind), `sfx/engine/loops` (pre-cut steady engine loops, see Engine loops), `sfx/ui` (fail / finish jingles). `SFX` / `ENGINE_PROFILES` paths are relative to `sfx/`. New mp3 / ogg go into the right subfolder.
 
 ## API
+- Tyre air (`tyreAir`, synth, world bus): deflating = band-passed noise hiss (`AIR_HISS`; level and pitch fall with the pressure) + a valve click at the end; compressor = low-passed saw + octave + rattle noise (`AIR_PUMP`; slows as pressure builds), relay click at the start, unloader "pssht" at the target.
 - `createAudio({context?})` → `{preload(id, cfg), unlock(), update(v, dt, cfg.engine), setVehicle(id, cfg), reset(), setMuted, setVolumes({master, engine, world, ui}), jingle('fail'|'finish', userMute), stageFade(k), handoff(s), horn(on, cut?), impact(f), shift(kind, e), steerClick, setEngineOpts, samples, voices, destroy}`.
 - `preload` runs at page load without a gesture: suspended context + samples + that truck's engine files decoded. `unlock()` on the first gesture (`window.OffroadNativeAudio.createContext()` if present).
 - Buses `busEng` / `busWorld` / `busUi` × `vol.master`; impacts go through `g.impBus` (compressor −14 dB, 10:1, 2 ms) into the world bus. Jingles play on their own path behind result panels.

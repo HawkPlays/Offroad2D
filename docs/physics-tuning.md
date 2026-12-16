@@ -47,7 +47,7 @@
 ## Soft terrain and ruts (`RUT`, `TUNING.dig`)
 - Mud preset "deep" = surface `deepmud` {mu 0.26, rr 0.08, dig 2, split 0.95, drag 0.3, rrSink 0}: `split` = near lane (+z) mu × (1 − split·z/laneZ) (far side grippy: open diffs spin the near tyre away); `drag` = a sunk tyre bulldozes (drag × load × sink/r on the hub, not the spin); `rrSink` per-surface override of `dig.rrSink` (0: the sink drag no longer brakes a spinning tyre = no free open-diff torque). Stopped in it: 2WD / open diffs stuck, 4WD + both lockers reverse out in ~4–5 s (even dug in), momentum in L / L+ passes (test 'deep mud'). Stock `mud` unchanged.
 - Surface `dig` (`/mud|bog/` 1, `/clay/` 0.6) → per-run rut grid `d[i·nz + lane]` (TRAIL.nz lanes, soft flats resampled at `TRAIL.res`).
-- Slip > `RUT.slip` 0.8 digs the lanes under that tyre: `kDig` 0.025 × excess slip × lane dig × load share, ≤ `maxRate` 0.3 m/s; ≤ `maxDepth` 0.35, walls ≤ `wall`, fades at grade `bank`.
+- Slip > `RUT.slip` 0.8 digs the lanes under that tyre: `kDig` 0.025 × excess slip × lane dig × load share × the tyre set's `dig` (aired down: 0.55, flotation), ≤ `maxRate` 0.3 m/s; ≤ `maxDepth` 0.35, walls ≤ `wall`, fades at grade `bank`.
 - Rolling resistance ×(1 + 6·sink/r) from `rutDepthAt` under the tyre. Drag sink follows the rut at once, recovers at `dig.recover` 0.05 m/s only when patch slip < 0.8 m/s.
 - `kDig` stays 0.025 (user): raising it LOWERS the H/L- dig ratio (L- digs linearly, H saturates); below ~0.024 the tethered mud test digs too little.
 

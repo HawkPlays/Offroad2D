@@ -13,7 +13,7 @@ import { TUNING } from './tuning.js';
 const G = 9.81, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 /** Tyre-set numbers (blend linearly): TUNING.tyre keys + the wheel spin inertia. */
-export const TYRE_KEYS = ['mu', 'peakSlip', 'spinFloor', 'crr', 'crrSoft', 'relax', 'inertia'];
+export const TYRE_KEYS = ['mu', 'peakSlip', 'spinFloor', 'crr', 'crrSoft', 'relax', 'inertia', 'airGain', 'roll', 'dig', 'stiff', 'deflMax'];
 /** Full runtime tyre set from a (partial) tyre block, on top of `base` (default TUNING.tyre): every TYRE_KEYS number present. */
 export function tyreSet(t = {}, base = TUNING.tyre) {
   const o = {};
@@ -24,6 +24,18 @@ export function tyreSet(t = {}, base = TUNING.tyre) {
 export function blendTyre(a, b, k, out = {}) {
   for (const key of TYRE_KEYS) out[key] = a[key] + (b[key] - a[key]) * k;
   return out;
+}
+
+/** The crawl-pressure tyre set of a base set (TUNING.air mul / add; a rig's own `tuning.air` overrides): key x mul + add. */
+export function airedTyre(base, A = TUNING.air) {
+  const o = {};
+  for (const k of TYRE_KEYS) o[k] = base[k] * (A.mul[k] ?? 1) + (A.add[k] ?? 0);
+  return o;
+}
+/** Share 0..1 of the road -> crawl tyre deflection at a pressure: deflection ~ 1 / (psi + carcass). Road 0, crawl 1. */
+export function airK(psi, A = TUNING.air) {
+  const d = p => 1 / (p + A.carcass), d0 = d(A.psi[0]), d1 = d(A.psi[A.psi.length - 1]);
+  return clamp((d(psi) - d0) / (d1 - d0), 0, 1);
 }
 
 /** bumpStopLength (m) whose round trip 1 − len / T gives exactly `at` (the share of travel the stop engages at). */
@@ -68,6 +80,7 @@ export function resolveRig(cfg) {
   cfg.axles = cfg.axles.map((ax, i) => ({ ...ax, suspension: t.axles[i] }));
   cfg.engine = { ...cfg.engine, ...t.engine };
   cfg.drivetrain = t.drivetrain;
+  if (t.air) cfg.air = { ...TUNING.air, ...t.air };                  // per-rig air presets / crawl set (default TUNING.air)
   cfg._rig = true;
   return cfg;
 }

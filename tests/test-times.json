@@ -63,5 +63,9 @@
  "transfer case: 4WD climbs a slippery 20° slope (feathered L-), 2WD (rear) cannot": 9.4,
  "winch slack take-up: slack reels ~3x the loaded speed, eases down with no shock load; re-attaching is not a faster tighten": 1.2,
  "winch wall: Jeep 30 kN (others x1.25) climbs a 55° x 1.8 m wall on the rope alone in 20-40 s; gas helps (no snap from gas); a rope off the heading pulls x cos (slower, no snap); only a shock load snaps it; > maxLength never hooks": 20.8,
- "winch: range limit, pull, tension limit, breakage": 4.9
+ "winch: range limit, pull, tension limit, breakage": 4.9,
+ "x1 air rules: road -> crawl takes 4 s, crawl -> road 8 s, only while stopped, up only with the engine running; trail = 0.405 of the crawl deflection; back at road the tyre set is the base set; pressure survives a checkpoint respawn / tow, a reset starts at road; replay-identical": 17,
+ "x1 air soft ground: aired down the rig climbs clearly steeper mud, sand and gravel (tilt-table climb limit) and launches on slopes where road pressure slides back": 177,
+ "x1 air rock: aired down gives a small gain on rock (braked tilt-table hold +0.8..1.8°, climb limit up, standing-start step a little taller) and still climbs 45° rock": 135,
+ "x1 air hard pack: aired down costs on firm dirt: coast-down distance, L+ top speed (rolling radius -2..4 %), fuel per 100 m": 112
 }

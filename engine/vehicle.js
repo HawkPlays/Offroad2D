@@ -7,7 +7,7 @@
 import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
 import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope, ropeEndZ } from './trail.js';
 import { TUNING, kmh, hardGround } from './tuning.js';
-import { resolveRig, tyreSet, TYRE_KEYS } from './rig.js';
+import { resolveRig, tyreSet, TYRE_KEYS, blendTyre, airedTyre, airK } from './rig.js';
 
 const Vec2 = planck.Vec2;
 const DIR = -1;                 // forward (+x) rolling == negative angular velocity
@@ -354,6 +354,11 @@ export class Vehicle {
     // runtime tyre set (peak mu, peak slip, spin floor, Crr, relaxation length, wheel inertia): every wheel's tire.set points at
     // this one object, so setTyre (swap / blend, e.g. air-down) takes effect on the next sub-step
     this.tyre = tyreSet(wc); this.tyreBase = tyreSet(wc);
+    // tyre air (TUNING.air, _airStep): sim state. psi = the pressure now, k = share of the road -> crawl deflection (0 = road: the
+    // tyre set IS the base set), flow -1 letting air out / +1 compressor / 0, wait = why a requested change is not moving
+    // ('move' | 'engine' | null). The crawl set is the rig's base set x TUNING.air mul + add.
+    this.airCfg = cfg.air || TUNING.air; this.tyreAired = airedTyre(this.tyreBase, this.airCfg); this._tyreMix = {};
+    this.air = { psi: this.airCfg.psi[0], k: 0, flow: 0, wait: null };
     this._zs = { lo: 0, hi: 0 };      // chassis z span (partial-log contacts; set in _lateralSync: z ± the drawn chassis half-width)
     // yawed chassis: its z span at world x (the nose of a truck angled away from a boulder misses it); one reused object
     const zAt = { zs: { lo: 0, hi: 0 } };
@@ -467,9 +472,37 @@ export class Vehicle {
   /** Swap the runtime tyre set (any TYRE_KEYS subset; e.g. blendTyre(car.tyreBase, aired, k)). Deterministic: call it from the
    *  sim side (controls / actions), not from render code. */
   setTyre(set) {
-    const t = this.tyre, i0 = t.inertia;
+    const t = this.tyre, i0 = t.inertia, s0 = t.stiff, d0 = t.deflMax;
     for (const k of TYRE_KEYS) if (set[k] != null) t[k] = set[k];
+    if (t.stiff !== s0 || t.deflMax !== d0) for (const w of this.wheels) {   // carcass: spring rate, damping (same zeta), soft range
+      w.tire.kt = w.info.kt * t.stiff; w.tire.ct = w.info.ct * Math.sqrt(t.stiff); w.tire.tMax = w.info.tMax * t.deflMax;
+    }
     if (t.inertia !== i0) for (const w of this.wheels) w.body.setMassData({ mass: w.info.mu, center: Vec2(0, 0), I: t.inertia });
+  }
+
+  /** Tyre air, once per step (TUNING.air): the pressure moves toward the requested preset (controls.air) only while the rig is
+   *  stopped (chassis + every tread), and up only with the engine running (compressor). Any pressure in between is a valid
+   *  state: driving off just stops the change, it carries on at the next stop. The tyre set follows the pressure. */
+  _airStep(dt) {
+    const A = this.airCfg, a = this.air, P = A.psi, n = P.length - 1, want = P[clamp(this.controls.air | 0, 0, n)];
+    a.flow = 0; a.wait = null;
+    if (a.psi === want) return;
+    const R = this.cfg.wheels.radius, v = this.chassis.getLinearVelocity(), wc = this.chassis.getAngularVelocity();
+    let still = v.x * v.x + v.y * v.y < A.vStop * A.vStop && !this.falling && !this.tip;
+    if (still) for (const w of this.wheels) if (Math.abs(w.body.getAngularVelocity() - wc) * R >= A.wStop) { still = false; break; }
+    if (!still) { a.wait = 'move'; return; }
+    const span = P[0] - P[n];
+    if (want < a.psi) { a.psi = Math.max(want, a.psi - span / A.downS * dt); a.flow = -1; }
+    else if (!this.engineRunning()) { a.wait = 'engine'; return; }
+    else { a.psi = Math.min(want, a.psi + span / A.upS * dt); a.flow = 1; }
+    a.k = airK(a.psi, A);
+    this.setTyre(a.k > 0 ? blendTyre(this.tyreBase, this.tyreAired, a.k, this._tyreMix) : this.tyreBase);
+  }
+  /** Jump to a pressure preset at once (tests, tools): 0 road | 1 trail | 2 crawl. Sets the request (controls.air) too. */
+  setAir(i) {
+    const A = this.airCfg, a = this.air; i = clamp(i | 0, 0, A.psi.length - 1);
+    this.controls.air = i; a.psi = A.psi[i]; a.k = airK(a.psi, A); a.flow = 0; a.wait = null;
+    this.setTyre(a.k > 0 ? blendTyre(this.tyreBase, this.tyreAired, a.k, this._tyreMix) : this.tyreBase);
   }
 
   _placeWheels() {
@@ -488,6 +521,7 @@ export class Vehicle {
   reset(x = this.spawn.x, y = this.spawn.y, angle = this.spawn.angle, z = this.spawn.z) {
     this.repair();
     this.resetControls();
+    if (this.air && this.air.psi !== this.airCfg.psi[0]) this.setAir(0);   // a restart = road pressure (a checkpoint respawn / tow keeps it)
     this.z = clamp(z, -TRAIL.half, TRAIL.half);
     this._teleport(x, y, angle);
     this._edgeClear(); this._grace = 0;
@@ -495,7 +529,7 @@ export class Vehicle {
 
   /** Fresh driver inputs: pedals off, 2WD, range H, lockers open; also clears the applied driveline state (no carried-over shift). */
   resetControls() {
-    this.controls = { throttle: 0, brake: 0, reverse: false, fourWD: false, lockF: false, lockR: false, low: false, range: 'H', winch: 0, steer: 0, ignition: 0 };
+    this.controls = { throttle: 0, brake: 0, reverse: false, fourWD: false, lockF: false, lockR: false, low: false, range: 'H', winch: 0, steer: 0, ignition: 0, air: 0 };   // air: tyre pressure preset 0 road | 1 trail | 2 crawl
     this._key = 0;                                   // last seen controls.ignition (each change = one key turn)
     if (this.driveline) { this.driveline.fourWD = false; this.driveline.lockF = false; this.driveline.lockR = false; }
     this._range = 'H'; this.pendingRange = null;     // committed transfer-case range + a shift waiting for its gate (speed / gas)
@@ -1185,7 +1219,7 @@ export class Vehicle {
   gearScale(low = this.range()) {
     const d = this.cfg.drivetrain, hi = d.highRatio * d.efficiency * (d.highTorque ?? 1);
     const g = this.gears[low === true ? 'L' : low || 'H'] || this.gears.H;
-    return g.torque * hi * (g === this.gears.H ? 1 : (d.torqueScale ?? 1));   // per-truck torqueScale: Low gears + R only
+    return g.torque * hi * (g === this.gears.H ? 1 : (d.torqueScale ?? 1)) / this.tyre.roll;   // per-truck torqueScale: Low gears + R only; aired down: a smaller rolling radius = more wheel torque
   }
 
   /** Committed range 'H' | 'L+' | 'L' | 'L-' (R runs on 'L'; a request outside its shift gate sits in pendingRange). */
@@ -1239,7 +1273,7 @@ export class Vehicle {
     const d = this.cfg.drivetrain, e = this.cfg.engine, G = this.gears;
     if (key === 'N') key = this._range;
     const g = G[key] || G.H, src = g.ratioOf ? G[g.ratioOf] : g;
-    const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.vCapKmh);
+    const capRatio = e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(src.vCapKmh) / this.tyre.roll;   // aired down: smaller rolling radius, the gear tops out lower
     return key === 'H' ? Math.max(d.highRatio, capRatio) : capRatio;
   }
 
@@ -1256,6 +1290,7 @@ export class Vehicle {
     const { cfg, controls: c, driveline: dl } = this, e = cfg.engine, T = TUNING;
     const pedal = clamp(c.throttle || 0, 0, 1), brk = clamp(c.brake || 0, 0, 1);
 
+    this._airStep(dt);                                               // tyre pressure -> tyre set (before anything reads it)
     // pedals: gas drives in the selected direction (controls.reverse, or the H-gate slot: R), brake always brakes / holds
     this._shift(pedal);
     this.neutral = c.gate != null && this._gate === 'N';
@@ -1434,13 +1469,15 @@ export class Vehicle {
     const VA = T.variance;
     for (let wi = 0; wi < 4; wi++) {
       const w = this.wheels[wi], recs = w.body.getUserData().contacts;
-      w.tire.grip = this.tyre.mu * (1 + VA.muJitter * valueNoise(w.body.getPosition().x / VA.muWave, 7.3 * wi + 0.5));   // ±5 % per-wheel grip jitter
       let imp = 0, rr = 0, surf = null;
       for (let i = 0; i < recs.length; i++) {
         imp += recs[i].impulse;
         const sr = recs[i].rr;
         if (sr >= rr) { rr = sr; surf = recs[i].surface; }
       }
+      // aired down: peak grip x (1 + the tyre's airGain x the ground's `air` share); road pressure: x 1
+      const ag = this.tyre.airGain, gA = ag > 0 ? 1 + ag * ((surf ? this.phys.surface(surf).air : null) ?? 0.3) : 1;
+      w.tire.grip = this.tyre.mu * gA * (1 + VA.muJitter * valueNoise(w.body.getPosition().x / VA.muWave, 7.3 * wi + 0.5));   // ±5 % per-wheel grip jitter
       w.load = imp / dt;
       w.surface = surf;
       if (surf) {
@@ -1857,7 +1894,7 @@ export class Vehicle {
     for (const wh of this.wheels) spin = Math.max(spin, Math.abs(DIR * (wh.body.getAngularVelocity() - w) * R - v));
     const reel = this.winch && this.winch.attached && this.controls.winch ? 0.35 : 1;   // the drum does the pulling: tyres only paddle
     const kr = (this.gears[this.gearKey()] || {}).revFuel ?? 1;   // Low / R redline at the cap: rev term scaled per gear
-    const idle = thr <= 0.001 && this.rpm > e.idleRpm * 1.05 ? 0 : F.idle;   // off the gas above idle rpm: overrun fuel cut
+    const idle = (thr <= 0.001 && this.rpm > e.idleRpm * 1.05 ? 0 : F.idle) * (this.air.flow > 0 ? this.airCfg.idleFuel : 1);   // off the gas above idle rpm: overrun fuel cut; the compressor loads the idle
     const before = hc.fuel;
     hc.fuel = Math.max(0, hc.fuel - (idle + F.rev * kr * r * r * thr + F.spin * reel * Math.min(spin / F.spinRef, 1) * thr) * k4 * dt / F.tank);
     this.fuelUsed += before - hc.fuel;
@@ -2000,6 +2037,7 @@ export class Vehicle {
     const dl = this.driveline;                                       // engaged: 4WD (gate / xfer heat), lockers (F needs 4WD, auto-out)
     st.fourWDOn = dl.fourWD; st.fourWDPending = this.fourWDPending; st.lockFOn = dl.lockF; st.lockROn = dl.lockR; st.lockAuto = this.lockAuto;
     const gk = this.gearKey(), gc = this.gears[gk] || this.gears.H;
+    { const a = this.air, o = st.air || (st.air = {}); o.psi = a.psi; o.k = a.k; o.flow = a.flow; o.wait = a.wait; o.want = clamp(c.air | 0, 0, this.airCfg.psi.length - 1); }
     st.gearKey = gk; st.vCap = kmh(gc.vCapKmh); st.sputter = !!this.sputter;
     st.throttle = this._thr; st.pedal = c.throttle; st.brake = c.brake;
     st.upsideDown = Math.cos(st.angle) < 0;

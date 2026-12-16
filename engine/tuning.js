@@ -286,7 +286,26 @@ export const TUNING = {
   //   mu         peak grip multiplier (x surface mu)          peakSlip   slip ratio of the grip peak
   //   spinFloor  grip left at full spin, share of the peak    relax      relaxation length (m of slip distance grip needs to follow)
   //   crr / crrSoft  rolling-resistance multiplier on hard / soft ground (x surface rr); wheel `inertia` comes from the rig
-  tyre: { mu: 1, peakSlip: 0.15, spinFloor: 0.7, crr: 1, crrSoft: 1, relax: 0.01 },
+  //   airGain    extra peak grip of an aired-down tyre: x (1 + airGain x the surface's `air` share); 0 at road pressure
+  //   roll       effective rolling radius / the physics radius (gearing: wheel torque / roll, gear speed caps x roll)
+  //   dig        rut digging rate multiplier (flotation: a longer footprint carries the load at a lower ground pressure)
+  //   stiff / deflMax  tyre spring rate / soft deflection range multipliers (x the axle's tyre spring kt, x tireMax): a softer
+  //              carcass squats more and wraps further over an edge before it is rigid
+  tyre: { mu: 1, peakSlip: 0.15, spinFloor: 0.7, crr: 1, crrSoft: 1, relax: 0.01, airGain: 0, roll: 1, dig: 1, stiff: 1, deflMax: 1 },
+
+  // -- tyre air (step 6b, docs/tyres.md "Air"): three presets, both axles together. The pressure is sim state (Vehicle.air.psi);
+  //   it moves toward the requested preset (controls.air 0 road | 1 trail | 2 crawl) only while the rig is stopped, and up only
+  //   with the engine running (onboard compressor). The tyre set = blendTyre(rig base set, crawl set, k), k = the share of the
+  //   road -> crawl DEFLECTION, deflection ~ 1 / (psi + carcass): trail (18 psi) = 0.405.
+  //   psi        road / trail / crawl (35-37" light-truck tyre: street 30-35, trail 15-20, crawl 8-12 without beadlocks)
+  //   carcass    carcass stiffness as psi (a flat tyre still carries some load)
+  //   downS / upS  s for the full road <-> crawl range (deflators / stock compressor; a faster compressor = a later upgrade)
+  //   vStop / wStop  "stopped": chassis below vStop m/s and every tread below wStop m/s (a spinning stuck tyre is not stopped)
+  //   mul / add  the crawl set from the rig's base set (key x mul + add). Why each number: docs/tyres.md
+  //   minPsi     step 8 hook (bead unseat / rim damage below it): not used yet
+  air: { psi: [32, 18, 10], carcass: 4, downS: 4, upS: 8, vStop: 0.15, wStop: 0.3, minPsi: 10,
+    mul: { peakSlip: 1.4, crr: 2.0, crrSoft: 0.7, relax: 2, roll: 0.98, dig: 0.55, stiff: 0.8, deflMax: 1.25 }, add: { airGain: 0.3, spinFloor: 0.08 },
+    idleFuel: 1.6 },   // compressor running: idle fuel x this (belt-driven load)
 
   // -- traction (per tyre, physics preSolve): planck contact friction = surface mu x tyre mu x bite ---------------------------
   //   slip ratio  λ = patch slip speed / max(|hub speed along the ground|, vMin), clamped to 0..1: at a standstill a turning
@@ -313,25 +332,28 @@ export const TUNING = {
   //              dry earth 0.68 / 0.65): dirt 1.1, clay / mud 1.05, gravel / scree / sand / river bed 1.0. docs/tyres.md
   //   spinFloor  grip left at full spin, share of mu (default: the tyre's 0.70). Mud / clay 0.55: a spun tyre smears the top
   //              layer to its remoulded strength
+  //   air        share of the tyre's aired-down grip gain (tyre airGain) this ground gives: sand 1 (flotation), mud / clay 0.6,
+  //              gravel / scree / river bed 0.45, dirt 0.35, rock / wood 0.15 (rubber friction rises a little as the contact
+  //              pressure falls), ice 0.05. Default 0.3; a level's own name inherits it like hold. docs/tyres.md
   //   Optional per surface: dig, split, drag, rrSink (soft terrain, physics-tuning.md)
   surfaces: {
-    rock:      { mu: 1.05, rr: 0.015 },
-    boulder:   { mu: 1.05, rr: 0.015 },
-    gravel:    { mu: 0.72, rr: 0.045, hold: 1.0 },
-    scree:     { mu: 0.62, rr: 0.040, hold: 1.0 },
-    dirt:      { mu: 0.85, rr: 0.030, hold: 1.1 },
-    grassdirt: { mu: 0.78, rr: 0.040, hold: 1.1 },
-    clay:      { mu: 0.40, rr: 0.060, hold: 1.05, spinFloor: 0.55 },
-    mud:       { mu: 0.26, rr: 0.110, hold: 1.05, spinFloor: 0.55 },
-    sand:      { mu: 0.55, rr: 0.150, hold: 1.0 },
-    planks:    { mu: 0.40, rr: 0.020 },
-    logs:      { mu: 0.60, rr: 0.020 },
-    ford:      { mu: 0.55, rr: 0.070, hold: 1.0 },
-    ice:       { mu: 0.08, rr: 0.010 },
-    berm:      { mu: 0.72, rr: 0.085, dig: 0, hold: 1.0 },   // soft dirt trail-edge berms (TRAIL)
+    rock:      { mu: 1.05, rr: 0.015, air: 0.15 },
+    boulder:   { mu: 1.05, rr: 0.015, air: 0.15 },
+    gravel:    { mu: 0.72, rr: 0.045, hold: 1.0, air: 0.45 },
+    scree:     { mu: 0.62, rr: 0.040, hold: 1.0, air: 0.45 },
+    dirt:      { mu: 0.85, rr: 0.030, hold: 1.1, air: 0.35 },
+    grassdirt: { mu: 0.78, rr: 0.040, hold: 1.1, air: 0.35 },
+    clay:      { mu: 0.40, rr: 0.060, hold: 1.05, spinFloor: 0.55, air: 0.6 },
+    mud:       { mu: 0.26, rr: 0.110, hold: 1.05, spinFloor: 0.55, air: 0.6 },
+    sand:      { mu: 0.55, rr: 0.150, hold: 1.0, air: 1 },
+    planks:    { mu: 0.40, rr: 0.020, air: 0.15 },
+    logs:      { mu: 0.60, rr: 0.020, air: 0.15 },
+    ford:      { mu: 0.55, rr: 0.070, hold: 1.0, air: 0.45 },
+    ice:       { mu: 0.08, rr: 0.010, air: 0.05 },
+    berm:      { mu: 0.72, rr: 0.085, dig: 0, hold: 1.0, air: 0.45 },   // soft dirt trail-edge berms (TRAIL)
     // mud preset "deep": near lane softer (split), digs 2x, a sunk tyre bulldozes (drag x load x sink / r on the hub, rrSink 0):
     // stopped in it, 2WD or open diffs stay stuck; 4WD + both lockers reverse out; momentum in L / L+ carries through
-    deepmud:   { mu: 0.26, rr: 0.080, dig: 2, split: 0.95, drag: 0.3, rrSink: 0, hold: 1.05 },   // spin floor = the tyre's: a spun tyre digs down to firmer mud, its cost is the sink
+    deepmud:   { mu: 0.26, rr: 0.080, dig: 2, split: 0.95, drag: 0.3, rrSink: 0, hold: 1.05, air: 0.6 },   // spin floor = the tyre's: a spun tyre digs down to firmer mud, its cost is the sink
   },
 
   // -- mud digging: sink += kDig · max(0, s − slip0) · mudDepth · (load share) dt per rut cell under the tyre (physics RUT);
@@ -434,7 +456,8 @@ export const TUNING = {
       bump:  { refV: 3,   refI: 300, minK: 0.1, trauma: 0.42, dust: 7, snd: 'bump',  vib: 'thump', vibK: 0.9 },
       droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },
       rock:  { refV: 5,   refI: 100, minK: 0.1, trauma: 0.3,  dust: 5, snd: 'rock',  vib: 'thump', vibK: 0.6 } },
-    squash: { min: 0.09, max: 0.16, bulge: 0.8, tau: 0.05 },
+    squash: { min: 0.09, max: 0.16, bulge: 0.8, tau: 0.05, air: 0.6,   // air: canvas squash x (1 + air x the aired-down share k)
+      airWide: 0.1, airLong: 0.025 },   // GL: an aired-down tyre is drawn this much wider (sidewall bulge) / longer along the ground at crawl pressure
     //   body    render-only body motion applied to the drawn chassis (camera and physics untouched):
     //           rev tilt = engine torque reaction: roll ×(−1: near side up) revRollDeg · f, nose lift revPitchDeg · f, body lift revLift · f m, where
     //           f = clamp((Te / mass) / refNmPerKg, 0, fMax) (powerful light trucks rock more), 2nd-order spring at revHz / revZeta (a blip rocks it, ~1 overshoot);

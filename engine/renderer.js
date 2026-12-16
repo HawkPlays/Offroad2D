@@ -3894,7 +3894,7 @@ export class Renderer {
   _sqUpdate(v, dt) {
     const Q = TUNING.fx.squash, S = this._sqS || (this._sqS = new Float32Array(4)), st = (v.weightN || 0) / 4, k = 1 - Math.exp(-dt / Q.tau);
     for (let i = 0; i < v.wheels.length && i < 4; i++) {
-      const o = v.wheels[i]; S[i] += (squashTarget(o.load || 0, st, o.grounded, Q) - S[i]) * k; o.sq = S[i];
+      const o = v.wheels[i]; S[i] += (squashTarget(o.load || 0, st, o.grounded, Q) * (1 + Q.air * (v.air ? v.air.k : 0)) - S[i]) * k; o.sq = S[i];   // aired down: flatter, wider
     }
   }
   _kick(k, silent = false, cap = 1) { const F = this.feel; if (k > 0) { F.trauma = Math.min(cap, Math.max(F.trauma, k) + k * 0.25); if (!silent) try { this.onKick?.(k); } catch (_) { /* haptics optional */ } } }

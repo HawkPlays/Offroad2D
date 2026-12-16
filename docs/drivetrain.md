@@ -73,7 +73,7 @@ All numbers live in `engine/tuning.js` `TUNING` (see physics-tuning.md) or the t
 - Acceleration squat = drive reaction only (kept small).
 
 ## Vehicle API
-- Tyres: `tyre` (live set), `tyreBase`, `setTyre(set)` (tyres.md); wheel state `loose`, `bite`, `lam`.
+- Tyres: `tyre` (live set), `tyreBase`, `setTyre(set)`, air `air {psi, k, flow, wait}` / `setAir(i)` / `controls.air` (tyres.md); wheel state `loose`, `bite`, `lam`.
 - `Vehicle(phys, cfg, spawn{x,y,angle?,z?})`.
 - `controls {throttle, brake, reverse, fourWD, lockF, lockR, range, gate, winch, steer, ignition}`.
 - `ignition() startEngine() engineRunning() range() gearKey() pendingRange gearScale(range) resetControls() reset(x?,y?,angle?,z?) recover(lift?, heal?) checkpointState() respawn(snap, x)`.

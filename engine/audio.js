@@ -48,6 +48,8 @@ const SHIFT_COOL = 0.08;      // s between lever notches (rapid HUD taps stay cr
 const STRESS_COOL = { grind: 0.5, groan: 1.2, spring: 1.8, rev: 3.0, tick: 2.0 };   // s between stress one-shots
 const BROWN_MAKEUP = 3.0;     // brown noise carries little energy in the slip band; lift it to match pink
 const CREAK_GAIN = 2.0;       // the narrow creak bandpass passes only a sliver of the sawtooth
+const AIR_HISS = 0.6;         // tyre deflator hiss (band-passed pink noise) at road pressure; falls with the pressure
+const AIR_PUMP = 0.18;        // onboard compressor (low-passed saw: most of it is cut)
 
 // Tyre-slip voicing: bandpass centre sweeps lo -> hi (Hz) with slip; pink = bright scrub, brown = low wet hiss.
 const SLIP = {
@@ -700,8 +702,16 @@ export function createAudio(opts = {}) {
     const whineBP = filter('bandpass', 700, 6, whineGain);
     const whineOsc = osc('triangle', 700, 0, whineBP);
 
-    g = { master, limiter, stage, impBus, mix: bus, bus: busWorld, busEng, busWorld, busUi, pink, brown, engDuck, engLim, engDie, engGain, engSmp, engLP, oscA, oscB, sub, subGain, slipGain, slipBP, pinkMix, brownMix, creakGain, creakBP, creakOsc,
-          crankGain, crankOsc, whineGain, whineBP, whineOsc, sources: [oscA, oscB, sub, creakOsc, crankOsc, crankLfo, whineOsc, ...noiseSrc] };
+    // tyre air (TUNING.air): letting air out = valve hiss (noise through a high band, brighter and louder the fuller the tyre);
+    // the onboard compressor = a small piston pump (buzzy saw + its octave through a lowpass) with a little intake rattle
+    const airHiss = gain(0, busWorld), airHissBP = filter('bandpass', 5200, 0.8, airHiss);
+    const airHissSrc = loop(pink, filter('highpass', 2400, 0.7, airHissBP));
+    const airPump = gain(0, busWorld), airPumpLP = filter('lowpass', 560, 1.4, airPump);
+    const airPumpOsc = osc('sawtooth', 47, 0, airPumpLP), airPumpOsc2 = osc('square', 94, 7, gain(0.28, airPumpLP));
+    const airPumpSrc = loop(brown, gain(0.5, filter('bandpass', 1150, 1.2, airPump)));
+
+    g = { master, limiter, stage, impBus, airHiss, airHissBP, airPump, airPumpOsc, airPumpOsc2, mix: bus, bus: busWorld, busEng, busWorld, busUi, pink, brown, engDuck, engLim, engDie, engGain, engSmp, engLP, oscA, oscB, sub, subGain, slipGain, slipBP, pinkMix, brownMix, creakGain, creakBP, creakOsc,
+          crankGain, crankOsc, whineGain, whineBP, whineOsc, sources: [oscA, oscB, sub, creakOsc, crankOsc, crankLfo, whineOsc, airHissSrc, airPumpOsc, airPumpOsc2, airPumpSrc, ...noiseSrc] };
   }
 
   // ---- samples --------------------------------------------------------------------------------
@@ -1779,6 +1789,23 @@ export function createAudio(opts = {}) {
     g.creakGain.gain.setTargetAtTime(CREAK_GAIN * Math.pow(strain, 1.3) * st.creakA, t, 0.025);
   }
 
+  /** Tyre air (v.air = {k, flow}): hiss while air goes out (falls in level and pitch as the tyre empties), the compressor while it
+   *  goes in (the pump slows a little as the pressure builds), a relay clack when the pump starts, the unloader's "pssht" when it
+   *  stops at the pressure, a valve click when the deflators close. Silent when muted. */
+  function tyreAir(a, t, quiet) {
+    const fl = a && !quiet ? a.flow | 0 : 0, k = a ? a.k : 0;
+    g.airHiss.gain.setTargetAtTime(fl < 0 ? AIR_HISS * (0.4 + 0.6 * Math.sqrt(Math.max(0, 1 - k))) : 0, t, fl < 0 ? 0.04 : 0.07);
+    g.airPump.gain.setTargetAtTime(fl > 0 ? AIR_PUMP : 0, t, fl > 0 ? 0.06 : 0.04);
+    if (fl < 0) g.airHissBP.frequency.setTargetAtTime(3400 + 2800 * (1 - k), t, 0.1);
+    if (fl > 0) { const f = 42 + 7 * k; g.airPumpOsc.frequency.setTargetAtTime(f, t, 0.2); g.airPumpOsc2.frequency.setTargetAtTime(2 * f, t, 0.2); }
+    if (!quiet && a) {
+      if (fl > 0 && !(st.airFlow > 0)) click(0.35);
+      else if (st.airFlow > 0 && fl === 0 && !a.wait) noiseBurst(g.pink, t, 0.24, 1.1, [['highpass', 3200, 0.7]]);
+      else if (st.airFlow < 0 && fl === 0) click(0.15);
+    }
+    st.airFlow = fl;
+  }
+
   const api = {
     get ctx() { return ctx; },
     get muted() { return muted; },
@@ -1871,6 +1898,7 @@ export function createAudio(opts = {}) {
       tyres(v, t);
       via('busUi', () => shifts(v, dt, !muted));
       ambient(dt, t);
+      tyreAir(v.air, t, muted);
       if (muted) { for (const n in vox) if (!ENG_LOOPS.includes(n)) vox[n].g.gain.setTargetAtTime(0, t, 0.05); return; }   // one-shots not worth scheduling
       surfaces(v, t, dt);
       crunch2(v, t, dt);
@@ -1986,7 +2014,7 @@ export function createAudio(opts = {}) {
     reset() {
       for (const s of st.wheels) { s.c = null; s.peak = 0; s.vn = 0; s.cool = 0.15; }
       hitFx.busy = 0; voicer.reset();
-      st.len = null; st.pay = 0; st.bodyHit = true; st.bodyCool = 0.15;
+      st.len = null; st.pay = 0; st.bodyHit = true; st.bodyCool = 0.15; st.airFlow = 0;
       st.body = null; st.stalled = false; st.misfire = false; st.axle = [false, false];
       for (const q of sx.groan) if (q && q.src) { if (ctx) stopShot(q.src, ctx.currentTime); q.src = null; }
       if (sx.scrub && sx.scrub.src) { if (ctx) stopShot(sx.scrub.src, ctx.currentTime); sx.scrub.src = null; sx.scrub.l = 0; } sx.steer0 = null;
@@ -2007,7 +2035,7 @@ export function createAudio(opts = {}) {
       muted = m;
       if (!g) return;
       g.master.gain.setTargetAtTime(muted ? 0 : volume * vol.master, ctx.currentTime, 0.015);
-      if (muted) { g.creakGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02); g.crankGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02); api.reset(); hornOff(); }
+      if (muted) { g.airHiss.gain.setTargetAtTime(0, ctx.currentTime, 0.02); g.airPump.gain.setTargetAtTime(0, ctx.currentTime, 0.02); g.creakGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02); g.crankGain.gain.setTargetAtTime(0, ctx.currentTime, 0.02); api.reset(); hornOff(); }
       if (muted) for (const n in vox) vox[n].g.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
     },
     destroy() {

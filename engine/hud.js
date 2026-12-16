@@ -161,6 +161,7 @@ export function createHud(root, handlers = {}) {
   act.on('kit', () => handlers.onRecover?.());
   act.on('restart', () => { reset.classList.remove('on'); handlers.onRestart?.(); });
   act.on('tow', () => { tow.classList.remove('on'); handlers.onTow?.(); });
+  act.on('air', () => airStep());
   const reset = iconBtn(mk('btn small reset', '', zones.tl), 'reset', 'field repair (tap) · restart at checkpoint (hold)');
   const kitN = mk('kit-n', '', reset, 'span');                    // uses left (small number on the icon); 0 = icon dimmed, tap does nothing
   holdButton(reset, down => { if (down) act.press('reset'); else act.release('reset'); });
@@ -184,6 +185,22 @@ export function createHud(root, handlers = {}) {
   locks.innerHTML = '<span class="lk-body"></span><span class="lk-ax f"></span><span class="lk-ax r"></span>'
     + '<span class="lk-w wf fl"></span><span class="lk-w wf fr"></span><span class="lk-w wr rl"></span><span class="lk-w wr rr"></span>' + svg('padlock', 'lk-pad');
   function syncLocks() { locks.classList.toggle('lf', !!state.lockF); locks.classList.toggle('lr', !!state.lockR); locks.classList.toggle('on', !!(state.lockF || state.lockR)); }
+  // TYRE AIR: one slim button = a tyre seen head-on standing on the ground + three pips (3 lit = road, 2 = trail, 1 = crawl).
+  // Tap / key P = next preset (road -> trail -> crawl -> road), through the action layer ('air'). The request is state.air; the
+  // truck changes pressure only while stopped (up: engine running), so a request made on the move just waits (pips blink). The
+  // drawn tyre squats / bulges with the REAL pressure (update(): a transform); chevrons show air going out / in.
+  state.air = 0;
+  const air = els.air = mk('btn air', '', zones.bc);
+  air.setAttribute('aria-label', 'tyre pressure (tap: road, trail, crawl) · key P'); air.title = 'tyre pressure';
+  air.innerHTML = '<span class="air-pips"><i></i><i></i><i></i></span><span class="air-ty"></span><span class="air-gnd"></span><span class="air-fl"></span>' + svg('engine', 'air-key');
+  const syncAir = () => { air.dataset.a = String(state.air); air.classList.toggle('on', state.air > 0); };
+  function airStep() {
+    if (isLk('air') || paused) return;
+    state.air = (state.air + 1) % 3; syncAir(); buzz('toggle'); tutUsed('air');
+  }
+  on(air, 'pointerdown', e => { e.preventDefault(); act.fire('air'); });
+  const airTy = air.querySelector('.air-ty');
+  syncAir();
   let lockBlinkT = null;
   // cycle (r13: an F-only step): open -> R -> F -> F+R -> open; 2WD: open -> R -> (front blinks red) open
   const nofBlink = () => { locks.classList.remove('nof'); void locks.offsetWidth; locks.classList.add('nof'); clearTimeout(lockBlinkT); lockBlinkT = setTimeout(() => locks.classList.remove('nof'), 700); };
@@ -369,10 +386,11 @@ export function createHud(root, handlers = {}) {
   });
   for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) on(keyBtn, t, e => { if (e.pointerId === keyPid) keyUp(); });
   // level control locks -> DOM (dim classes) + state (a locked control that is engaged is forced off: safety at load)
-  const lockEls = id => id === '4wd' ? [els.fourWD] : id === 'winch' ? [els.winch] : id === 'lockF' || id === 'lockR' ? [locks] : [shifter];
+  const lockEls = id => id === '4wd' ? [els.fourWD] : id === 'winch' ? [els.winch] : id === 'air' ? [air] : id === 'lockF' || id === 'lockR' ? [locks] : [shifter];
   function syncLockUi() {
     els.fourWD.classList.toggle('locked', isLk('4wd'));
     els.winch.classList.toggle('locked', isLk('winch'));
+    air.classList.toggle('locked', isLk('air')); if (isLk('air') && state.air) { state.air = 0; syncAir(); }
     locks.classList.toggle('locked', isLk('lockF') && isLk('lockR'));
     locks.classList.toggle('lk-nf', isLk('lockF') && !isLk('lockR')); locks.classList.toggle('lk-nr', isLk('lockR') && !isLk('lockF'));
     for (const k of SLOTS) gateLbl[k].classList.toggle('locked', isLk(k));
@@ -387,6 +405,7 @@ export function createHud(root, handlers = {}) {
     state.ignition = 0; state.keyHeld = false; keyPid = null;
     for (const t of TOGGLES) { state[t.id] = false; els[t.id].classList.remove('on', 'pending', 'blink'); }
     state.lockF = state.lockR = false; syncLocks(); locks.classList.remove('nof');
+    state.air = 0; syncAir();                                    // a new run starts at road pressure (a checkpoint respawn / tow keeps it: setDrive)
     shifter.classList.remove('sync');
     for (const k of SLOTS) gateLbl[k].classList.remove('cur');
     committed = null;
@@ -1031,7 +1050,7 @@ export function createHud(root, handlers = {}) {
     if (e.code === 'KeyQ') stepRange(-1);
     if (e.code === 'KeyZ') stepRange(1);
     if (e.code === 'KeyK' || e.code === 'KeyI') turnKey();
-    if (e.code === 'KeyR' || e.code === 'KeyT') act.key(e.code, e.shiftKey, true);
+    if (e.code === 'KeyR' || e.code === 'KeyT' || e.code === 'KeyP') act.key(e.code, e.shiftKey, true);
     if (e.code === 'Enter' || e.code === 'NumpadEnter') playAgain();
     if (e.code === 'KeyN' && finishShown() && !finishEl.classList.contains('failed') && !fNext.classList.contains('dis')) { hideFinish(); handlers.onNext?.(); }
   });
@@ -1084,6 +1103,15 @@ export function createHud(root, handlers = {}) {
       // without 4WD (undriven axle); requested lockers that auto-disengaged at speed flash until they re-engage below ~18 km/h
       const p4 = !!v.fourWDPending; if (els.fourWD._p !== p4) { els.fourWD._p = p4; els.fourWD.classList.toggle('pend', p4); }
       const nf = !v.fourWDOn; if (locks._nf !== nf) { locks._nf = nf; locks.classList.toggle('no4', nf); }
+      // tyre air: the drawn tyre follows the real pressure; chevrons while air moves; pips blink while a request waits (moving /
+      // engine off: the key badge shows)
+      const va = v.air;
+      if (va) {
+        const kq = Math.round(va.k * 50), fl = va.flow | 0, wt = va.wait || '';
+        if (air._k !== kq) { air._k = kq; airTy.style.transform = `scale(${(1 + 0.24 * va.k).toFixed(3)}, ${(1 - 0.2 * va.k).toFixed(3)})`; }
+        if (air._f !== fl) { air._f = fl; air.classList.toggle('dn', fl < 0); air.classList.toggle('up', fl > 0); if (!fl && air._w === '' && wt === '') buzz('commit'); }
+        if (air._w !== wt) { air._w = wt; air.classList.toggle('wait', wt !== ''); air.classList.toggle('noeng', wt === 'engine'); }
+      }
       const la = !!v.lockAuto; if (locks._la !== la) { locks._la = la; locks.classList.toggle('auto', la); }
       if (wheelBack && ui.steer !== 'tilt') {             // released virtual wheel: drawn at the front tyres' real angle (they ease back
         const tk = Math.max(-1, Math.min(1, (v.steer || 0) / (v.steerMax || 0.56)));   // while rolling, stay put when parked)
@@ -1274,7 +1302,7 @@ export function createHud(root, handlers = {}) {
     /** Run start: the shifter rests in N when the level leaves it unlocked (no H-gate slot locked), else in H. Returns the slot. */
     startGate() { setGate(SLOTS.some(isLk) ? 'H' : 'N', true); return state.gate; },
     /** Checkpoint respawn: set the drive selection exactly (4WD, lockers, H-gate slot), quietly (no sound / haptic). */
-    setDrive({ fourWD = false, lockF = false, lockR = false, gate = 'H' } = {}) {
+    setDrive({ fourWD = false, lockF = false, lockR = false, gate = 'H' } = {}) {      // tyre air (state.air) is not part of it: it survives a respawn / tow
       state.fourWD = !!fourWD; els.fourWD.classList.toggle('on', state.fourWD);
       state.lockF = !!lockF; state.lockR = !!lockR; syncLocks();
       if (gate && gate !== state.gate) { const g = state.gate; state.gate = null; setGate(gate, true); if (state.gate == null) setGate(g, true); }

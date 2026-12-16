@@ -62,5 +62,5 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns. Read for sound work.
 - `tests-render.md`: render-angle harness (static + live checks).
 - `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules. Read before tests.
-- `tyres.md`: grip model, tyre set, surfaces. `tests-x1.md`: X1 drives, hard limits.
+- `tyres.md`: grip model, tyre set, surfaces, air. `tests-x1.md`: X1 drives, hard limits.
 - `level-lint.md`: level-lint rules + named limits, `sections`, strings. Read before editing a level or a rule.

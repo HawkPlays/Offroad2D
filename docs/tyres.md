@@ -9,7 +9,7 @@
 - `_placeWheels` (spawn, respawn, recover) resets every tyre to hooked.
 - Rolling resistance = surface `rr` × tyre `crr` (hard ground) / `crrSoft` (soft) × load, as a friction torque on the wheel (joint motor toward zero spin): it slows a rolling tyre, can never push a stopped one, and holds a parked rig on a slight slope (user rule: neutral = still). `slip.rrFade` (m/s, default 0 = off) would fade it out below that tread speed: then a rig in neutral creeps on the lip (2 edge tests fail).
 - No load sensitivity, no combined slip (side view).
-- Tyre set (per rig `tuning.tyre`, defaults `TUNING.tyre`): `mu, peakSlip, spinFloor, crr, crrSoft, relax, inertia`. Runtime: `car.tyre` (live object every wheel reads), `car.tyreBase` (the rig's own), `car.setTyre(set)`, `blendTyre(a, b, k)` in `engine/rig.js` (air-down = blend of two sets; wheel inertia follows).
+- Tyre set (per rig `tuning.tyre`, defaults `TUNING.tyre`): `mu, peakSlip, spinFloor, crr, crrSoft, relax, inertia` + the air keys `airGain, roll, dig, stiff, deflMax` (0 / 1 at road pressure). Runtime: `car.tyre` (live object every wheel reads), `car.tyreBase` (the rig's own), `car.setTyre(set)`, `blendTyre(a, b, k)` in `engine/rig.js` (air-down = blend of two sets; wheel inertia follows).
 - 45° rock (tan 1.0): hooked 1.31 climbs on a feathered gas in L- 4WD; loose (≤ 1.05, 0.74 spinning) slides back. Flooring it spins out.
 - Tests: `tests-x1.md` (hard limits on rock: break-loose 1.25, peak slip 0.15, floor 0.70, relaxation 0.01 m).
 
@@ -35,6 +35,29 @@
 - Sources: Wong, Theory of Ground Vehicles (road adhesion table, peak / sliding); Caterpillar Performance Handbook (traction factors, rubber tyres). Read from secondary copies, not checked against the books.
 - Dirt hold 1.1, not 1.05: at 1.05 the Italian broke loose settling on 40° dirt (`x1 slope hold`).
 - Peaks above the real numbers (dirt 0.85 vs 0.68, gravel 0.72 vs 0.60): lowering them is a level job (slope-grip lint list, step 9).
+
+## Air (step 6b: `TUNING.air`, `Vehicle.air`, `_airStep`)
+- Three presets, both axles together: ROAD 32 psi, TRAIL 18, CRAWL 10 (35–37" light-truck tyre: street 30–35, trail 15–20, crawl 8–12 without beadlocks). Request = `controls.air` 0 | 1 | 2 (input stream, replayable); state = `car.air {psi, k, flow −1 | 0 | +1, wait 'move' | 'engine' | null}`, in `getState().air` (+ `want`).
+- The pressure moves toward the request only while STOPPED (chassis < `vStop` 0.15 m/s, every tread < `wStop` 0.3 m/s, not tipping / falling): out at 22 psi / 4 s (`downS`), in at 22 psi / 8 s (`upS`) and only with the engine running (stock compressor; idle fuel × `idleFuel` 1.6 while it runs). A request on the move waits (house rule: never refused); driving off mid-change keeps the pressure reached.
+- Tyre set = `blendTyre(base, crawl set, k)`, k = share of the road → crawl DEFLECTION, deflection ∝ 1 / (psi + `carcass` 4): trail = 0.405. k 0 = the base set itself (`setTyre(tyreBase)`): road-pressure results are bit-identical to before.
+- Persists through a checkpoint respawn and a tow (not in the snapshot); `reset()` / a new run = road. `car.setAir(i)` jumps to a preset (tests). Level `controls` can lock `air`. Per rig: truck JSON `tuning.air` overrides `TUNING.air` keys.
+- Step 8 hook (bead unseat, rim damage): `TUNING.air.minPsi`, `getState().air`, the tyre's soft range `w.tire.tMax` (deflection past it = the rim). Nothing reads them yet.
+
+| crawl set (k 1) | road → crawl | trail (k 0.405) | real behaviour behind it |
+|---|---|---|---|
+| `airGain` × surface `air` | grip +30 % sand, +18 % mud / clay, +13.5 % gravel / scree / ford, +10.5 % dirt, +4.5 % rock / wood, +1.5 % ice | +12 / 7 / 5.5 / 4 / 1.8 % | sand: pull grows with deflection (WES sand numeric ∝ δ/h, 2 × deflection ≈ 2 × numeric); cohesive mud less (√(δ/h)); rock: rubber friction rises a little as contact pressure falls |
+| `peakSlip` | 0.15 → 0.21 | 0.174 | softer carcass = lower slip stiffness, the peak comes later |
+| `spinFloor` | 0.70 → 0.78 | 0.73 | longer footprint, gentler fall after the peak (mud / clay keep their own 0.55: the ground decides) |
+| `crr` (hard ground) | × 2.0 | × 1.4 | Crr ≈ 0.005 + 0.01 / p(bar): 2.2 bar 0.0095, 1.24 bar 0.0131, 0.69 bar 0.0195 |
+| `crrSoft` (mud, sand, clay, ford) | × 0.7 | × 0.88 | less sinkage: towed resistance in sand falls ~30–40 % |
+| `relax` | 0.01 → 0.02 m | 0.014 | softer carcass: slower grip build-up |
+| `roll` | 0.98 | 0.992 | rolling radius: −2 % as gearing (wheel torque / roll, every gear tops out lower) + ~1.4 % from the deeper footprint of the softer carcass = −3.4 % measured (real: about a third of the extra deflection) |
+| `dig` | × 0.55 | × 0.82 | flotation: lower ground pressure, ruts dig slower |
+| `stiff`, `deflMax` | tyre spring × 0.8, soft range × 1.25 | 0.92, 1.10 | softer carcass: sits lower (a clearance cost), wraps further over an edge. Real is × ~0.4; the sim tyre spring is already soft (50 mm squat at road), more would sit on the rim |
+
+- `roll` is gearing only (`gearScale`, `_ratio`): the physics tyre radius / width stay frozen.
+- Rolling resistance is a torque on the wheel, so on driven wheels it costs fuel and speed, not climb angle: the soft-ground climb gain is the grip gain.
+- Tests: `tests-x1.md` (air rules, soft ground, rock, hard pack).
 
 ## Spin-down: flywheel carry (`TUNING.flywheel`, `vehicle.js` DrivelineJoint)
 - Low / R above the idle speed the clutch is locked: the engine turns with the shaft, `engine.inertia` × ratio² at the wheels (Jeep L- ~8200 kg·m² against 10 for its two tyres).

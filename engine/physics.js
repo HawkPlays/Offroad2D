@@ -300,7 +300,7 @@ export class PhysicsWorld {
       if (DEFAULT_SURFACES[k]) continue;
       let base = null, len = 0;
       for (const n in DEFAULT_SURFACES) if (n.length > len && k.includes(n)) { base = DEFAULT_SURFACES[n]; len = n.length; }
-      if (base) { if (sf.hold == null && base.hold != null) sf.hold = base.hold; if (sf.spinFloor == null && base.spinFloor != null) sf.spinFloor = base.spinFloor; }
+      if (base) { if (sf.hold == null && base.hold != null) sf.hold = base.hold; if (sf.spinFloor == null && base.spinFloor != null) sf.spinFloor = base.spinFloor; if (sf.air == null && base.air != null) sf.air = base.air; }
     }
     this.zones = (level.zones || []).map(z => ({
       x0: z.x0 ?? -INF, x1: z.x1 ?? INF, y0: z.y0 ?? -INF, y1: z.y1 ?? INF, z0: z.z0 ?? -INF, z1: z.z1 ?? INF,
@@ -1065,7 +1065,7 @@ export class PhysicsWorld {
       const v = velAt(body, rec.x, rec.y, _vC);
       const ex = Math.abs(v.x * rec.ny - v.y * rec.nx) - R.slip;   // contact-patch sliding speed above the threshold
       if (ex <= 0) continue;
-      const base = R.rate * ex * Math.min(N / R.loadRef, 1.5) * dg * dt;
+      const base = R.rate * ex * Math.min(N / R.loadRef, 1.5) * dg * dt * (tire.set ? tire.set.dig : 1);   // aired down: flotation, digs slower
       if (!(base > 0)) continue;
       // lanes under the tyre footprint, weighted by covered fraction
       const za = tire.z - tire.w / 2, zb = tire.z + tire.w / 2;

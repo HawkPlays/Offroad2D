@@ -1856,12 +1856,14 @@ export class RendererGL {
         pass(n);
         U._sqT = this.terrain; C[0] = P0; C[1] = P1; C[2] = P2; C[3] = r; C[4] = hw; C[5] = rv; C[6] = d; C[7] = bx; C[8] = by;
       }
-      pen = clamp(r - C[6], 0, 0.16 * r);
+      pen = clamp(r - C[6], 0, 0.16 * r * (1 + ((TUNING.air.mul.deflMax || 1) - 1) * (v.air ? v.air.k : 0)));   // soft range of the carcass (tireMax; aired down: x the tyre set's deflMax)
       ang = Math.atan2(C[8], C[7]) + Math.PI / 2 - v.angle;            // contact direction (down = 0) in the pitched chassis frame
     }
     U.pen = pen;
     const r = o.radius, k = (2 * r - pen) / (2 * r);
-    U.sq.rotation.z = ang; U.un.rotation.z = -ang; U.sq.scale.set(1, k, 1); U.sq.position.set(-Math.sin(ang) * pen / 2, Math.cos(ang) * pen / 2, 0);
+    // aired down (v.air.k): the sidewalls bulge (wider across the axle) and the footprint is longer along the ground
+    const Q = TUNING.fx.squash, ak = v.air ? v.air.k : 0;
+    U.sq.rotation.z = ang; U.un.rotation.z = -ang; U.sq.scale.set(1 + Q.airLong * ak, k, 1 + Q.airWide * ak); U.sq.position.set(-Math.sin(ang) * pen / 2, Math.cos(ang) * pen / 2, 0);
   }
 
   // -- frame ------------------------------------------------------------------------------------------------------------------

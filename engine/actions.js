@@ -3,16 +3,18 @@
 // (`press(id)` / `release(id)`); CONTROLS maps it to the action fired on a tap and / or on a hold:
 //   reset  tap -> kit (field repair), hold 800 ms -> restart (checkpoint respawn)
 //   tow    hold 1200 ms -> tow (nothing on a tap)
+//   air    tap -> air (next tyre-pressure preset: road -> trail -> crawl -> road)
 // `fire(name)` triggers an action directly (a key that means "now"). KEYS = default keyboard map (control or action per key).
 // Analog / continuous actions (gas, brake, steer, shift, winch, lockers) still live in hud.state, listed in ANALOG so a gamepad
 // preset can bind them; new momentary HUD actions go through this layer.
-export const ACTIONS = ['kit', 'restart', 'tow'];
+export const ACTIONS = ['kit', 'restart', 'tow', 'air'];
 export const ANALOG = ['gas', 'brake', 'steer', 'shift', 'winch', 'fourWD', 'lockF', 'lockR', 'ignition'];
 export const CONTROLS = {
   reset: { tap: 'kit', hold: 'restart', ms: 800 },
   tow: { hold: 'tow', ms: 1200 },
+  air: { tap: 'air' },
 };
-export const KEYS = { KeyR: { fire: 'kit' }, 'Shift+KeyR': { fire: 'restart' }, KeyT: { control: 'tow' } };
+export const KEYS = { KeyR: { fire: 'kit' }, 'Shift+KeyR': { fire: 'restart' }, KeyT: { control: 'tow' }, KeyP: { fire: 'air' } };
 
 /** @param opt { controls, timer { set(fn, ms) -> handle, clear(handle) } (tests inject a fake clock) } */
 export function createActions(opt = {}) {
