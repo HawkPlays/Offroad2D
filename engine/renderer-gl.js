@@ -822,13 +822,15 @@ export class RendererGL {
       }
     }
     for (const c of this.chunks) { this.world.add(c.mesh, c.fmesh); c.mesh.receiveShadow = c.fmesh.receiveShadow = true; }
-    this.props = SRL ? null : new EdgeProps(this).build(level, this.art && this.art.T.props, this.art ? this.art.man.props : this._propsMan);   // trail-edge dressing (visual only)
-    if (this.props) { this.props.setLow(!!(this.q && this.q.T && !this.q.T.props)); this.world.add(this.props.group); }
     yield;
     this._bridges(level); yield;
     this._anchors(level);
     this._polygons(level);
     this._sceneLevel(level); this._riverQ();
+    // trail-edge dressing (visual only) LAST of the ground steps: it measures the drawn far rim line from the final terrain meshes
+    // (gl-props _silBuild): any step that reshapes the ground goes above this line
+    this.props = SRL ? null : new EdgeProps(this).build(level, this.art && this.art.T.props, this.art ? this.art.man.props : this._propsMan);
+    if (this.props) { this.props.setLow(!!(this.q && this.q.T && !this.q.T.props)); this.world.add(this.props.group); }
     this.logDefs = level.logDefs || [];
     { const ys = []; for (const g of TR.ground) for (const p of g.base) ys.push(p[1]); ys.sort((a, b) => a - b); this.bg.yRef = ys.length ? ys[ys.length >> 1] : 0; }
     // no first-sight hitch: upload this level's ground textures + compile the programs now (a class entering the view mid-drive

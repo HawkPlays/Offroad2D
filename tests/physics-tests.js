@@ -3702,16 +3702,23 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
     for (const b of E.items.bushes) { cnt.bushes++; nb++; core += b.core ? 1 : 0; kinds.add(b.bk);
       if (Math.abs(b.z) < rim + off(b.x, b.z) - 1e-6) bad.push(`${id}: bush on the trail top x ${n2(b.x)}`);
       if (b.y > TR.surfY(b.x, Math.sign(b.z) * rim) + 1e-6) bad.push(`${id}: bush base above the rim x ${n2(b.x)}`);
-      if (b.side < 0 && b.y - b.z * 0.5 > TR.surfY(b.x, -rim) + (rim + off(b.x, b.z)) * 0.5 - P.hideM + 1e-6) bad.push(`${id}: far ${b.bk} base shows above the far rim line on screen x ${n2(b.x)}`);
       if (b.side > 0 && (b.h > BU.nearMax + 1e-6 || !BU.low.includes(b.bk) || b.y + b.h - b.z * 0.5 > TR.surfY(b.x, 0) - T.half * 0.5 - BU.rigPad + 1e-6)) bad.push(`${id}: near ${b.bk} ${n2(b.h)} m over the rig line x ${n2(b.x)}`);
       if (b.bk === 'fern' && pal !== 'forest') bad.push(`${id}: fern on a ${pal} level`);
-      { const hw = Math.max(0.15, b.w / 2), sd = Math.sign(b.z), want = Math.atan2(TR.surfY(b.x + hw, sd * rim) - TR.surfY(b.x - hw, sd * rim), 2 * hw);
+      { const hw = Math.max(0.15, b.w / 2), sd = Math.sign(b.z), sa = E.silAt(b.x - hw), sb = E.silAt(b.x + hw), want = sd < 0 && sa != null && sb != null ? Math.atan2(sb - sa, 2 * hw) : Math.atan2(TR.surfY(b.x + hw, sd * rim) - TR.surfY(b.x - hw, sd * rim), 2 * hw);
         if (Math.abs(b.tilt - Math.max(-P.tiltMax, Math.min(P.tiltMax, want))) > 1e-6) bad.push(`${id}: ${b.bk} tilt ${n3(b.tilt)} vs slope ${n3(want)} x ${n2(b.x)}`); else if (Math.abs(want) > 0.12) tilted++; }
       if (lvObjs.some(([a, c]) => b.x > a && b.x < c)) bad.push(`${id}: bush on a log / bridge / water / sign x ${n2(b.x)}`); }
     for (const o of E.items.objects) { cnt.objects++; no++; kinds.add(o.bk);
       if (o.z > -(rim + off(o.x, o.z)) || !o.core) bad.push(`${id}: object ${o.bk} not far side / not kept on LOW`);
-      if (o.y - o.z * 0.5 > TR.surfY(o.x, -rim) + (rim + off(o.x, o.z)) * 0.5 - P.hideM + 1e-6) bad.push(`${id}: ${o.bk} base shows above the far rim line on screen x ${n2(o.x)}`);
       if (lvObjs.some(([a, c]) => o.x + o.w / 2 > a - OB.clear && o.x - o.w / 2 < c + OB.clear)) bad.push(`${id}: ${o.bk} touches a log / bridge / water / sign x ${n2(o.x)}`); }
+    // far cards: every base vertex (sway t = 0, behind the far rim) shows under the DRAWN far rim line (silhouette from the built
+    // terrain meshes); and the silhouette is >= every far trail-top vertex (y - z sin30) of every chunk
+    let silBad = 0, baseBad = 0, baseN = 0;
+    for (const c of G.chunks) { const Pp = c.mesh.geometry.attributes.position; for (let i = 0; i < Pp.count; i++) { const z = Pp.getZ(i); if (z > 0.01) continue; const S = E.silAt(Pp.getX(i)); if (S == null || Pp.getY(i) - z * 0.5 > S + 5e-4) silBad++; } }
+    E.group.traverse(o => { if (o.userData.kind !== 'cards') return; const Pp = o.geometry.attributes.position, Sw = o.geometry.attributes.sway;
+      for (let i = 0; i < Pp.count; i++) { const z = Pp.getZ(i), x = Pp.getX(i); if (Sw.getX(i) > 1e-6 || z > -(rim - 0.05) || o.geometry.index == null) continue; const S = E.silAt(x); if (S == null) continue; baseN++;
+        if (Pp.getY(i) - z * 0.5 > S - P.hideM + 2e-3) { baseBad++; if (baseBad < 3) bad.push(`${id}: far card base above the drawn rim line by ${n3(Pp.getY(i) - z * 0.5 - S)} m at x ${n2(x)}`); } } });
+    if (silBad) bad.push(`${id}: silhouette under ${silBad} far terrain vertices`);
+    perLevel.push(`${id} far bases ${baseN}`);
     if (nb && Math.abs(core / nb - P.lowShare) > 0.15) bad.push(`${id}: LOW keeps ${n2(core / nb)} of the bushes`);
     perLevel.push(`${id} ${nb}/${no}`);
     for (const d of E.items.debris) cnt.debris++;
@@ -3733,7 +3740,7 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
     `widest ${n3(outer)} (tyreZ ${L.tyreZ}), gap ${n3(gap)}, in max ${n3(inMax)}, line ${n3(edgeLo)} .. ${n3(edgeHi)} m`);
   check('props placed per rules on every level (deterministic, edges / banks only, decals on the top)', !bad.length && cnt.grass > 50 && cnt.roots > 10 && cnt.debris > 20 && cnt.stones > 200,
     `${bad.slice(0, 4).join('; ')} | grass ${cnt.grass} roots ${cnt.roots} stumps ${cnt.stumps} debris ${cnt.debris} twigs ${cnt.twigs} stones ${cnt.stones}`);
-  check('bushes + objects: per rules (trail top / tyre track free, low foreground under the rig line, ferns forest only, tilted to the rim slope, objects clear of logs / bridges / signs / water, a few per level, LOW 40 % of bushes, objects kept), every bush kind + >= 3 object kinds used',
+  check('bushes + objects: per rules (trail top / tyre track free, low foreground under the rig line, ferns forest only, tilted to the (drawn, far) rim slope, far bases under the drawn rim line, objects clear of logs / bridges / signs / water, a few per level, LOW 40 % of bushes, objects kept), every bush kind + >= 3 object kinds used',
     !bad.length && cnt.bushes > 100 && cnt.objects >= 4 && tilted > 5 && ['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock'].every(k => kinds.has(k)) && ['branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => kinds.has(k)).length >= 3,
     `bushes / objects: ${perLevel.join(', ')}; tilted on slopes ${tilted}; missing ${['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock', 'branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => !kinds.has(k)).join(' ')}`);
   check('LOW keeps ~lowShare of the props; crumble <= 8.5k triangles per section mesh', Math.abs(lowShare / n - P.lowShare) < 0.15 && triMax <= 8500, `low share ${n2(lowShare / n)}, crumble tris max ${triMax}`);
