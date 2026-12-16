@@ -3775,6 +3775,46 @@ test('webgl ruts re-shape (headless, art): draw re-shapes the chunks near the tr
     check(`${id}: rut re-shape draws`, !err, err && String(err.stack || err).split('\n').slice(0, 2).join(' '));
   }
   check('some level has a dense rock-wall chunk (the case that threw)', dense > 0, dense);
+  { // partial re-shape (only the dug columns, row normals, ≤ rutChunks per frame) = a full re-shape of the same chunks
+    const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
+    const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
+    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    run(phys, 0.2, () => {});
+    const dyn = phys.getDynamic(), v0 = car.getState(), R = dyn.ruts, g0 = G.terrain.ground, nz = G.terrain.trail.nz;
+    const v = { ...v0, x: G.chunks.find(c => !c.dense && c.x1 > v0.x + 3).x1 };   // truck at a chunk joint (two chunks share that column)
+    const runs = g0.map((g, run) => ({ run, d: new Float32Array(g.base.length * nz) })), ticks = [];
+    let ver = 1e6, worst = 0, worstN = 0, done = 0;
+    for (let t = 0; t < 6; t++) {                                       // dig 0.6 m patches every 2.75 m within ±5.8 m (several chunks) a little deeper each tick
+      for (const r of runs) { const B = g0[r.run].base; for (let i = 0; i < B.length; i++) { const u = B[i][0] - v.x, dx = Math.abs(u - 2.75 * Math.round(u / 2.75)); if (dx < 0.3 && Math.abs(u) < 5.8) for (let l = 1; l < nz - 1; l++) r.d[i * nz + l] += 0.01 * (1 + (l % 3)); } }
+      G._rutDirty = true; G._rutT = 1; G.draw({ vehicle: v, dyn: { ...dyn, ruts: { ...R, nz, ver: ++ver, runs } }, dt: 1 / 60, cam: '2.5D' });
+      ticks.push(G.chunks.filter(c => c.rutted).length);
+    }
+    for (let k = 0; k < 4; k++) { G._rutDirty = true; G._rutT = 1; G.draw({ vehicle: v, dyn: { ...dyn, ruts: { ...R, nz, ver, runs } }, dt: 1 / 60, cam: '2.5D' }); }   // the deferred chunks catch up
+    for (const c of G.chunks.filter(c => c.rutted)) {
+      const keep = [c.geo, c.fgeo].map(g => [g.attributes.position.array.slice(), g.attributes.normal.array.slice()]);
+      G._chunkY(c); done++;
+      [c.geo, c.fgeo].forEach((g, k) => { const [P, N] = keep[k]; for (let q = 0; q < P.length; q++) { worst = Math.max(worst, Math.abs(P[q] - g.attributes.position.array[q])); worstN = Math.max(worstN, Math.abs(N[q] - g.attributes.normal.array[q])); } });
+    }
+    check('partial rut re-shape = full re-shape (positions < 0.01 mm, normals < 1e-4)', done > 0 && worst < 1e-5 && worstN < 1e-4, `${done} chunks, worst ${worst.toExponential(2)} m, normal ${worstN.toExponential(2)}`);
+    check(`≤ rutChunks (${TUNING.render.gl.rutChunks}) chunks re-shaped per frame`, ticks.every((n, i) => n - (ticks[i - 1] || 0) <= TUNING.render.gl.rutChunks), ticks.join(' '));
+  }
+});
+test('webgl mud fx tiers + marker post (headless): spinning in mud HIGH throws the same clumps as before (rate x1, cap = the pool), MED / LOW fewer and capped; the trail marker post is never a random edge prop (it is the stage / checkpoint post)', ['render', 'smoke'], check => {
+  const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
+  const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
+  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  const v0 = car.getState(), v = { ...v0, speed: 0.4, vx: 0.4, wheels: v0.wheels.map(w => ({ ...w, grounded: true, surface: 'mud', slip: 4 })) }, TT = TUNING.render.gl.tiers, n = {};
+  for (const t of ['high', 'med', 'low']) {
+    G.q.T = TT[t]; G.dust.n = 0; let spawned = 0; const sp = G.dust.spawn.bind(G.dust); G.dust.spawn = (...a) => { spawned++; return sp(...a); };
+    for (let f = 0; f < 240; f++) G._emit(v, 1 / 60); G.dust.spawn = sp; n[t] = spawned;
+  }
+  const want = 4 * Math.floor(4 * Math.min(30, (4 - 0.6) * 9));   // 4 s x 4 tyres at the full clump rate
+  check('HIGH: mud rate x1 (unchanged)', TT.high.mud === 1 && TT.high.mudCap >= TUNING.render.gl.fx && Math.abs(n.high - want) <= 4, `${n.high} clumps, want ~${want}`);
+  check('MED / LOW throw fewer mud clumps', n.med < n.high * 0.75 && n.low < n.med, JSON.stringify(n));
+  let posts = 0, objs = 0;
+  for (const id of Object.keys(LEVELS)) { const L = LEVELS[id], P = new PhysicsWorld(L), R = new GLMOD.RendererGL(glCanvas(), { headless: true }); R.art = GLART.art;
+    R.setLevel({ ...P.getStatic(), logDefs: L.logs || [], bridges: L.bridges || [] }); if (!R.props) continue; for (const o of R.props.items.objects) { objs++; if (o.bk === 'post') posts++; } }
+  check('no marker post among the random edge objects', objs > 0 && posts === 0 && !('post' in TUNING.render.gl.props.obj.mix), `${posts} of ${objs}`);
 });
 test('webgl winch rope (headless): the drawn rope never passes through the drawn ground (taut: bends over crests / the trail edge; slack: sags and lies on the ground), ends at the drum + the anchor ring', ['render', 'smoke'], check => {
   let n = 0;

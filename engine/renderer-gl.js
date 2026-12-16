@@ -10,7 +10,7 @@ import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { BRIDGE } from './physics.js';
 import { createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
-import { edgeDrop, ropeHull, ropeRowZ, ropeEndZ } from './trail.js';
+import { edgeDrop, ropeHull, ropeRowZ, ropeEndZ, rutAt } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30, gorgeRivers } from './render-math.js';
 import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
@@ -104,6 +104,28 @@ function noiseTex(n = 128) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
   t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;          // linear 0.8 .. 1 (detail, not a darkening)
   return t;
+}
+/** Old steel winch cable (code-built, no art): one tile = the full circumference (u) x one lay length (v) of a 6-strand rope.
+ *  Returns {map, normal}: map = galvanised grey with dark grooves between the strands, grime in the grooves and a few rust
+ *  flecks (linear, x the instance colour); normal = the strand humps + the fine wire twist inside each strand (opposite lay). */
+function cableTex(n = 64) {
+  const C = TUNING.render.gl.cable, S = C.strands, h = new Float32Array(n * n), hump = f => Math.sqrt(Math.max(0, 1 - (2 * f - 1) ** 2));
+  const fr = x => x - Math.floor(x), hs = (x, y) => fr(Math.sin(x * 127.1 + y * 311.7) * 43758.5453);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const u = x / n, v = y / n, f = fr(u * S + v * S), w = fr((u * S - v * S * 0.5) * 4);   // strand phase (one turn per lay), wire phase
+    h[y * n + x] = hump(f) * (0.8 + 0.2 * hump(w));
+  }
+  const nd = new Uint8Array(n * n * 4), cd = new Uint8Array(n * n * 4), base = new THREE.Color(C.color), dirt = new THREE.Color(C.grime), rust = new THREE.Color(C.rust), c = new THREE.Color();
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const at = (a, b) => h[((b + n) % n) * n + ((a + n) % n)], dx = (at(x + 1, y) - at(x - 1, y)) * C.bump, dy = (at(x, y + 1) - at(x, y - 1)) * C.bump, l = Math.hypot(dx, dy, 1), o = 4 * (y * n + x);
+    nd[o] = Math.round((0.5 - 0.5 * dx / l) * 255); nd[o + 1] = Math.round((0.5 - 0.5 * dy / l) * 255); nd[o + 2] = Math.round((0.5 + 0.5 / l) * 255); nd[o + 3] = 255;
+    const H = at(x, y), g = 1 - H, r = hs(x, y);
+    c.copy(base).multiplyScalar(0.55 + 0.45 * H).lerp(dirt, Math.min(1, g * g * 1.3 + 0.25 * r));   // grooves dark + grimy
+    if (r > 0.965) c.lerp(rust, 0.6);                                     // rust flecks
+    cd[o] = Math.round(c.r * 255); cd[o + 1] = Math.round(c.g * 255); cd[o + 2] = Math.round(c.b * 255); cd[o + 3] = 255;
+  }
+  const mk = (d, cs) => { const t = new THREE.DataTexture(d, n, n, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.colorSpace = cs; t.needsUpdate = true; return t; };
+  return { map: mk(cd, THREE.NoColorSpace), normal: mk(nd, THREE.NoColorSpace) };   // colours above are already linear
 }
 /** Soft round particle sprite (alpha falls off to the rim). */
 function softTex(n = 32) {
@@ -776,7 +798,7 @@ export class RendererGL {
     this._lvKey = key;
     this.level = level; this.cam.ready = false; this._heave = null;
     const TR = this.terrain = new Terrain(level);
-    this.surfaces = level.surfaces || {};
+    this.surfaces = level.surfaces || {}; this._scol = new Map();
     for (const c of [...this.world.children]) { this.world.remove(c); c.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
     this.chunks = []; this.logObjs = []; this._stripBlobs = []; this._rutT = 0; this._gmats = new Map(); this._tints = new Map();
     this.topMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: this.tex });   // untextured look (no art / headless)
@@ -868,6 +890,7 @@ export class RendererGL {
     this.cam.ready = false; this._heave = null; this._rutDirty = false; this._rutT = 0;
     const TR = this.terrain; TR.rutVer = -1;
     for (const g of TR.ground) g.d = null;
+    for (const c of this.chunks) c.dS = null;
     for (const c of this.chunks) if (c.rutted) { c.rutted = false; this._chunkY(c); }
     const W = this._dynWarm && this._dynWarm.logs;                     // settled poses (glue settledDyn): moved ones rebuilt there
     for (let i = 0; i < this.logObjs.length; i++) {
@@ -944,7 +967,9 @@ export class RendererGL {
         if (text) { c.fillStyle = ink; c.font = `bold ${Math.round(24 * k)}px system-ui, sans-serif`; c.textBaseline = 'middle'; c.fillText(text, 52 * k, 22 * k); } c.restore(); });
     }
     for (const st of level.stages || []) {
-      const gy = post(st.x, zA, 1.9, 0.08), num = (String(st.name || '').match(/\d+/) || [''])[0];
+      const num = (String(st.name || '').match(/\d+/) || [''])[0], mk = this._marker(st.x, zA, TUNING.render.gl.props.marker.stageH, num);
+      if (mk) { this.world.add(mk); continue; }                         // the trail marker post, stage number painted on (no props art: plank post + board)
+      const gy = post(st.x, zA, 1.9, 0.08);
       board(st.x, zA, gy + 1.7, 1.5, 0.5, (c, W2, H2) => { const k = H2 / 50; c.fillStyle = ink; c.textAlign = 'center'; c.textBaseline = 'middle';
         if (num) { paintIcon(c, 'flag', W2 / 2 - 52 * k, H2 / 2 - 19 * k, 38 * k, { color: ink, lw: 2.6 * k }); c.font = `bold ${Math.round(34 * k)}px system-ui, sans-serif`; c.fillText(num, W2 / 2 + 18 * k, H2 / 2); }
         else { c.font = `bold ${Math.round(30 * k)}px system-ui, sans-serif`; c.fillText(String(st.name || ''), W2 / 2, H2 / 2); } });
@@ -959,6 +984,37 @@ export class RendererGL {
     }
     this._cpFlags();
   }
+  /** Trail marker post (props atlas 'post' photo) as a standing card at (x, z) facing the camera, h m tall, base sunk into the
+   *  ground; re-graded darker / greyer in code (TUNING props.marker) with the stage number `num` painted on ('' = plain).
+   *  Textures cached per number. null without the props art or a canvas (headless): callers fall back to the plank post. */
+  _marker(x, z, h, num) {
+    const A = this.art, tex = A && A.T.props, it = A && A.man.props && (A.man.props.items || []).find(i => i.name === 'post');
+    if (!tex || !tex.image || !it || typeof document === 'undefined') return null;
+    const K = TUNING.render.gl.props.marker, C = this._mkTex || (this._mkTex = new Map()); let t = C.get(num);
+    if (!t) {
+      const [rx, ry, rw, rh] = it.rect, W = rw * K.scale, H = rh * K.scale, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      const c = cv.getContext('2d'); if (!c) return null;
+      try { c.drawImage(tex.image, rx, ry, rw, rh, 0, 0, W, H); } catch (e) { return null; }
+      const D = c.getImageData(0, 0, W, H), d = D.data, tc = new THREE.Color(K.tint), tl = 0.3 * tc.r + 0.59 * tc.g + 0.11 * tc.b;   // sRGB tint, as authored
+      for (let i = 0; i < d.length; i += 4) {                         // weathered: darker, part desaturated toward grey-brown (luma kept: grain stays)
+        const r = d[i], g = d[i + 1], b = d[i + 2], l = (0.3 * r + 0.59 * g + 0.11 * b) / tl;
+        d[i] = (r + (l * tc.r - r) * K.desat) * K.dark; d[i + 1] = (g + (l * tc.g - g) * K.desat) * K.dark; d[i + 2] = (b + (l * tc.b - b) * K.desat) * K.dark;
+      }
+      c.putImageData(D, 0, 0);
+      if (num) {                                                         // painted number: cream, worn specks, only on the post (source-atop)
+        const pc = document.createElement('canvas'); pc.width = W; pc.height = H; const q = pc.getContext('2d');
+        q.fillStyle = K.paint; q.textAlign = 'center'; q.textBaseline = 'middle'; q.font = `bold ${Math.round(W * K.numS)}px system-ui, sans-serif`; q.fillText(num, W / 2, H * K.numY);
+        q.globalCompositeOperation = 'destination-out'; const sp = Math.max(1, Math.round(W / 40));
+        for (let y = 0; y < H * (K.numY * 2); y += sp) for (let x2 = 0; x2 < W; x2 += sp) if (h01r(x2 * 0.37 + y * 1.31, 7) < K.wear) q.fillRect(x2, y, sp, sp);
+        c.globalCompositeOperation = 'source-atop'; c.globalAlpha = 0.9; c.drawImage(pc, 0, 0); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+      }
+      t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; C.set(num, t);
+    }
+    const w = h * it.rect[2] / it.rect[3], gy = this.terrain.surfY(x, z), g = new THREE.PlaneGeometry(w, h);
+    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: t, alphaTest: 0.22, side: THREE.DoubleSide }));
+    m.position.set(x, gy - K.sink + h / 2, z); m.receiveShadow = true; m.userData.kind = 'marker';
+    return m;
+  }
   /** Checkpoint posts + flags (rebuilt on setCheckpoints / setLevel), at the anchor row + 0.2 m like 2.5D. */
   _cpFlags() {
     for (const c of this._cpObjs || []) { this.world.remove(c.g); c.g.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
@@ -966,9 +1022,10 @@ export class RendererGL {
     if (!this.terrain) return;
     const z = ropeRowZ(this.terrain.trail) + 0.2, postM = this.art ? this._gmat('plank_v', 'plank_v') : new THREE.MeshLambertMaterial({ color: lin('#4a3420') });
     for (const c of this.cps) {
-      const g = new THREE.Group(), gy = this.terrain.surfY(c.x, z), p = new THREE.Mesh(postGeometry(0.045, 0.7, 0.045, c.x), postM); p.position.set(c.x, gy + 0.55, z);
+      const MK = TUNING.render.gl.props.marker, g = new THREE.Group(), gy = this.terrain.surfY(c.x, z), mk = this._marker(c.x, z, MK.cpH, '');
+      const p = mk || new THREE.Mesh(postGeometry(0.045, 0.7, 0.045, c.x), postM); if (!mk) p.position.set(c.x, gy + 0.55, z);   // marker post (no props art: plank pole)
       const mat = new THREE.MeshStandardMaterial({ color: lin('#c79a32'), roughness: 0.85, side: THREE.DoubleSide, emissive: 0x000000 }), f = new THREE.Mesh(flagGeometry(0.5, 0.3, 8), mat);
-      f.position.set(c.x + 0.045, gy + 1.08, z); p.castShadow = f.castShadow = true; g.add(p, f); this.world.add(g);
+      f.position.set(c.x + (mk ? 0.02 : 0.045), mk ? gy - MK.sink + MK.cpH - 0.2 : gy + 1.08, z + (mk ? 0.01 : 0)); p.castShadow = f.castShadow = true; g.add(p, f); this.world.add(g);
       this._cpObjs.push({ g, f, mat, c });
     }
   }
@@ -1033,7 +1090,12 @@ export class RendererGL {
     this._spot(null, { spot: null }, 0);                               // cleared (the next run frame draws it if wanted)
   }
   /** Surface colour as 2.5D paints it (renderer.js _surfColor: gradeHex of the authored colour). */
-  _surfCol(name, out) { return lin(gradeHex(isWater(name) ? TUNING.render.gl.water.fordCol : (this.surfaces[name] && this.surfaces[name].color) || '#7a6a55'), out); }   // water: muddy (a level's teal ford reads blue)
+  _surfCol(name, out) {   // graded linear colour per surface name, cached per level (no hex parse per wheel per frame)
+    const M = this._scol || (this._scol = new Map()); let k = M.get(name);
+    if (!k) { k = this._surfCol0(name); M.set(name, k); }
+    return out ? out.copy(k) : k.clone();
+  }
+  _surfCol0(name, out) { return lin(gradeHex(isWater(name) ? TUNING.render.gl.water.fordCol : (this.surfaces[name] && this.surfaces[name].color) || '#7a6a55'), out); }   // water: muddy (a level's teal ford reads blue)
   /** Texture tint of surface `name` drawn with texture class cls: graded colour / graded class reference (per channel, 0.5-1.6). */
   _tint(name, cls) {
     const key = name + '|' + cls; let t = this._tints.get(key);
@@ -1188,6 +1250,61 @@ export class RendererGL {
   /** Share of the sun shadow faded out at depth d (m) down the front face: the low sun grazes it, so a truck over the edge smeared
    *  its shadow into long sharp triangles there. Full shadow at the lip, none from faceSun m down. */
   _faceSun(d) { const t = clamp(d / TUNING.render.gl.faceSun, 0, 1); return t * t * (3 - 2 * t); }
+  /** Ruts dug since the last re-shape: per chunk near the truck (±6 m), only the base columns whose rut depths changed (diff
+   *  against the per-run snapshot of what the meshes show), at most TUNING gl.rutChunks chunks per call (the rest stay dirty for
+   *  the next rutDt tick: a spinning tyre in mud never re-shapes every chunk in one frame). Same mesh as a full re-shape. */
+  _rutReshape(xc) {
+    const T = this.terrain.trail, nz = T.nz, zb = (nz / 2 + 0.5) * T.lane, todo = this._rutTodo || (this._rutTodo = []), snap = [];   // zb: rutAt is 0 past it
+    todo.length = 0;
+    for (const c of this.chunks) {
+      if (!(c.x1 > xc - 6 && c.x0 < xc + 6)) continue;
+      const d = c.g.d; if (!d) continue;
+      const S = c.dS || (c.dS = new Float32Array((c.i1 - c.i0 + 1) * nz)), q0 = c.i0 * nz;   // per chunk: a joint column is shared
+      let lo = -1, hi = -1;
+      for (let i = c.i0; i <= c.i1; i++) for (let q = i * nz, q1 = q + nz; q < q1; q++) if (d[q] !== S[q - q0]) { if (lo < 0) lo = i; hi = i; break; }
+      if (hi >= 0) todo.push([c, lo, hi]);
+    }
+    const max = TUNING.render.gl.rutChunks;
+    if (todo.length > max) { todo.sort((a, b) => Math.abs((a[0].x0 + a[0].x1) / 2 - xc) - Math.abs((b[0].x0 + b[0].x1) / 2 - xc)); todo.length = max; this._rutDirty = true; this._rutT = TUNING.render.gl.rutDt; }   // the rest next frame
+    for (const [c, lo, hi] of todo) {
+      if (this._rutFull) this._chunkY(c); else this._rutRows(c, lo, hi, zb);
+      if (!c.rutted && !this._rutFull) c.geo.boundingSphere.radius += 1;   // ruts only sink the surface: no per-dig sphere pass
+      c.rutted = true; snap.push(c);
+    }
+    for (const c of snap) { const S = c.dS, d = c.g.d, q0 = c.i0 * nz; for (let q = q0, q1 = (c.i1 + 1) * nz; q < q1; q++) S[q - q0] = d[q]; }
+  }
+  /** Ruts dug into chunk c at base columns ia..ib: only the depth rows the ruts reach (|z| ≤ zb: rutAt is 0 past it, so the
+   *  outer rows and the front face keep their shape) get y = rut-free height (cached on the first dig, c.yB) − rut depth and
+   *  uv.y; normals of rows ia-1..ib+1 (three's computeVertexNormals: same triangles, same order, float32 sums); only those
+   *  rows are uploaded. Same mesh as a full re-shape (< 0.01 mm). */
+  _rutRows(c, ia, ib, zb) {
+    const TR = this.terrain, T = TR.trail, g = c.g, d = g.d, nz = c.nz, nc = c.i1 - c.i0 + 1, zs = this.zs, geo = c.geo;
+    const P = geo.attributes.position.array, U = geo.attributes.uv.array, N = geo.attributes.normal.array;
+    let ja = 0, jb = nz - 1; while (ja < nz - 1 && Math.abs(zs[ja]) > zb) ja++; while (jb > 0 && Math.abs(zs[jb]) > zb) jb--;
+    const B = c.yB || (c.yB = new Float32Array(nc * nz)), F = c.yBi || (c.yBi = new Uint8Array(nc));   // per column, on its first dig
+    g.d = null; for (let i = ia; i <= ib; i++) if (!F[i - c.i0]) { F[i - c.i0] = 1; for (let j = ja; j <= jb; j++) B[(i - c.i0) * nz + j] = TR.nodeY(g, i, zs[j]); } g.d = d;
+    for (let i = ia; i <= ib; i++) for (let j = ja; j <= jb; j++) { const k = (i - c.i0) * nz + j, z = zs[j], y = B[k] - rutAt(T, d, i, z); P[3 * k + 1] = y; U[2 * k + 1] = z * 0.45 + y * 0.45; }
+    // normals of the vertex rect rows ra..rb x cols na..nb (positions changed in ia..ib x ja..jb)
+    const ra = Math.max(0, ia - c.i0 - 1), rb = Math.min(nc - 1, ib - c.i0 + 1), na = Math.max(0, ja - 1), nb = Math.min(nz - 1, jb + 1);
+    const W = nb - na + 1, A = this._nrmA && this._nrmA.length >= (rb - ra + 1) * W * 3 ? this._nrmA : (this._nrmA = new Float32Array((rb - ra + 1) * W * 6));
+    A.fill(0, 0, (rb - ra + 1) * W * 3);
+    const add = (i, j, x, y, z) => { if (i < ra || i > rb || j < na || j > nb) return; const o = 3 * ((i - ra) * W + j - na); A[o] += x; A[o + 1] += y; A[o + 2] += z; };
+    for (let i = Math.max(0, ra - 1), i1 = Math.min(nc - 2, rb); i <= i1; i++) for (let j = Math.max(0, na - 1), j1 = Math.min(nz - 2, nb); j <= j1; j++) {
+      const a = 3 * (i * nz + j), a1 = a + 3, b = a + 3 * nz, b1 = b + 3;
+      for (let t = 0; t < 2; t++) {                                     // triangles (a, a+1, b), (b, a+1, b+1): x = (C - B) x (A - B)
+        const pa = t ? b : a, pb = a1, pc = t ? b1 : b;
+        const ux = P[pc] - P[pb], uy = P[pc + 1] - P[pb + 1], uz = P[pc + 2] - P[pb + 2], wx = P[pa] - P[pb], wy = P[pa + 1] - P[pb + 1], wz = P[pa + 2] - P[pb + 2];
+        const x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx;
+        if (t) { add(i + 1, j, x, y, z); add(i, j + 1, x, y, z); add(i + 1, j + 1, x, y, z); } else { add(i, j, x, y, z); add(i, j + 1, x, y, z); add(i + 1, j, x, y, z); }
+      }
+    }
+    for (let i = ra; i <= rb; i++) for (let j = na; j <= nb; j++) {
+      const o = 3 * ((i - ra) * W + j - na), x = A[o], y = A[o + 1], z = A[o + 2], q = 3 * (i * nz + j), k = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      N[q] = x * k; N[q + 1] = y * k; N[q + 2] = z * k;
+    }
+    for (const [n, m] of [['position', 3], ['uv', 2], ['normal', 3]]) { const at = geo.attributes[n]; at.clearUpdateRanges(); at.addUpdateRange(ra * nz * m, (rb - ra + 1) * nz * m); at.needsUpdate = true; }
+  }
+  /** Re-shape a chunk (heights, uv, face shade) from Terrain.nodeY. */
   _chunkY(c) {
     const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, zs = this.zs, zf = this.zf, nz = c.nz, nf = c.nf;
     // a dense rock-wall face (_rockFace: built once, ground attributes only, no uv / colour) is skipped below: never read it here
@@ -1221,9 +1338,7 @@ export class RendererGL {
       }
     }
     for (const g of c.dense ? [c.geo] : [c.geo, c.fgeo]) {
-      for (const n of ['position', 'uv', 'color', 'guv', 'gcA']) if (g.attributes[n]) g.attributes[n].needsUpdate = true;
-      if (g.attributes.gcB) { g.attributes.gcB.needsUpdate = true; g.attributes.gw.needsUpdate = true; }
-      if (g.attributes.gsh) g.attributes.gsh.needsUpdate = true;
+      for (const n of ['position', 'uv', 'color', 'guv', 'gcA', 'gcB', 'gw', 'gsh', 'normal']) { const at = g.attributes[n]; if (at) { at.clearUpdateRanges(); if (n !== 'normal') at.needsUpdate = true; } }   // whole buffers (after a rut re-shape's row ranges)
       g.computeVertexNormals(); g.computeBoundingSphere();
     }
   }
@@ -1803,8 +1918,7 @@ export class RendererGL {
       if (dyn) {
         if (this.terrain.syncRuts(dyn.ruts)) this._rutDirty = true;
         if (this._rutDirty && (this._rutT += dt) >= G.rutDt && v) {     // re-shape the chunks near the truck (ruts dug this frame)
-          this._rutDirty = false; this._rutT = 0;
-          for (const c of this.chunks) if (c.x1 > v.x - 6 && c.x0 < v.x + 6) { this._chunkY(c); c.rutted = true; }
+          this._rutDirty = false; this._rutT = 0; this._rutReshape(v.x);
         }
         this._logs(dyn.logs || []); this._planks(dyn.planks || []);
       }
@@ -2245,8 +2359,42 @@ export class RendererGL {
       g.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
       this.world.add(g); this.anchorObjs.push(g);
     }
-    this.rope = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 6, 1), new THREE.MeshLambertMaterial({ color: lin('#d8c070') }), ROPE_N);
-    this.rope.count = 0; this.rope.frustumCulled = false; this.rope.castShadow = true; this.rope.visible = false; this.rope.userData.zA = zR; this.rope.userData.kind = 'rope'; this.world.add(this.rope);
+    this.rope = this._cable(); this.rope.userData.zA = zR; this.rope.userData.kind = 'rope'; this.world.add(this.rope); this.world.add(this.rope.userData.end);
+  }
+  /** Old steel cable (TUNING gl.cable): instanced segments, MeshStandard with the code-built strand map + normal map (cableTex);
+   *  the texture runs along the cable by arc length (per-instance aS = arc length at the segment centre, so the lay never
+   *  restarts at a joint), grime per segment (instance colour). userData.end = hook + faded red tag at the anchor end. */
+  _cable() {
+    const C = TUNING.render.gl.cable, tx = this._cableTx || (this._cableTx = cableTex()), geo = new THREE.CylinderGeometry(1, 1, 1, 8, 1);
+    const aS = new THREE.InstancedBufferAttribute(new Float32Array(ROPE_N), 1).setUsage(THREE.DynamicDrawUsage); geo.setAttribute('aS', aS);
+    const m = new THREE.MeshStandardMaterial({ color: 0xffffff, map: tx.map, normalMap: tx.normal, normalScale: new THREE.Vector2(C.nrm, C.nrm), metalness: C.metal, roughness: C.rough });
+    m.onBeforeCompile = sh => {
+      sh.vertexShader = 'attribute float aS;\n' + sh.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>
+#ifdef USE_INSTANCING
+  { float vv = (aS + (uv.y - 0.5) * length(instanceMatrix[1].xyz)) / ${C.lay.toFixed(4)};   // arc length / lay length
+    #ifdef USE_MAP
+    vMapUv.y = vv;
+    #endif
+    #ifdef USE_NORMALMAP
+    vNormalMapUv.y = vv;
+    #endif
+  }
+#endif`);
+    };
+    m.customProgramCacheKey = () => 'cable';
+    const R = new THREE.InstancedMesh(geo, m, ROPE_N);
+    for (let i = 0; i < ROPE_N; i++) { const k = 0.82 + 0.18 * h01r(i, 3); R.setColorAt(i, new THREE.Color(k, k * 0.985, k * 0.96)); }   // grime varies per segment
+    R.userData.aS = aS; R.count = 0; R.frustumCulled = false; R.castShadow = true; R.visible = false;
+    // hook (J: shank + bowl + eye, in its local frame: +y = up the cable toward the truck, the bowl catches the ring rim at the
+    // origin) + a faded red tag tied on the cable just above it, hanging down
+    const end = new THREE.Group(), steel = new THREE.MeshStandardMaterial({ color: lin(C.hook), metalness: 0.75, roughness: 0.5 }), H = C.hookR, t = H * 0.3;
+    const bowl = new THREE.Mesh(new THREE.TorusGeometry(H, t, 6, 14, Math.PI * 1.25), steel); bowl.rotation.z = -Math.PI * 1.25; bowl.position.x = -H; end.add(bowl);
+    const shank = new THREE.Mesh(new THREE.CylinderGeometry(t, t * 1.15, H * 3, 6), steel); shank.position.set(0, H * 1.5, 0); end.add(shank);
+    const eye = new THREE.Mesh(new THREE.TorusGeometry(H * 0.45, t * 0.8, 6, 12), steel); eye.position.set(0, H * 3 + H * 0.4, 0); eye.rotation.y = Math.PI / 2; end.add(eye);
+    const tag = new THREE.Mesh(new THREE.BoxGeometry(C.tag[0], C.tag[1], 0.003), new THREE.MeshStandardMaterial({ color: lin(C.tagCol), roughness: 0.92, metalness: 0 }));
+    tag.position.set(0, 0, 0); end.add(tag); end.userData.tag = tag; end.userData.eyeY = H * 3 + H * 0.85;
+    end.traverse(o => { if (o.isMesh) o.castShadow = true; }); end.visible = false; R.userData.end = end;
+    return R;
   }
   /** Winch rope: a polyline of ROPE_N segments. Taut = the shortest path that stays on / above the drawn ground (trail.js
    *  ropeHull: upper convex hull of the ground + obstacle tops under the line: it bends over crests, trail edges, rocks and logs;
@@ -2254,17 +2402,31 @@ export class RendererGL {
    *  and lies on the ground where it reaches it. Yellow while pulling. */
   _rope(v) {
     const W = v.winch, R = this.rope; if (!R) return;
-    R.visible = !!(W && W.attached && !W.broken);
+    const E = R.userData.end;
+    R.visible = E.visible = !!(W && W.attached && !W.broken);
     if (!R.visible) { R.count = 0; return; }
     const P = this.ropePath(W, v.z || 0), M = this._pm || (this._pm = new THREE.Matrix4()), q = this._rq || (this._rq = new THREE.Quaternion());
     const p = this._rp || (this._rp = new THREE.Vector3()), s = this._rs || (this._rs = new THREE.Vector3()), A = this._ra2 || (this._ra2 = new THREE.Vector3()), U = this._ru2 || (this._ru2 = new THREE.Vector3(0, 1, 0));
+    // hook: its bowl on the ring rim nearest the truck, shank up the last segment; the cable ends at the hook eye
+    const C = TUNING.render.gl.cable, e = P[ROPE_N], f = P[ROPE_N - 1], ux = f[0] - e[0], uy = f[1] - e[1], uz = f[2] - e[2], ul = Math.hypot(ux, uy, uz) || 1;
+    const Y = this._hy || (this._hy = new THREE.Vector3()), X = this._hx || (this._hx = new THREE.Vector3()), Z = this._hz || (this._hz = new THREE.Vector3());
+    Y.set(ux / ul, uy / ul, uz / ul); Z.set(0, 1, 0).cross(Y); if (Z.lengthSq() < 1e-6) Z.set(0, 0, 1); Z.normalize(); X.crossVectors(Y, Z);   // hook plane = cable + up (seen from the side)
+    // the ring rim nearest the truck (ring in the x-z plane) sits in the bottom of the bowl: hook origin = rim + X·H + Y·0.75H
+    const hl = Math.hypot(Y.x, Y.z) || 1, rr = C.ringR, H = C.hookR, rx = e[0] + Y.x / hl * rr, rz = e[2] + Y.z / hl * rr, eyeY = E.userData.eyeY;
+    const hx = rx + X.x * H + Y.x * 0.75 * H, hy = e[1] + X.y * H + Y.y * 0.75 * H, hz = rz + X.z * H + Y.z * 0.75 * H;
+    M.makeBasis(X, Y, Z); M.setPosition(hx, hy, hz); E.matrixAutoUpdate = false; E.matrix.copy(M);
+    const end = this._rEnd || (this._rEnd = [0, 0, 0]); end[0] = hx + Y.x * eyeY; end[1] = hy + Y.y * eyeY; end[2] = hz + Y.z * eyeY;
+    { const tg = E.userData.tag, k = C.tagAt; tg.position.set(0, eyeY + k, 0);   // tag: tied on the cable, hangs straight down (world), faces the camera
+      tg.matrixAutoUpdate = false; const g = this._tgm || (this._tgm = new THREE.Matrix4()), inv = this._tgi || (this._tgi = new THREE.Matrix4());
+      g.makeTranslation(hx + Y.x * (eyeY + k), hy + Y.y * (eyeY + k) - C.tag[1] / 2 - 0.006, hz + Y.z * (eyeY + k) + 0.02); g.multiply(this._tgr || (this._tgr = new THREE.Matrix4().makeRotationZ(0.18)));
+      tg.matrix.copy(inv.copy(M).invert().multiply(g)); }
+    const aS = R.userData.aS.array; let arc = 0;
     for (let i = 0; i < ROPE_N; i++) {
-      const a = P[i], b = P[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz) || 1e-3;
+      const a = P[i], b = i === ROPE_N - 1 ? end : P[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], d = Math.hypot(dx, dy, dz) || 1e-3;
       p.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2); A.set(dx / d, dy / d, dz / d); q.setFromUnitVectors(U, A); s.set(ROPE_R, d + ROPE_R, ROPE_R);
-      R.setMatrixAt(i, M.compose(p, q, s));
+      R.setMatrixAt(i, M.compose(p, q, s)); aS[i] = arc + d / 2; arc += d;
     }
-    R.count = ROPE_N; R.instanceMatrix.needsUpdate = true;
-    R.material.color.set(W.tension > 0.05 * (W.maxPull || 1) ? '#ffd23c' : '#d8c070');
+    R.count = ROPE_N; R.instanceMatrix.needsUpdate = true; R.userData.aS.needsUpdate = true;
   }
   /** Rope polyline (ROPE_N + 1 points [x, y, z]) from the winch state (mount mx/my at truck z mz -> anchor ax/ay at the anchor
    *  row z, paid-out length W.length). Exposed for tests. */
@@ -2421,7 +2583,9 @@ export class RendererGL {
       const slip = o.slip || 0, sp = Math.abs(v.speed || 0), y = (o.hy ?? o.y) - o.radius, hw = ((this.truck && this.truck.tw) || 0.4) / 2;
       const back = -Math.sign(Math.abs(slip) > 0.3 ? slip : v.speed || 1);   // the side the tread throws to (wheelspin), else behind the truck
       if (isWet(o.surface)) {                                          // mud: clumps off the tread, only when it spins or at speed
-        acc[i] += dt * Math.min(30, Math.max(0, Math.abs(slip) - 0.6) * 9 + Math.max(0, sp - 2.5) * 3);
+        const QT = this.q && this.q.T, mk = QT ? QT.mud ?? 1 : 1, cap = QT ? QT.mudCap ?? Infinity : Infinity;   // tier: clump rate x mk, ≤ cap live particles
+        acc[i] += dt * mk * Math.min(30, Math.max(0, Math.abs(slip) - 0.6) * 9 + Math.max(0, sp - 2.5) * 3);
+        if (this.dust.n >= cap) acc[i] = Math.min(acc[i], 0.99);
         for (this._surfCol(o.surface, c); acc[i] >= 1; acc[i]--) {
           if (this.stutter) this.stutter.first('fx', 'mud');
           const s = (0.5 + rnd()) * (1 + Math.min(5, Math.abs(slip) * 0.6 + sp * 0.2));

@@ -22,7 +22,11 @@ export const TUNING = {
     // WebGL prototype (renderer-gl.js, ?r=gl): perspective side camera whose truck plane maps exactly like the 2D view (off-axis
     // frustum); eye raised elev m above the view centre (lens shift) so the trail top reads; fov deg vertical
     gl: { fx: 600, dust: 0.42, smoke: 0.75, lampI: 6, lampNightI: 26, lampDist: 32, lampAngle: 0.5,
-      zStep: 0.2, chunk: 64, rutDt: 0.12,
+      // winch cable (renderer-gl _cable, code-built): galvanised grey, grime, rust flecks; strands per lay, lay length m, normal
+      // bump + scale, metal / rough; hook (radius m, colour), ring radius m (the bowl sits on its rim), faded red tag w x h m, tied tagAt m up the cable
+      cable: { color: '#7d8082', grime: '#3f3b34', rust: '#6b3e26', strands: 6, lay: 0.11, bump: 2.2, nrm: 1.2, metal: 0.55, rough: 0.5,
+        hook: '#4a4c4e', hookR: 0.03, ringR: 0.075, tag: [0.045, 0.065], tagCol: '#7c5046', tagAt: 0.05 },
+      zStep: 0.2, chunk: 64, rutDt: 0.12, rutChunks: 1,   // rut re-shape: every rutDt s, only the dug base columns, ≤ rutChunks chunks per frame (nearest first, the rest the next frames)
       // art (assets/gl, tools/process-assets.mjs; look: renderer-gl.md): texture tile (m, world metres) per class (gravel stones
       // 1-3 cm, clay cracks ~15 cm, next to the 0.46 m tyre radius); anisotropy cap; class blend zone (m into each run at a
       // surface change); normal strength; roughness scale per surface-name part (wet / slick shine); trail-top berm shade; front
@@ -80,7 +84,11 @@ export const TUNING = {
           dryK: { bushWaist: 0.4, bushKnee: 0.5, bushLarge: 0.3, fern: 0.2, scrub: 2.5, deadBush: 2.5 } },
         // objects (static cards, every tier): one per 1 / rate m slot (far side; tries random spots per slot), mix, z past the drawn rim, flat-ground limit (m bump over the card
         // width), clear m off logs / bridges / signs / water, sink x height (branches 0.4 of it)
-        obj: { rate: 1 / 45, tries: 10, mix: { branch: 2, post: 1, cairn: 1, drum: 1, tyre: 1 }, z: [0.15, 0.45], flat: 0.12, clear: 2.0, sink: 0.08 } },
+        obj: { rate: 1 / 45, tries: 10, mix: { branch: 2, cairn: 1, drum: 1, tyre: 1 }, z: [0.15, 0.45], flat: 0.12, clear: 2.0, sink: 0.08 },   // the marker post is the stage / checkpoint post (marker below), never a random prop
+        // stage / checkpoint marker post (renderer-gl _marker: the props-atlas 'post' photo, re-graded in code: darker x dark,
+        // desat share toward the weathered grey-brown tint, like the stumps / logs); height m (stage / checkpoint), sink m; stage
+        // number painted on (cream, worn: wear share of specks gone) at numY (share of the height from the top), size share of the width
+        marker: { stageH: 1.5, cpH: 1.15, sink: 0.08, dark: 0.72, desat: 0.55, tint: '#76695a', paint: '#ddd3bd', numY: 0.27, numS: 0.72, wear: 0.1, scale: 4 } },
       water: { shallow: '#6e5a3a', deep: '#2c2216', foam: '#8a7a5c', deepD: 0.6, fadeD: 0.12, foamD: 0.07, shallowA: 0.5, deepA: 0.93, bank: 0.06, wetH: 0.12, wetA: 0.38, faceD: 0.35, faceTopA: 0.45, faceA: 0.94, nTile: 2.4, nStr: 0.06, swellL: 2.6, swellA: 0.16, rough: 0.55, env: 1.0, ford: 0.05, fordLook: 0.35, fordFade: 1.0, fordWet: 0.6, fordCol: '#5e4b32', dry: 25, splash: '#5e4c34',
         // gorge rivers (river pack): tile m of the primary / detail layers, flow m/s across the trail, sideways drift, normal strength,
         // detail share, crest / trough shade (+-), foam on the crests (height foam0..foam1, alpha), sky reflection, foam + body (murky
@@ -139,11 +147,12 @@ export const TUNING = {
       // the screen's), shadow = sun shadow map px (0 = no sun shadow: contact blobs only), env = rim env map (PMREM), stoch = hex
       // ground tiling + macro term, detail = ground / steep / boulder normal maps + the boulder detail layer (0: colour only, mid
       // roughness), wet = wet mud patches + puddles, river = gorge river pack, props = full trail-edge dressing + grass sway
-      // (0: the lowShare core, still), dust = dust stirred by the truck's wake. docs/renderer-gl.md "Graphics tiers".
+      // (0: the lowShare core, still), dust = dust stirred by the truck's wake, mud = mud clump rate x, mudCap = no new clumps
+      // while the dust pool holds this many particles (high = the pool size 600: unchanged). docs/renderer-gl.md "Graphics tiers".
       tiers: {
-        low: { dpr: 1, shadow: 0, env: 0, stoch: 0, detail: 0, wet: 0, river: 0, props: 0, dust: 0 },
-        med: { dpr: 1.5, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
-        high: { dpr: 2, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1 },
+        low: { dpr: 1, shadow: 0, env: 0, stoch: 0, detail: 0, wet: 0, river: 0, props: 0, dust: 0, mud: 0.4, mudCap: 90 },
+        med: { dpr: 1.5, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1, mud: 0.65, mudCap: 180 },
+        high: { dpr: 2, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1, mud: 1, mudCap: 600 },
       },
       warmBatch: 4, warmSliceMs: 24,                    // loading-screen warm-up: objects per first-draw step; ms of CPU chunks before yielding a frame
       settle: { frames: 12, gapMs: 50, maxMs: 6000 },    // loading screen stays until this many showroom frames in a row came within gapMs

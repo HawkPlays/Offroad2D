@@ -14,6 +14,7 @@ MENU -> GRAPHICS low / med / high, or AUTO (default). Every GL cost knob is per 
 | `river` | 0 | 1 | 1 | gorge river pack (normals + height, 4G) |
 | `props` | 0 | 1 | 1 | full trail-edge dressing + grass sway (0: the `lowShare` 40 % core, still) (4F) |
 | `dust` | 0 | 1 | 1 | dust stirred by the truck's wake |
+| `mud` / `mudCap` | 0.4 / 90 | 0.65 / 180 | 1 / 600 | mud clump rate x; no new clump while the dust pool holds `mudCap` (high = pool: unchanged) |
 
 Measured (S23U, L01 overcast, gl-compare `cw=790` = 1185x534 at med, `o2dAB` in-page pairs = p50 ms of draw + 1-px readback, so CPU + GPU serialised; 2026-12-13; `/root/o2d_tools/p6/ab2.js`):
 
