@@ -723,16 +723,16 @@ body.menu-open #hud.paused { z-index: 11; }
    waits for a stop; the small engine badge = the compressor needs the engine */
 .btn.air { position: relative; min-width: 0; width: clamp(30px, 7.6vmin, 40px); height: clamp(44px, 11.5vmin, 62px); padding: 0; border-radius: 10px; transition: opacity 0.6s ease-out; }
 .btn.air > span, .btn.air > svg { position: absolute; pointer-events: none; }
-.air-psi { left: 0; right: 0; top: 24%; height: 17%; display: flex; align-items: center; justify-content: center;
-  font: 700 clamp(7.5px, 2.1vmin, 10px)/1 system-ui, sans-serif; color: #fff; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+.air-psi { left: 0; right: 0; top: 28%; height: 22%; display: flex; align-items: center; justify-content: center;
+  font: 700 clamp(9px, 2.6vmin, 13px)/1 system-ui, sans-serif; color: #fff; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
   text-shadow: 0 0 1px #000, 1px 0 0 rgba(0, 0, 0, 0.75), -1px 0 0 rgba(0, 0, 0, 0.75), 0 1px 0 rgba(0, 0, 0, 0.75), 0 -1px 0 rgba(0, 0, 0, 0.75); contain: layout paint; }
 .air-pips { left: 0; right: 0; top: 10%; height: 12%; display: flex; justify-content: center; gap: 8%; }
 .air-pips i { height: 100%; aspect-ratio: 1; border-radius: 50%; background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.3); box-sizing: border-box; }
 .btn.air[data-a="0"] .air-pips i, .btn.air[data-a="1"] .air-pips i:nth-child(-n+2), .btn.air[data-a="2"] .air-pips i:first-child { background: #7fe39a; border-color: #d6ffe0; }
 .btn.air[data-a="1"] .air-pips i:nth-child(-n+2), .btn.air[data-a="2"] .air-pips i:first-child { background: #ffb43a; border-color: #ffe1a0; box-shadow: 0 0 4px #ff9a2e; }
-.air-ty { left: 32%; width: 36%; bottom: 19%; height: 38%; border-radius: 30% / 15%; border: 1px solid rgba(255, 255, 255, 0.5); box-sizing: border-box; transform-origin: 50% 100%; will-change: transform;
+.air-ty { left: 0; right: 0; margin: 0 auto; width: 36%; bottom: 14%; height: 38%; border-radius: 30% / 15%; border: 1px solid rgba(255, 255, 255, 0.5); box-sizing: border-box; transform-origin: 50% 100%; will-change: transform;
   background: repeating-linear-gradient(180deg, #2c3037 0 12%, #15171b 12% 20%); }
-.air-gnd { left: 12%; right: 12%; bottom: 16%; height: 2px; border-radius: 1px; background: rgba(255, 255, 255, 0.42); }
+.air-gnd { left: 12%; right: 12%; bottom: 11%; height: 2px; border-radius: 1px; background: rgba(255, 255, 255, 0.42); }
 .air-fl { inset: 0; opacity: 0; }
 .air-fl::before, .air-fl::after { content: ''; position: absolute; top: 50%; width: 13%; aspect-ratio: 1; border: solid #8fd8ff; border-width: 2px 2px 0 0; }
 .air-fl::before { left: 8%; transform: rotate(-135deg); } .air-fl::after { right: 8%; transform: rotate(45deg); }
