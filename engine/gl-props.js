@@ -259,7 +259,7 @@ export class EdgeProps {
         const it = pick('grass') || pick('tussock'), sc = lerp(P.grassS[0], P.grassS[1], rnd()), w = (it && it.kind === 'grass' ? 0.62 : P.grassW) * sc * (bank ? 0.8 : 1), yTop = TR.surfY(x, s * rim), o = I.o(s), e = edgeOffset(x, s, seed);
         const d = bank ? lerp(0.0, 0.04, rnd()) : lerp(0.02, 0.06, rnd()), z = bank ? -(rim + o + lerp(P.bankZ[0], P.bankZ[1], rnd())) : s > 0 ? rim + o + e + 0.015 + 0.03 * rnd() : -(rim + o + e + 0.03 + 0.04 * rnd());
         const lean = rnd() < 0.4 ? (rnd() - 0.5) * 2 * P.grassLean : 0;
-        card(it, { kind: 'grass', x, y: yTop - d, z, w, tilt: this._tilt(TR, x, s, w), lean, bank, flip: rnd() < 0.5, tint: this._grassTint(rnd, I), sway: [lerp(0, 6.28, rnd()), lerp(0.7, 1.3, rnd())], core: rnd() < P.lowShare, sink: 0.04 });
+        card(it, { kind: 'grass', x, y: yTop - d - (s < 0 && !bank ? this._hide(-z - rim - o) : 0), z, w, tilt: this._tilt(TR, x, s, w), lean, bank, flip: rnd() < 0.5, tint: this._grassTint(rnd, I), sway: [lerp(0, 6.28, rnd()), lerp(0.7, 1.3, rnd())], core: rnd() < P.lowShare, sink: 0.04 });
         this.items.grass.push(cards[cards.length - 1]);
       }
     }
@@ -335,7 +335,7 @@ export class EdgeProps {
           let sc = lerp(B.s[0], B.s[1], rnd()), h = it.metres * sc;
           const o = I.o(s), rimY = TR.surfY(x, s * rim);
           let z, y;
-          if (s < 0) { z = -(rim + o + lerp(B.farZ[0], B.farZ[1], rnd())); y = rimY - lerp(B.sink[0], B.sink[1], rnd()) * Math.max(0.6, h); }
+          if (s < 0) { const dz = lerp(B.farZ[0], B.farZ[1], rnd()); z = -(rim + o + dz); y = rimY - this._hide(dz) - lerp(B.sink[0], B.sink[1], rnd()) * Math.max(0.6, h); }
           else {
             z = rim + o + lerp(B.nearZ[0], B.nearZ[1], rnd()); y = rimY - lerp(B.sink[0], B.sink[1], rnd()) * 0.5;
             // rig line: the near lane's tyre bottoms on screen (oblique: screen y = y - z sin30) minus a pad; the bush top stays under it
@@ -359,13 +359,16 @@ export class EdgeProps {
       const long = kind === 'branch', w = long ? it.metres * sc : it.metres * sc / asp, h = long ? w * asp : it.metres * sc;
       const z = -(rim + I.o(-1) + lerp(O.z[0], O.z[1], ro())), [bump] = flatAt(x, -rim, Math.max(0.3, w / 2));
       if (bump > O.flat || near(x, O.clear + w / 2)) continue;
-      const c = { kind: 'object', bk: kind, x, y: TR.surfY(x, -rim) - O.sink * (long ? 0.4 : 1) * h, z, w, h, tilt: this._tilt(TR, x, -1, w), side: -1, flip: ro() < 0.5, tint: [1, 1, 1].map(() => lerp(0.92, 1.06, ro())), core: true };
+      const c = { kind: 'object', bk: kind, x, y: TR.surfY(x, -rim) - this._hide(-z - rim - I.o(-1)) - O.sink * (long ? 0.4 : 1) * h, z, w, h, tilt: this._tilt(TR, x, -1, w), side: -1, flip: ro() < 0.5, tint: [1, 1, 1].map(() => lerp(0.92, 1.06, ro())), core: true };
       cards.push({ it, ...c }); this.items.objects.push(c); break;
     }
   }
   /** Ground tilt (rad) under a card of width w at x along the rim line of side s (the drawn ground it stands on): the card is
    *  rotated by it about its base centre, so its base follows an up / downhill rim instead of a flat base standing on a slope. */
   _tilt(TR, x, s, w) { const T = TUNING.render.gl.props, r = TR.trail.rim ?? 2.85, hw = Math.max(0.15, w / 2); return clamp(Math.atan2(TR.surfY(x + hw, s * r) - TR.surfY(x - hw, s * r), 2 * hw), -T.tiltMax, T.tiltMax); }
+  /** Extra sink (m) for a far-side card dz m behind the drawn rim: the oblique view lifts it by dz sin30 on screen, so its base
+   *  would show above the far rim line (a strip of sky / haze under it); + hideM keeps the base under the rim line. */
+  _hide(dz) { return Math.max(0, dz) * 0.5 + TUNING.render.gl.props.hideM; }
   /** LOW core pick for bushes: exactly every 1 / lowShare-th one (evenly spread, no random clumping of a small count). */
   _lowPick() { const k = this._nb = (this._nb || 0) + 1, q = TUNING.render.gl.props.lowShare; return Math.floor(k * q) !== Math.floor((k - 1) * q); }
   /** Trail-top u (arc length along run g's base, as the top mesh: renderer _arcOf) at x. */

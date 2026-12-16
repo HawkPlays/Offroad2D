@@ -1354,8 +1354,8 @@ export class RendererGL {
     const hood = { x: lerp(hb.x0, hb.x1, 0.6), y: hb.y1 + 0.05, z: 0 };     // overheat steam
     root.traverse(o => { if (o.isMesh && o.name !== 'lampfx') { o.castShadow = o.name !== 'goat-glass'; o.receiveShadow = true; } });
     this.scene.add(root);
-    if (!this.truckBlob) { this.truckBlob = this._blob(12, 6, TUNING.render.gl.blobTruck, this.scene); }
-    if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(6, 4, TUNING.render.gl.blobTyre, this.scene));
+    if (!this.truckBlob) { this.truckBlob = this._blob(22, 10, TUNING.render.gl.blobTruck, this.scene); }
+    if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(8, 6, TUNING.render.gl.blobTyre, this.scene));
     this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
     this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.revC = revC; this.truck.revK = 0; this.truck.tailBase = tailM.color.clone();
     if (goat) { this.truck.goat = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = B - 0.07; }   // coil tops inside the wells (not through the flares)
@@ -2060,18 +2060,31 @@ export class RendererGL {
   }
   /** Lay blob b on the drawn ground: centre (x, z), half sizes hx (along x) / hz (z), yaw (rad), opacity. It ends at the trail rim:
    *  past it the grid would hang down the front face as thin dark triangles (its rows are coarser than the drop). */
+  /** Lay a contact-shadow blob (centre x, z; half sizes hx, hz; yaw) on the drawn ground. The grid is WORLD-anchored (vertices on a
+   *  fixed lattice of cell cx x cz, kept while the blob fits; the texture moves through it by uv): a grid that moved with the truck
+   *  re-sampled a sharp step / bump at new points every frame, its flat cells cut into the ground there and the hidden part
+   *  jumped (flicker while crawling). Each vertex sits on the HIGHEST drawn ground round it (its cell's corners + centre): the
+   *  cells never sink into an edge. */
   _blobPlace(b, x, z, hx, hz, yaw, op) {
     const D = b.userData.pc || (b.userData.pc = {}), rv = this.terrain.rutVer;   // unchanged placement (parked): keep the grid
     b.material.opacity = op; b.visible = op > 0.01;
     if (D.T === this.terrain && D.x === x && D.z === z && D.hx === hx && D.hz === hz && D.a === yaw && D.rv === rv) return;
-    D.T = this.terrain; D.x = x; D.z = z; D.hx = hx; D.hz = hz; D.a = yaw; D.rv = rv;
     const P = b.geometry.attributes.position, T = b.geometry.attributes.uv, { nx, nz } = b.userData, c = Math.cos(yaw), s = Math.sin(yaw), rim = this.terrain.trail.rim ?? 2.85;
+    const ex = Math.abs(hx * c) + Math.abs(hz * s), ez = Math.abs(hx * s) + Math.abs(hz * c);
+    // lattice cells: kept while nx (nz) cells still cover the box with a cell to spare, else re-sized (1 cm steps, 15 % slack)
+    if (!D.cx || nx * D.cx < 2 * ex + D.cx || D.cx > 2.2 * ex / (nx - 1)) D.cx = Math.ceil(2 * ex / (nx - 1) * 1.15 * 100) / 100;
+    if (!D.cz || nz * D.cz < 2 * ez + D.cz || D.cz > 2.2 * ez / (nz - 1)) D.cz = Math.ceil(2 * ez / (nz - 1) * 1.15 * 100) / 100;
+    const cx = D.cx, cz = D.cz, X0 = Math.floor((x - ex) / cx) * cx, Z0 = Math.floor((z - ez) / cz) * cz;
+    const reuseH = D.T === this.terrain && D.rv === rv && D.X0 === X0 && D.Z0 === Z0 && D.cx2 === cx && D.cz2 === cz;   // same lattice: heights stand
+    D.T = this.terrain; D.x = x; D.z = z; D.hx = hx; D.hz = hz; D.a = yaw; D.rv = rv; D.X0 = X0; D.Z0 = Z0; D.cx2 = cx; D.cz2 = cz;
+    const G = (X, Z) => this._groundAt(X, clamp(Z, -rim, rim));
     for (let j = 0; j <= nz; j++) for (let i = 0; i <= nx; i++) {
-      const u = (i / nx * 2 - 1) * hx, w = (j / nz * 2 - 1) * hz, X = x + u * c - w * s, Z0 = z + u * s + w * c, Z = clamp(Z0, -rim, rim), k = j * (nx + 1) + i;
-      const d = Z - Z0; T.setXY(k, 0.5 + (u + d * s) / (2 * hx), 0.5 - (w + d * c) / (2 * hz));   // the texture stays put when a vertex stops at the rim
-      P.setXYZ(k, X, this._groundAt(X, Z) + 0.015, Z);
+      const X = X0 + i * cx, Zw = Z0 + j * cz, Z = clamp(Zw, -rim, rim), k = j * (nx + 1) + i, dx = X - x, dz = Zw - z;
+      const u = dx * c + dz * s, w = -dx * s + dz * c;
+      T.setXY(k, 0.5 + u / (2 * hx), 0.5 - w / (2 * hz));               // unclamped z: the texture stays put where a vertex stops at the rim
+      if (!reuseH) { const a = cx / 2, e = cz / 2; P.setXYZ(k, X, Math.max(G(X, Zw), G(X - a, Zw - e), G(X + a, Zw - e), G(X - a, Zw + e), G(X + a, Zw + e)) + 0.015, Z); }
     }
-    P.needsUpdate = T.needsUpdate = true; b.material.opacity = op; b.visible = op > 0.01;
+    T.needsUpdate = true; if (!reuseH) P.needsUpdate = true; b.material.opacity = op; b.visible = op > 0.01;
   }
   _lumpGeo(geo, ms, surface) {
     const nv = ms.reduce((a, m) => a + (m.NR + 1) * m.NL, 0), pos = new Float32Array(nv * 3), col = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = [];

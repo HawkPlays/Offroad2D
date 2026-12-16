@@ -3702,6 +3702,7 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
     for (const b of E.items.bushes) { cnt.bushes++; nb++; core += b.core ? 1 : 0; kinds.add(b.bk);
       if (Math.abs(b.z) < rim + off(b.x, b.z) - 1e-6) bad.push(`${id}: bush on the trail top x ${n2(b.x)}`);
       if (b.y > TR.surfY(b.x, Math.sign(b.z) * rim) + 1e-6) bad.push(`${id}: bush base above the rim x ${n2(b.x)}`);
+      if (b.side < 0 && b.y - b.z * 0.5 > TR.surfY(b.x, -rim) + (rim + off(b.x, b.z)) * 0.5 - P.hideM + 1e-6) bad.push(`${id}: far ${b.bk} base shows above the far rim line on screen x ${n2(b.x)}`);
       if (b.side > 0 && (b.h > BU.nearMax + 1e-6 || !BU.low.includes(b.bk) || b.y + b.h - b.z * 0.5 > TR.surfY(b.x, 0) - T.half * 0.5 - BU.rigPad + 1e-6)) bad.push(`${id}: near ${b.bk} ${n2(b.h)} m over the rig line x ${n2(b.x)}`);
       if (b.bk === 'fern' && pal !== 'forest') bad.push(`${id}: fern on a ${pal} level`);
       { const hw = Math.max(0.15, b.w / 2), sd = Math.sign(b.z), want = Math.atan2(TR.surfY(b.x + hw, sd * rim) - TR.surfY(b.x - hw, sd * rim), 2 * hw);
@@ -3709,6 +3710,7 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
       if (lvObjs.some(([a, c]) => b.x > a && b.x < c)) bad.push(`${id}: bush on a log / bridge / water / sign x ${n2(b.x)}`); }
     for (const o of E.items.objects) { cnt.objects++; no++; kinds.add(o.bk);
       if (o.z > -(rim + off(o.x, o.z)) || !o.core) bad.push(`${id}: object ${o.bk} not far side / not kept on LOW`);
+      if (o.y - o.z * 0.5 > TR.surfY(o.x, -rim) + (rim + off(o.x, o.z)) * 0.5 - P.hideM + 1e-6) bad.push(`${id}: ${o.bk} base shows above the far rim line on screen x ${n2(o.x)}`);
       if (lvObjs.some(([a, c]) => o.x + o.w / 2 > a - OB.clear && o.x - o.w / 2 < c + OB.clear)) bad.push(`${id}: ${o.bk} touches a log / bridge / water / sign x ${n2(o.x)}`); }
     if (nb && Math.abs(core / nb - P.lowShare) > 0.15) bad.push(`${id}: LOW keeps ${n2(core / nb)} of the bushes`);
     perLevel.push(`${id} ${nb}/${no}`);
@@ -3764,6 +3766,23 @@ test('webgl shadow box snapped to shadow-map texels (headless): while the camera
   }
   const spread = k => Math.max(...fr.map(a => a[k])) - Math.min(...fr.map(a => a[k]));
   check('sub-texel offset of a world point constant while the camera moves', spread(0) < 0.02 && spread(1) < 0.02 && moved > 0.05, `spread u ${n3(spread(0))} v ${n3(spread(1))} texels, camera moved ${n2(moved)} m`);
+});
+test('webgl contact-shadow blobs world-anchored (headless): crawling over the L01 stage-2 step + bump, a blob vertex at a world spot keeps its height (no swimming grid) and never dips under the drawn ground of its cell', ['render', 'smoke'], check => {
+  const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
+  const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
+  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  car.reset(48.0, phys.groundAt(48.0) + 0.6, 0, 0); run(phys, 0.5, () => {});
+  const v0 = car.getState(), dyn = phys.getDynamic(), seen = new Map(); let moved = 0, under = 0, n = 0, verts = 0;
+  for (let f = 0; f < 120; f++) {
+    const d = f * 0.031, v = { ...v0, x: v0.x + d, wheels: v0.wheels.map(o => ({ ...o, x: o.x + d, hx: o.hx != null ? o.hx + d : o.hx })) };
+    G.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2.5D' });
+    for (const b of [G.truckBlob, ...G.tyreBlobs]) { if (!b || !b.visible) continue; const P = b.geometry.attributes.position, D = b.userData.pc;
+      for (let k = 0; k < P.count; k++) { const X = P.getX(k), Y = P.getY(k), Z = P.getZ(k), key = Math.round(X * 1000) + ',' + Math.round(Z * 1000) + ',' + D.cx + ',' + D.cz; verts++;
+        if (seen.has(key) && Math.abs(seen.get(key) - Y) > 1e-4) moved++; seen.set(key, Y);
+        for (const [a, e] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) if (Y < G._groundAt(X + a * D.cx / 2, Z + e * D.cz / 2) + 0.01 && Math.abs(Z + e * D.cz / 2) <= G.terrain.trail.rim) { under++; break; } } }
+    n++;
+  }
+  check('same world spot = same height, never under the cell ground', moved === 0 && under === 0 && verts > 1000, `${n} frames, ${verts} vertices, height changes at a spot ${moved}, under the ground ${under}`);
 });
 test('webgl physics coverage (headless): every physics body and every fixture of every level has a visual (terrain chunk, log mesh, bridge plank instance + posts, rock polygon, chassis + tyres), with and without art', ['render', 'smoke'], check => {
   for (const withArt of [false, true]) for (const id of Object.keys(LEVELS)) {

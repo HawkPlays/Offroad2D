@@ -58,7 +58,7 @@ export const TUNING = {
         // rim is the drop + haze: they floated); rootW = root card width (m)
         stoneGroup: { n: [3, 6], r: [0.025, 0.075], skew: 1.4, small: [0.01, 0.022], smallShare: 0.3 }, grassN: [2, 4], grassS: [0.6, 1.4], grassLean: 0.35, bankShare: 0, bankZ: [0.3, 1.5], rootW: [0.35, 0.7], debrisRim: 0.35, shHi: 1.3,
         dens: { dirt: 1, grassdirt: 1.25, mud: 0.55, clay: 0.6, gravel: 0.55, rock: 0.2 }, stoneDens: { dirt: 0.8, grassdirt: 0.7, mud: 0.35, clay: 0.5, gravel: 1.6, rock: 1.8 },
-        lowShare: 0.4, grassFace: 0, grassCrop: 0.16, grassW: 0.72, tiltMax: 0.6, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
+        lowShare: 0.4, grassFace: 0, grassCrop: 0.16, grassW: 0.72, tiltMax: 0.6, hideM: 0.02, wind: { day: 1, dusk: 0.7, overcast: 1.5, night: 0.45 },
         rootTints: [[1.22, 1.18, 1.12], [1.1, 1.04, 0.98], [1.0, 0.97, 0.92], [1.18, 1.1, 1.0]],
         // debris / lying-twig decals: saturation, contrast toward mid (art colour), alpha, surface tint share (was 0.3: reddish)
         decal: { sat: 0.65, con: 0.65, mid: [0.2, 0.14, 0.09], alpha: 0.85, tint: 0.1 },
