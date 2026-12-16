@@ -2,7 +2,7 @@
 
 ## TUNING
 - `engine/tuning.js` `TUNING` is the single tuning object. Put new numbers there, not inline.
-- Keys: `sim render gears lug shift fourWD locks tyre slip surfaces dig whine softSurface terrain suspension weight variance water fx`.
+- Keys: `sim render gears engDrag flywheel lug shift fourWD locks tyre slip surfaces dig whine softSurface terrain suspension weight variance water fx`.
 - Per-truck overrides live in the truck JSON (vehicles.md). Drivetrain numbers: drivetrain.md.
 
 ## World and stepping

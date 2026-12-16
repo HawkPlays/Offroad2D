@@ -9,7 +9,7 @@ New level = one JSON in `levels/` + a `content.json` entry mirrored in `engine/m
 
 ## Level JSON (only `ground` required)
 - `name, gravity, bottom, spawn {x,y,angle?}, finish {x}, par?`.
-- `surfaces {name: {mu, rr, color, dig?, tail?}}`.
+- `surfaces {name: {mu, rr, color, dig?, hold?, spinFloor?}}`: `hold` = hooked cap × mu, `spinFloor` = grip left at full spin; left out, a name takes both from the stock surface it contains (slickmud → mud), else 1.25 / the tyre's 0.70 (`tyres.md` table).
 - `ground [{surface, points}]`: runs chain, x non-decreasing. `polygons` (rock: `lane` near|far|both).
 - `zones [{x0?,x1?,y0?,y1?, surface, side? L|R|both, z0?, z1?, dy?, climb?}]`: first match wins; dy sums.
 - `logs`: `surface: rock` + `density` = boulder; `embed?`, `free?`, `z0?/z1?` partial width → side wall; `formation: true` boulder + `climb: true` zone = rock formation. Renderer: rock = chunk cluster over its span. `wood?: 'a' | 'b'` (wood logs only, visual: GL bark variant, default 'a'; lint `wood`).

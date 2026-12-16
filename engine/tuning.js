@@ -209,6 +209,14 @@ export const TUNING = {
   //            converter at idle passes no push, drag only). Stopped pointing uphill
   //            (drive direction) more than creepUpDeg it hands over to the gear's staticG hold. Gas on: plain throttle (no floor).
   engDrag: { ref: 'L-', dragG: 0.28, dragP: 1.23, creepG: 0.2, creepUpDeg: 3 },
+  // flywheel carry (spinning tyres): in gear above the idle speed the engine turns with the shaft, engine.inertia x ratio² at the
+  // wheels (Jeep L- ~8200 kg·m² vs 10 for its two tyres). A LOOSE driven tyre therefore cannot stop at once when the gas is eased
+  // or lifted: the shaft falls at (drag x crank drag(rpm) + what the tyres scrub off / ratio) / (engine.inertia x ratio): the
+  // revs wind down like the engine, slowest in L- (the tyres barely load the engine), quicker in taller gears, and the tyre
+  // hooks up only once it is back at its peak slip. Hooked tyres, the brake (clutch out) and tread under the idle speed
+  // (clutch slipping) are not carried.
+  //   drag     x the engine's closed-throttle crank drag (engine.friction + compression x rpm share) while in gear
+  flywheel: { drag: 1.5 },
   // stiction (near-zero-speed static holds): below vStatic (m/s of tread speed relative to the chassis) a braked wheel holds
   // with brake x brakeK x (tyre mu x load x r) on top of its dynamic brake torque (blended out by vStatic: braking distances
   // unchanged), so the tyre's grip -- not the brake -- is the limit; the gear's staticG holds the driven wheels the same way
@@ -286,26 +294,35 @@ export const TUNING = {
     rock: /rock|stone|boulder|slab|ledge|granite|concrete/, mud: /mud|bog|clay|swamp|silt|snow/ },
 
   // -- surfaces: grip multiplier `mu` (x tyre mu) and rolling resistance `rr` (Crr, share of wheel load, x tyre crr) per class.
-  //   A level's `surfaces` adds names / overrides these. planks = bridge decks (legacy name wetwood), logs = timber (wood),
-  //   boulder = loose rocks / rock logs. Soft ground costs far more to roll through than rock (mud 7x, sand 10x).
-  //   Optional per surface: spinFloor (overrides the tyre's), dig, split, drag, rrSink (soft terrain, physics-tuning.md)
+  //   A level's `surfaces` adds names / overrides these (its own name takes hold / spinFloor from the stock name it contains:
+  //   slickmud -> mud). planks = bridge decks (legacy name wetwood), logs = timber (wood), boulder = loose rocks / rock logs.
+  //   Soft ground costs far more to roll through than rock (mud 7x, sand 10x).
+  //   mu         the PEAK: what a just-loose tyre drives with at its peak slip
+  //   hold       hooked (static) cap = hold x mu; default slip.breakLoose 1.25. A braked rig stays put up to atan(hold x mu) and
+  //              slides past it. Rigid ground (rock, wood, ice) keeps the full static bonus: rubber keys into a face that does
+  //              not move. Ground that shears under the tyre has next to none (measured peak vs locked-slide: gravel 0.60 / 0.55,
+  //              dry earth 0.68 / 0.65): dirt 1.1, clay / mud 1.05, gravel / scree / sand / river bed 1.0. docs/tyres.md
+  //   spinFloor  grip left at full spin, share of mu (default: the tyre's 0.70). Mud / clay 0.55: a spun tyre smears the top
+  //              layer to its remoulded strength
+  //   Optional per surface: dig, split, drag, rrSink (soft terrain, physics-tuning.md)
   surfaces: {
     rock:      { mu: 1.05, rr: 0.015 },
     boulder:   { mu: 1.05, rr: 0.015 },
-    gravel:    { mu: 0.72, rr: 0.045 },
-    dirt:      { mu: 0.85, rr: 0.030 },
-    grassdirt: { mu: 0.78, rr: 0.040 },
-    clay:      { mu: 0.40, rr: 0.060 },
-    mud:       { mu: 0.26, rr: 0.110 },
-    sand:      { mu: 0.55, rr: 0.150 },
+    gravel:    { mu: 0.72, rr: 0.045, hold: 1.0 },
+    scree:     { mu: 0.62, rr: 0.040, hold: 1.0 },
+    dirt:      { mu: 0.85, rr: 0.030, hold: 1.1 },
+    grassdirt: { mu: 0.78, rr: 0.040, hold: 1.1 },
+    clay:      { mu: 0.40, rr: 0.060, hold: 1.05, spinFloor: 0.55 },
+    mud:       { mu: 0.26, rr: 0.110, hold: 1.05, spinFloor: 0.55 },
+    sand:      { mu: 0.55, rr: 0.150, hold: 1.0 },
     planks:    { mu: 0.40, rr: 0.020 },
     logs:      { mu: 0.60, rr: 0.020 },
-    ford:      { mu: 0.55, rr: 0.070 },
+    ford:      { mu: 0.55, rr: 0.070, hold: 1.0 },
     ice:       { mu: 0.08, rr: 0.010 },
-    berm:      { mu: 0.72, rr: 0.085, dig: 0 },   // soft dirt trail-edge berms (TRAIL)
+    berm:      { mu: 0.72, rr: 0.085, dig: 0, hold: 1.0 },   // soft dirt trail-edge berms (TRAIL)
     // mud preset "deep": near lane softer (split), digs 2x, a sunk tyre bulldozes (drag x load x sink / r on the hub, rrSink 0):
     // stopped in it, 2WD or open diffs stay stuck; 4WD + both lockers reverse out; momentum in L / L+ carries through
-    deepmud:   { mu: 0.26, rr: 0.080, dig: 2, split: 0.95, drag: 0.3, rrSink: 0 },
+    deepmud:   { mu: 0.26, rr: 0.080, dig: 2, split: 0.95, drag: 0.3, rrSink: 0, hold: 1.05 },   // spin floor = the tyre's: a spun tyre digs down to firmer mud, its cost is the sink
   },
 
   // -- mud digging: sink += kDig · max(0, s − slip0) · mudDepth · (load share) dt per rut cell under the tyre (physics RUT);

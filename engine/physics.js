@@ -294,6 +294,14 @@ export class PhysicsWorld {
     this.surfaces = {};
     for (const k in DEFAULT_SURFACES) this.surfaces[k] = { ...DEFAULT_SURFACES[k] };
     for (const k in (level.surfaces || {})) this.surfaces[k] = { ...this.surfaces[k], ...level.surfaces[k] };
+    // hooked hold / spin floor of a level's own surface name: from the stock surface its name contains (slickmud -> mud, slickclay -> clay)
+    for (const k in this.surfaces) {
+      const sf = this.surfaces[k];
+      if (DEFAULT_SURFACES[k]) continue;
+      let base = null, len = 0;
+      for (const n in DEFAULT_SURFACES) if (n.length > len && k.includes(n)) { base = DEFAULT_SURFACES[n]; len = n.length; }
+      if (base) { if (sf.hold == null && base.hold != null) sf.hold = base.hold; if (sf.spinFloor == null && base.spinFloor != null) sf.spinFloor = base.spinFloor; }
+    }
     this.zones = (level.zones || []).map(z => ({
       x0: z.x0 ?? -INF, x1: z.x1 ?? INF, y0: z.y0 ?? -INF, y1: z.y1 ?? INF, z0: z.z0 ?? -INF, z1: z.z1 ?? INF,
       surface: z.surface, side: z.side || 'both', dy: z.dy || 0,
@@ -889,13 +897,13 @@ export class PhysicsWorld {
         t._ss = this._subN; t.slip = sl; t.lam = lam;
         if (t.loose) { if (lam <= ts.peakSlip) t.loose = false; } else if (lam > ts.peakSlip) t.loose = true;
         if (NOSLIP) t.bite = 1;                                         // dev: O2D_NOSLIP=1 = flat Coulomb grip
-        else if (!t.loose) t.bite = S.breakLoose;                       // hooked: the contact sticks, up to breakLoose x the peak force
+        else if (!t.loose) t.bite = sf.hold ?? S.breakLoose;            // hooked: the contact sticks, up to the surface's hold x the peak force
         else {                                                          // loose: toward the curve over the relaxation length of slip distance
           const tgt = slipCurve(lam, ts.peakSlip, sf.spinFloor ?? ts.spinFloor), k = sl * SUB_DT / ts.relax;
           t.bite += (tgt - t.bite) * (k < 1 ? k : 1);
         }
       }
-      mu *= t.bite;
+      mu *= t.loose || NOSLIP ? t.bite : sf.hold ?? TUNING.slip.breakLoose;   // hooked = this contact's own surface hold (a tyre across two surfaces)
     }
     // a tyre finds no purchase on the steep flank of a partial-width boulder (rock log with zs): no wheelie up the side
     if (s.zs && o.tire && s.rock && Math.abs(wm.normal.y) < LOG.faceNy) mu = Math.min(mu, LOG.faceMu);

@@ -227,8 +227,8 @@ test('traction: rock grips, mud spins', ['terrain', 'smoke'], check => {
   };
   const rock = drive('rock'), mud = drive('mud'), dirt = drive('dirt');
   // tyre bite (TUNING.slip): a hooked tyre keeps its static bite (>= the peak); spinning at full slip it falls to the tyre's spin floor
-  const ice = drive('ice'), FL = TUNING.tyre.spinFloor;
-  check('bite: hooked rock = static (>= 1), spinning ice + mud -> the tyre spin floor (0.70)', rock.bite >= 1 && Math.abs(ice.bite - FL) < 0.03 && Math.abs(mud.bite - FL) < 0.03,
+  const ice = drive('ice'), FL = TUNING.tyre.spinFloor, FM = TUNING.surfaces.mud.spinFloor;
+  check('bite: hooked rock = static (>= 1), spinning ice -> the tyre spin floor (0.70), spinning mud -> the mud floor (0.55)', rock.bite >= 1 && Math.abs(ice.bite - FL) < 0.03 && FM === 0.55 && Math.abs(mud.bite - FM) < 0.03,
     `rock ${n3(rock.bite)} ice ${n3(ice.bite)} mud ${n3(mud.bite)}`);
   check('rock: launches hard', rock.dist > 2.5, `${n2(rock.dist)} m in 1 s, v=${n2(rock.speed)} m/s`);
   // Low ranges redline AT their cap (drivetrain.md): full gas runs the engine to the limiter at 15 km/h, past its torque peak,
@@ -236,7 +236,7 @@ test('traction: rock grips, mud spins', ['terrain', 'smoke'], check => {
   // (creep slip only); a loose surface still spins: mud >= 1.5x dirt, its tyres at the cap (limiter) while the truck lags
   check('wheelspin: dirt grips like rock in L+ (no more than rock creep), mud >= 1.5x dirt', dirt.slip <= rock.slip * 1.2 && dirt.slip * 1.5 <= mud.slip, `rock ${n2(rock.slip)} dirt ${n2(dirt.slip)} mud ${n2(mud.slip)} m/s`);
   const capL = TUNING.gears['L+'].vCapKmh / 3.6;
-  check('mud: wheels spin up to the L+ cap (rev limiter) while the truck lags below 60 % of it (spin floor 0.70: was half with the old 0.55 mud tail)', mud.rpm >= 0.97 * CFG.engine.redlineRpm && mud.speed < 0.6 * capL,
+  check('mud: wheels spin up to the L+ cap (rev limiter) while the truck lags below half of it', mud.rpm >= 0.97 * CFG.engine.redlineRpm && mud.speed < 0.5 * capL,
     `mean slip ${n2(mud.slip)} m/s, rpm ${mud.rpm.toFixed(0)}, truck ${n2(mud.speed)} m/s (cap ${n2(capL)})`);
   check('mud: much slower progress', mud.dist < 0.6 * rock.dist && mud.dist > 0.2, `${n2(mud.dist)} m vs rock ${n2(rock.dist)} m`);
 });
@@ -1107,8 +1107,12 @@ test('content: 5-stage continuous trails are crawlable on a budget (crawl bot, m
   const burn100 = (id, v, b) => b.used * ((VEHICLES[v].fuel || {}).tank ?? 1) * 100 / ((LEVELS[id].finish.x - LEVELS[id].spawn.x) / 100);   // stock-tank % per 100 m
   const rows = order.flatMap(id => Object.entries(fuelRuns[id] || {}).map(([v, b]) => ({ id, v, b, p: burn100(id, v, b) })));
   const perTruck = () => { const m = {}; for (const r of rows) (m[r.v] ||= []).push(r.p); return Object.entries(m).map(([v, a]) => `${v} ${Math.min(...a).toFixed(1)}-${Math.max(...a).toFixed(1)}`).join(', '); };
+  // --jobs splits this test per level: the masher-vs-crawl burn rate is one number over ALL levels (a level whose first gate stops
+  // every masher has no sample of its own), so a split worker hands its samples to the runner, which judges it as this line does
+  const SPLIT = isNode && !!process.env.O2D_SPLIT;
+  if (SPLIT) out(`  [fuel-samples] ${JSON.stringify({ per, mash: mashPer })}`);
   check(`fuel: start tanks; a careful crawl burns ${FUEL_PER_100M[0]}-${FUEL_PER_100M[1]} % of a stock tank per 100 m (x rig tank; refuels apart), full-gas mashing burns >= 1.8x faster`,
-    order.every(id => (LEVELS[id].tank ?? 1) === 1) && rows.every(r => r.p >= FUEL_PER_100M[0] && r.p <= FUEL_PER_100M[1]) && mashPer.length > 0 && avg(mashPer) >= 1.8 * avg(per),
+    order.every(id => (LEVELS[id].tank ?? 1) === 1) && rows.every(r => r.p >= FUEL_PER_100M[0] && r.p <= FUEL_PER_100M[1]) && (SPLIT || (mashPer.length > 0 && avg(mashPer) >= 1.8 * avg(per))),
     `per 100 m: ${perTruck()}; refuelled ${rows.filter(r => r.b.added > 0).map(r => `${r.id}/${r.v} +${Math.round(r.b.added * 100)}%`).join(' ') || 'none'}; per minute crawl ${(avg(per) * 6000).toFixed(1)} %, mash ${(avg(mashPer) * 6000).toFixed(1)} %`);
 });
 
@@ -2135,6 +2139,22 @@ test('x1 tyre set: the per-rig set is live (setTyre / blendTyre): a blended set 
     `hash base ${base.hash} restored ${back.hash} blended ${h.hash} / ${again.hash}, wheel I ${n3(h.car.wheels[0].body.getInertia())}`);
 }));
 
+test('x1 surface hold: on a tilt table a braked rig stays put up to the hooked cap of its surface, atan(hold x mu x tyre mu), and slides there, +-1.5° (tyre mu 1: rock 52.7°, dirt 43.1°, gravel 35.8°, sand 28.8°, clay 22.8°, mud 15.3°)', ['braking', 'full'], check => noJitter(() => {
+  const rows = [], bad = [], g = 9.81, want = { rock: 1.25, dirt: 1.1, gravel: 1, sand: 1, clay: 1.05, mud: 1.05 };
+  for (const id of ['crawler01', 'crawler02'].filter(id => !VEH_ONLY || VEH_ONLY.test(id))) for (const surf of Object.keys(want)) {
+    const sf = X1S[surf], hold = sf.hold ?? TUNING.slip.breakLoose, cap = Math.atan(hold * sf.mu * (VEHICLES[id].wheels.grip ?? 1)) * 180 / Math.PI;
+    // tilt table: gravity swung nose-up (fast to 6° under the cap, then 0.5°/s), stock brakes held; slide = backward faster than 0.1 m/s
+    const { phys, car } = make(flat(surf), { x: 0, y: 0 }, VEHICLES[id]); car.controls.brake = 1; car.controls.fourWD = true; run(phys, 1.5);
+    let deg = 0, at = NaN;
+    run(phys, 60, () => { deg += (deg < cap - 6 ? 8 : 0.5) * FIXED_DT; const r = deg * Math.PI / 180; phys.world.setGravity(planck.Vec2(-g * Math.sin(r), -g * Math.cos(r)));
+      if (car.forwardSpeed() < -0.1) { at = deg; return false; } });
+    rows.push(`${id} ${surf} cap ${cap.toFixed(1)}° slides at ${at.toFixed(1)}°`);
+    if (!(hold === want[surf] && Math.abs(at - cap) < 1.5)) bad.push(`${id} ${surf} (hold ${hold}): cap ${cap.toFixed(1)}°, slides at ${at.toFixed(1)}°`);
+  }
+  check('every surface: the rig first slides within 1.5° of its cap (not before, not later); hold = rock 1.25, dirt 1.1, clay / mud 1.05, gravel / sand 1.0', !bad.length, bad.join('; ') || 'all');
+  check.report('surface hold', rows.join(' | '));
+}));
+
 test('x1 spin-out recovery: floored against a rock step the driven tyres break loose and fall to the spin floor; back off the gas: they hook up; rolling resistance stops a coasting rig and never moves a parked one', ['terrain', 'full'], check => noJitter(() => {
   const rows = [];
   for (const id of X1R) {
@@ -2151,7 +2171,8 @@ test('x1 spin-out recovery: floored against a rock step the driven tyres break l
     const loose3 = rear.some(w => w.tire.loose);
     rows.push(`${id}: floored bite ${n2(bite1)} tread ${n2(spin1)} m/s -> off gas hooked in ${n2(tHook)} s bite ${n2(bite2)} tread ${n2(spin2)} m/s; feathered ${loose3 ? 'LOOSE' : 'hooked'}`);
     check(`${id}: floored (L-, rear drive, locked) both rear tyres spin and lose grip (bite at the spin floor ${TY.spinFloor} +-0.05)`, loose1 && Math.abs(bite1 - TY.spinFloor) < 0.05 && spin1 > 0.8, `loose ${loose1} bite ${n2(bite1)} tread ${n2(spin1)} m/s`);
-    check(`${id}: off the gas they hook up again (within 2 s, tread stopped, grip back at >= 95 % of the peak) and stay hooked on a feathered gas`, !loose2 && tHook < 2 && spin2 < 0.2 && bite2 >= 0.95 && !loose3, `hooked ${!loose2} after ${n2(tHook)} s, bite ${n2(bite2)}, tread ${n2(spin2)} m/s`);
+    check(`${id}: the spin winds down with the engine (flywheel carry, TUNING.flywheel): the hook-up in L- takes > 0.3 s`, tHook > 0.3, `${n2(tHook)} s`);
+        check(`${id}: off the gas they hook up again (within 2 s, tread stopped, grip back at >= 95 % of the peak) and stay hooked on a feathered gas`, !loose2 && tHook < 2 && spin2 < 0.2 && bite2 >= 0.95 && !loose3, `hooked ${!loose2} after ${n2(tHook)} s, bite ${n2(bite2)}, tread ${n2(spin2)} m/s`);
   }
   // rolling resistance is a friction torque: parked in neutral nothing moves; coasting, the mud stops it far sooner than rock
   const coast = surf => { const { phys, car } = make(flat(surf), { x: 0, y: 0 }, VEHICLES.crawler01); run(phys, 1); car.controls.gate = 'N'; run(phys, 0.5); const x0 = car.getState().x; run(phys, 3); const still = Math.abs(car.getState().x - x0);

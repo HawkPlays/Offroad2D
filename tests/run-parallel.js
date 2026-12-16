@@ -35,8 +35,10 @@ export async function main(argv = process.argv.slice(2)) {
   for (const t of rest) { const g = groups.reduce((m, x) => (x.w < m.w ? x : m)); g.names.push(t.n); g.w += t.w; }
   tasks.push(...groups.filter(g => g.names.length));
   tasks.sort((a, b) => b.w - a.w);
-  const merged = new Map(), secs = {}, xf = new Set();
+  const merged = new Map(), secs = {}, xf = new Set(), fuel = { n: 0, per: [], mash: [] };
   const onLine = l => {
+    const fs = /^\s*\[fuel-samples\] (.*)$/.exec(l);                // content split: crawl / masher burn rates of one level (judged below)
+    if (fs) { const o = JSON.parse(fs[1]); fuel.n++; fuel.per.push(...o.per); fuel.mash.push(...o.mash); return; }
     const m = /^(PASS|FAIL|XFAIL)  (.*?)  \[([\d.]+)s\]$/.exec(l);
     if (m) { merged.set(m[2], (merged.get(m[2]) ?? true) && m[1] !== 'FAIL'); if (m[1] === 'XFAIL') xf.add(m[2]); secs[m[2]] = (secs[m[2]] || 0) + +m[3]; }
     if (!/tests passed|^\s*$/.test(l) && !noise(l)) console.log(l);
@@ -47,12 +49,18 @@ export async function main(argv = process.argv.slice(2)) {
     while (next < tasks.length) {
       const t = tasks[next++], k = next;
       const r = await run(pass.concat(['--tier', tier]), {
-        O2D_NAMES: JSON.stringify(t.names), ...(t.hz ? { O2D_HZ: String(t.hz) } : {}), ...(t.levels ? { O2D_LEVELS: '^(' + t.levels.join('|') + ')$' } : {}),
+        O2D_NAMES: JSON.stringify(t.names), ...(t.hz ? { O2D_HZ: String(t.hz) } : {}), ...(t.levels ? { O2D_LEVELS: '^(' + t.levels.join('|') + ')$', O2D_SPLIT: '1' } : {}),
       }, onLine);
       if (r.code !== 0 && r.err) console.log(`task ${k} stderr: ${r.err.slice(0, 600)}`);
       runs.push(r);
     }
   }));
+  // the content test's masher burn rate, over all levels like the single-process run: >= 1 masher sample, mean >= 1.8 x the crawl mean
+  if (fuel.n) {
+    const avg = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length), ok = fuel.mash.length > 0 && avg(fuel.mash) >= 1.8 * avg(fuel.per);
+    console.log(`      ${ok ? 'ok  ' : 'FAIL'} content fuel, all levels: full-gas mashing burns >= 1.8x faster than a careful crawl  [per minute crawl ${(avg(fuel.per) * 6000).toFixed(1)} %, mash ${(avg(fuel.mash) * 6000).toFixed(1)} % (${fuel.mash.length} masher samples, ${fuel.n} levels)]`);
+    if (!ok) for (const n of names.filter(n => CRAWL.test(n))) merged.set(n, false);
+  }
   const failed = [...merged].filter(([, ok]) => !ok).map(([n]) => n), crashed = runs.filter(r => r.code !== 0 && !failed.length);
   console.log('');
   console.log(`${merged.size - failed.length}/${merged.size} tests passed${xf.size ? ` (${xf.size} expected-fail)` : ''}${failed.length ? ' — FAILED: ' + failed.join('; ') : ''} (${jobs} workers, ${((Date.now() - t0) / 1000).toFixed(0)} s wall, tier ${tier})`);

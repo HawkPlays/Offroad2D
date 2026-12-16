@@ -178,6 +178,10 @@ class DrivelineJoint extends planck.Joint {
     this.sgn = 1;                     // drive direction of the cap
     this.imp = [0, 0, 0, 0];          // per-wheel net driveline impulse this step (forward +)
     this.motorImp = 0;
+    this.flyOn = false;               // flywheel carry (TUNING.flywheel): loose driven tyres can't slow faster than the engine
+    this.fly = 0;                     //   shaft floor this sub-step (drive direction +, rad/s) before the carry's own drain
+    this.flyI = 1;                    //   engine inertia at the wheels (kg·m², engine.inertia x ratio²)
+    this.flyImp = 0;                  //   carry impulse this sub-step (drive direction, >= 0)
     this.drv = [];                    // indices of the wheels currently connected to the engine
     this._it = 0;
     this._K = 1;
@@ -199,14 +203,14 @@ class DrivelineJoint extends planck.Joint {
     return d;
   }
 
-  _motor(l) {
+  _push(l) {
     const w = this.wh, d = this.drv, n = d.length;
     if (!n) return;
     const s = DIR * l / n;
     for (let k = 0; k < n; k++) { const i = d[k]; w[i].c_velocity.w += w[i].m_invI * s; this.imp[i] += l / n; }
     this.ch.c_velocity.w -= this.ch.m_invI * this.rho * DIR * l;   // drive-torque reaction on the chassis (TUNING.weight.driveReaction share)
-    this.motorImp += l;
   }
+  _motor(l) { this._push(l); this.motorImp += l; }
 
   _shaft() {
     const w = this.wh, d = this.drv, n = d.length;
@@ -240,7 +244,7 @@ class DrivelineJoint extends planck.Joint {
   initVelocityConstraints() {
     const w = this.wh, d = this.driven(), n = d.length;
     this._it = 0;
-    this.motorImp = 0;
+    this.motorImp = 0; this.flyImp = 0;
     this.imp[0] = this.imp[1] = this.imp[2] = this.imp[3] = 0;
     let s = 0;
     for (let k = 0; k < n; k++) s += w[d[k]].m_invI;
@@ -263,6 +267,12 @@ class DrivelineJoint extends planck.Joint {
       const acc = clamp(this.motorImp + l, this.minImp, this.maxImp);
       l = acc - this.motorImp;
       if (l !== 0) this._motor(l);
+      // flywheel carry: the engine is geared to the shaft, so the shaft falls no faster than the engine's own drag slows its
+      // inertia (fly), and every N·m·s the tyres take out of it slows it further (flyImp / flyI): one-sided, implicit
+      if (this.flyOn) {
+        const sg = this.sgn, a = Math.max(0, this.flyImp + (this.fly - this.flyImp / this.flyI - sg * this._shaft()) / (this._K + 1 / this.flyI));
+        if (a !== this.flyImp) { this._push(sg * (a - this.flyImp)); this.flyImp = a; }
+      }
     }
     const center = this.fourWD && !this.broken[0] && !this.broken[1];
     for (let pass = 0; pass < 2; pass++) {
@@ -471,6 +481,7 @@ export class Vehicle {
       w.body.setAngularVelocity(0);
       w.tire.loose = false; w.tire.bite = TUNING.slip.breakLoose; w.tire.slip = 0; w.tire.lam = 0;   // placed = hooked up (no stale slip after a respawn)
     }
+    if (this.driveline) this.driveline.flyOn = false;
   }
 
   /** Respawn: teleport (default = spawn, trail centre) AND repair every hardcore failure / damage. */
@@ -493,7 +504,7 @@ export class Vehicle {
     this._4wd = false; this.fourWDPending = false;   // 4WD engaged / requested but waiting (too fast, or a wheel spinning in the air)
     this._lockOut = false; this.lockAuto = false;    // e-locker auto-out above TUNING.locks.offKmh (HUD flashes while requested)
     this._yawMul = 1;                                // locker yaw-rate penalty on hard ground (TUNING.locks)
-    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Ts: 0, alpha: 0 };   // per-step drive request, applied per sub-step
+    this._drv = { mode: 0, sgn: 1, sRed: 0, Tw: 0, Tb: 0, Ts: 0, alpha: 0, dec: 0, Ie: 0, sLock: 0 };   // per-step drive request, applied per sub-step
     this._creep = false;              // idle governor creep (TUNING.engDrag creepG) active
     this._spawnHold = 1;                             // spawn in N: held until the first gear (2 = N seen)
     this._startHold = false; this._flat = true; this.holding = false;   // gas-off brake hold (TUNING.hold): after a key start / flat / past the rim
@@ -1154,6 +1165,13 @@ export class Vehicle {
     return v.x * q.c + v.y * q.s;
   }
 
+  /** Any engine-connected tyre broken loose (tyre state of its last contact)? */
+  _looseDriven() {
+    const d = this.driveline.driven();
+    for (let k = 0; k < d.length; k++) if (this.wheels[d[k]].tire.loose) return true;
+    return false;
+  }
+
   /** Propeller-shaft speed (forward +, rad/s) of the wheels currently connected to the engine. */
   shaftSpeed() {
     const d = this.driveline.driven(), n = d.length;
@@ -1261,7 +1279,8 @@ export class Vehicle {
     // carries on to the first gas; picking N later rolls free as ever
     if (this._spawnHold && !this.neutral) { if (this._spawnHold === 2 && pedal <= 0.001) this._startHold = true; this._spawnHold = 0; }
     else if (this._spawnHold) this._spawnHold = 2;
-    const holdOn = this.neutral ? !!this._spawnHold : pedal <= 0.001 && (this._startHold || this._flat || pastRim);
+    // (the flat hold waits for spinning tyres to wind down with the engine: TUNING.flywheel)
+    const holdOn = this.neutral ? !!this._spawnHold : pedal <= 0.001 && (this._startHold || (this._flat && !dl.flyOn) || pastRim);
     this.holding = holdOn;
     // a taut rope pulling (tension builds past a slack reel) eases the holds out over `winchN`: they would only fight the winch
     const wn0 = this.winch, kW = wn0 && wn0.attached && wn0.reel > 0 ? 1 - clamp(wn0.tension / HO.winchN, 0, 1) : 1;
@@ -1378,8 +1397,14 @@ export class Vehicle {
     } else D.mode = 0;
     // driving or idle-governing (any gear), the engine braking is the rpm-rising drag (brakeG stays for the braked / winching /
     // held-uphill / dead-engine cases)
-    if (D.mode === 1)
+    if (D.mode === 1) {
       D.Tb = kG * ED.dragG * this.weight * cfg.wheels.radius * Math.pow(Math.max(0, (Math.abs(shaft) - sIdle) / (sTop - sIdle)), ED.dragP);
+      // flywheel carry (TUNING.flywheel, _subStep): Low / R above the idle speed the clutch is locked, the engine turns with the
+      // shaft (inertia x ratio² at the wheels) and, fuel cut, slows only with its own drag: dec = the shaft's fall rate from that
+      // alone. H: the converter slips on overrun, the engine is not geared to the wheels (Ie 0 = no carry)
+      D.Ie = low ? e.inertia * G * G : 0; D.sLock = sIdle;
+      D.dec = T.flywheel.drag * crankDrag(e, Math.min(Math.abs(shaft) * G * 30 / Math.PI, e.redlineRpm), 0) / (e.inertia * G);
+    }
     if (hc.crank > 0) this._rpmTarget = hc.crankKick > 0 ? e.idleRpm * 0.8 : e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
     else if (!this.engineRunning()) this._rpmTarget = 0;
     else if (!connected) this._rpmTarget = e.idleRpm + a * (e.redlineRpm - e.idleRpm) * 0.92;   // free-revs (no load)
@@ -1612,9 +1637,13 @@ export class Vehicle {
       // gas on: up to Tw forward; past the ceiling (downhill / gas eased) the engine holds back with its engine braking
       dl.minImp = sg > 0 ? -D.Tb * h : -D.Tw * h;
       dl.maxImp = sg > 0 ? D.Tw * h : D.Tb * h;
+      // a spinning (loose) driven tyre winds down with the engine: gas eased / off, the shaft falls at the engine's drag rate
+      // plus what the tyres scrub off (DrivelineJoint flywheel carry). Hooked tyres, the brake and a slipping clutch (below the
+      // idle speed) are not carried: engine braking, holds and creep stay as they are
+      if ((dl.flyOn = D.Ie > 0 && s > D.sLock && this._looseDriven())) { dl.fly = Math.max(D.sLock, s - D.dec * h); dl.flyI = D.Ie; }
     } else {
       dl.target = 0; dl.initImp = 0; dl.minImp = -D.Tb * h; dl.maxImp = D.Tb * h;   // off the gas: in-gear engine braking toward a stop
-      dl.capW = 0;
+      dl.capW = 0; dl.flyOn = false;
     }
     this._suspension(h);
   }
