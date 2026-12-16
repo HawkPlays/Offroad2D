@@ -193,12 +193,23 @@ export function rimGeometry(p) {
 /** Tyre / rim material with a night-safe light floor + rim light + headlight spill (MeshStandard; uniforms on userData.tyre:
  *  uFloor (colour x albedo, never pure black), uRim (fresnel rim colour), uLamp (spill colour), uLampDir (view space)). */
 export function tyreMaterial(o) {
-  const { spec, f90, dust, ...std } = o, m = new THREE.MeshStandardMaterial(std);
-  const U = { uFloor: { value: new THREE.Color(0, 0, 0) }, uRim: { value: new THREE.Color(0, 0, 0) }, uLamp: { value: new THREE.Color(0, 0, 0) }, uLampDir: { value: new THREE.Vector3(1, 0, 0) },
+  const { spec, f90, dust, air, ...std } = o, m = new THREE.MeshStandardMaterial(std);
+  const U = { uAirA: { value: new THREE.Vector4(0, -1, 1e3, 0) }, uAirB: { value: new THREE.Vector3(0.3, 0.5, 0.2) }, uFloor: { value: new THREE.Color(0, 0, 0) }, uRim: { value: new THREE.Color(0, 0, 0) }, uLamp: { value: new THREE.Color(0, 0, 0) }, uLampDir: { value: new THREE.Vector3(1, 0, 0) },
     uSpec: { value: o.spec ?? 1 }, uF90: { value: o.f90 ?? 1 }, uDust: { value: dust || new THREE.Color(0, 0, 0) } };   // rubber: low specular (F0 x uSpec, grazing F90); dust: the albedo blends to uDust by the geometry's `dust` attribute
   m.userData.tyre = U;
   m.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, U);
+    // aired-down look (render only, per wheel: renderer-gl _squash): uAirA = (contact-down direction in the tyre's own xy, flat cap
+    // along it, sidewall bulge m), uAirB = (bead radius, radius, half-width). Everything past the cap moves back onto the flat
+    // (footprint); the lower sidewall near the contact swells out along the axle (none at the bead or the shoulder, none on top).
+    if (air) {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform vec4 uAirA; uniform vec3 uAirB;').replace('#include <begin_vertex>', `#include <begin_vertex>
+  { float ac = dot(transformed.xy, uAirA.xy);
+    if (uAirA.w > 0.0) { float rr = max(length(transformed.xy), 1e-4), s = clamp((rr - uAirB.x) / (uAirB.y - uAirB.x), 0.0, 1.0);
+      float wb = smoothstep(0.3, 0.95, ac / rr) * sin(3.14159 * clamp(s * 1.2, 0.0, 1.0)) * smoothstep(0.45, 0.85, abs(transformed.z) / uAirB.z);
+      transformed.z += sign(transformed.z) * uAirA.w * wb; }
+    if (ac > uAirA.z) transformed.xy -= uAirA.xy * (ac - uAirA.z); }`);
+    }
     if (dust) {
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float dust; varying float vDust;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvDust = dust;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vDust; uniform vec3 uDust;').replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uDust, vDust);');
@@ -209,7 +220,7 @@ export function tyreMaterial(o) {
   { vec3 vd = normalize(vViewPosition); float fr = pow(1.0 - clamp(dot(normal, vd), 0.0, 1.0), 3.0);
     totalEmissiveRadiance += diffuseColor.rgb * uFloor + uRim * fr * (0.08 + diffuseColor.rgb) + uLamp * diffuseColor.rgb * max(0.0, dot(normal, uLampDir)); }`);
   };
-  m.customProgramCacheKey = () => dust ? 'o2d-tyre-dust' : 'o2d-tyre';
+  m.customProgramCacheKey = () => (dust ? 'o2d-tyre-dust' : 'o2d-tyre') + (air ? '-air' : '');
   return m;
 }
 

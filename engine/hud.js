@@ -192,14 +192,14 @@ export function createHud(root, handlers = {}) {
   state.air = 0;
   const air = els.air = mk('btn air', '', zones.bc);
   air.setAttribute('aria-label', 'tyre pressure (tap: road, trail, crawl) · key P'); air.title = 'tyre pressure';
-  air.innerHTML = '<span class="air-pips"><i></i><i></i><i></i></span><span class="air-ty"></span><span class="air-gnd"></span><span class="air-fl"></span>' + svg('engine', 'air-key');
+  air.innerHTML = '<span class="air-psi">32</span><span class="air-pips"><i></i><i></i><i></i></span><span class="air-ty"></span><span class="air-gnd"></span><span class="air-fl"></span>' + svg('engine', 'air-key');
   const syncAir = () => { air.dataset.a = String(state.air); air.classList.toggle('on', state.air > 0); };
   function airStep() {
     if (isLk('air') || paused) return;
     state.air = (state.air + 1) % 3; syncAir(); buzz('toggle'); tutUsed('air');
   }
   on(air, 'pointerdown', e => { e.preventDefault(); act.fire('air'); });
-  const airTy = air.querySelector('.air-ty');
+  const airTy = air.querySelector('.air-ty'), airPsi = air.querySelector('.air-psi');   // psi readout: the REAL pressure (text only when the whole psi changes)
   syncAir();
   let lockBlinkT = null;
   // cycle (r13: an F-only step): open -> R -> F -> F+R -> open; 2WD: open -> R -> (front blinks red) open
@@ -1108,6 +1108,7 @@ export function createHud(root, handlers = {}) {
       const va = v.air;
       if (va) {
         const kq = Math.round(va.k * 50), fl = va.flow | 0, wt = va.wait || '';
+        const pq = Math.round(va.psi); if (air._p !== pq) { air._p = pq; airPsi.textContent = String(pq); }
         if (air._k !== kq) { air._k = kq; airTy.style.transform = `scale(${(1 + 0.24 * va.k).toFixed(3)}, ${(1 - 0.2 * va.k).toFixed(3)})`; }
         if (air._f !== fl) { air._f = fl; air.classList.toggle('dn', fl < 0); air.classList.toggle('up', fl > 0); if (!fl && air._w === '' && wt === '') buzz('commit'); }
         if (air._w !== wt) { air._w = wt; air.classList.toggle('wait', wt !== ''); air.classList.toggle('noeng', wt === 'engine'); }

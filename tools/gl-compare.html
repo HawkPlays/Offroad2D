@@ -33,6 +33,7 @@ async function build() {
     if (sr) r.setShowroom(true);
   }
   if (!sr && get('x', null) != null) { const x = +get('x'); car.reset(x, phys.groundAt(x) + 0.5, 0, 0); }   // &x=<m>: start there
+  if (get('air', null) != null) car.setAir(+get('air'));            // &air=0|1|2: tyre pressure preset (road / trail / crawl), set at once
   if (!sr) { car.startEngine(); Object.assign(car.controls, { range: 'L', throttle: +get('gas', 0.6), fourWD: true, steer: +get('steer', 0), winch: +get('winch', 0), reverse: get('rev', '0') === '1' }); }
   else Object.assign(car.controls, { brake: 1 });
   const St = { R, car, phys, sr, dyn: phys.getDynamic() };
@@ -85,6 +86,17 @@ window.o2dView = async ({ yaw = 0.75, pitch = 0.2, dist = 7.5, fov = 30, cx = 0,
   G.gl.clear(); G.gl.render(G.bg.scene, G.bg.camera); G.gl.clearDepth(); G.gl.render(G.scene, cam);
   const c = document.createElement('canvas'); c.width = G.w; c.height = G.h; c.getContext('2d').drawImage(G.canvas, 0, 0);
   return { w: c.width, h: c.height, url: c.toDataURL('image/jpeg', q) };
+};
+/** Tyre close-ups both ways: 2.5D canvas crop round the near tyre + the GL o2dTyre frame (zoom x ppm); shots [{name, url}]. */
+window.o2dTyres = async ({ zoom = 5, q = 0.9, L = null } = {}) => {
+  await ready(); const C = S.R[0], f = S.f, v = f.vehicle, b0 = C.ppmBase;
+  const o = v.wheels.reduce((a, c) => ((c.z || 0) > (a.z || 0) || ((c.z || 0) === (a.z || 0) && c.x > a.x) ? c : a));
+  C.ppmBase = b0 * zoom * 0.55; C.cam.ready = false; C.draw({ ...f, dt: 0, anchor: [0.5, 0.25] }); C.ppmBase = b0;
+  const T = C._T || { Dx: 0, Dy: 0 }, sx = C._ox + C.ppm * ((o.hx ?? o.x) + (o.lz || 0) * T.Dx), sy = C._oy - C.ppm * ((o.hy ?? o.y) + (o.lz || 0) * T.Dy);
+  const hw = Math.round(o.radius * C.ppm * 1.7), c = document.createElement('canvas'); c.width = c.height = 2 * hw;
+  c.getContext('2d').drawImage(C.canvas, sx - hw, sy - hw, 2 * hw, 2 * hw, 0, 0, 2 * hw, 2 * hw);
+  const g = await window.o2dTyre({ zoom, q, L });
+  return { psi: S.car.air.psi, k: +S.car.air.k.toFixed(2), r: g.r, shots: [{ name: '25d', url: c.toDataURL('image/jpeg', q) }, { name: 'gl', url: g.url }] };
 };
 /** Headlight state probe: draws n frames with the vehicle state patched (e.g. {engineOn: false, stalled: true} or
  *  {hardcore: {...v.hardcore, cranking: true}}), returns the GL lamp level + beam / glow opacities per frame (last `keep`). */

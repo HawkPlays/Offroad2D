@@ -1430,15 +1430,15 @@ export class RendererGL {
     const rimCol0 = lin(lk.rim || '#9aa0a8'), rl = 0.2126 * rimCol0.r + 0.7152 * rimCol0.g + 0.0722 * rimCol0.b, rimCol = rimCol0.clone().multiplyScalar(Math.min(1, G0.rimMaxLum / Math.max(1e-4, rl))), hole = fm ? fm.hole : 0.58, artRim = fm && !fm.hollow;
     const mkM = front => {
       const T2 = AT ? { tread: AT['wheel_tread' + ta], face: AT['wheel_face' + ta], tn: AT['wheel_tread' + ta + '_n'], fn: AT['wheel_face' + ta + '_n'] } : null;
-      const RB = G0.tyreRubber, rub = { roughness: RB.rough, metalness: 0, spec: RB.spec, f90: RB.f90, vertexColors: true, dust: lin(G0.tyreDust.col) };   // vertex colour = cavity darkening   // rubber: rough, low specular
+      const RB = G0.tyreRubber, rub = { roughness: RB.rough, metalness: 0, spec: RB.spec, f90: RB.f90, vertexColors: true, dust: lin(G0.tyreDust.col), air: true };   // vertex colour = cavity darkening   // rubber: rough, low specular
       const M = T2 ? { tread: tyreMaterial({ map: T2.tread, normalMap: T2.tn, ...rub }), face: tyreMaterial({ map: T2.face, normalMap: T2.fn, ...rub }) }
         : { tread: tyreMaterial({ color: lin('#1d1d1f'), map: this.tex, ...rub }), face: tyreMaterial({ color: lin('#3a3a3e'), map: this.tex, ...rub }) };
       if (T2) { M.tread.normalScale.set(1.2, 1.2); M.face.normalScale.set(1.1, -1.1); }   // face uv: v up = art up (y flip in the art = −y)
       const RF = G0.rimFinish[lk.rimFinish] || G0.rimFinish.paint;   // metal / paint finish (look.rimFinish), reflections: _applyEnv
-      M.rim = tyreMaterial({ color: artRim ? 0xffffff : rimCol, map: artRim && T2 ? T2.face : null, vertexColors: true, side: THREE.DoubleSide, roughness: artRim ? 0.6 : RF.rough, metalness: artRim ? 0.2 : RF.metal });
+      M.rim = tyreMaterial({ air: false, color: artRim ? 0xffffff : rimCol, map: artRim && T2 ? T2.face : null, vertexColors: true, side: THREE.DoubleSide, roughness: artRim ? 0.6 : RF.rough, metalness: artRim ? 0.2 : RF.metal });
       M.front = front; return M;
     };
-    const tyreMats = [mkM(true), mkM(false)];
+    const tyreMats = [mkM(true), mkM(true), mkM(false), mkM(false)];   // per wheel (own aired-down uniforms), same programs
     this._tyreMats = tyreMats; this._envOn = null;                     // rims pick up the atmosphere env map on the next draw
     const steelM = new THREE.MeshLambertMaterial({ color: lin(pt.frame || '#2a2d33') });
     const tyreP = { radius: r, width: tw, seg: G0.wheelSeg, artHole: hole, rib: G0.tyreRib * r, dust: G0.tyreDust, style: G0.rimStyle[lk.rimFinish] || G0.rimStyle.steel, beadlock: !!lk.beadlock, bulge: G0.bulge, crown: G0.crown, crownDrop: G0.crownDrop, shoulderN: G0.shoulderN, splitDeg: G0.splitDeg, ao: G0.tyreAO, bead: G0.tyreBead * tw, sideSeg: G0.sideSeg, hole: Math.max(hole, G0.rimFrac), inset: G0.rimInset, lugDepth: G0.lugDepth * r,
@@ -1448,9 +1448,9 @@ export class RendererGL {
     for (let i = 0; i < 4; i++) {
       // w (hub, steer) -> sq (tyre squash along the contact normal: rotate, scale, rotate back) -> un -> spin (rolling) -> meshes
       const w = new THREE.Group(), sq = new THREE.Group(), un = new THREE.Group(), spin = new THREE.Group(); w.add(sq); sq.add(un); un.add(spin);
-      spin.add(makeTyre(tyreP, tyreMats[i < 2 ? 0 : 1]));
+      spin.add(makeTyre(tyreP, tyreMats[i]));
       const kn = new THREE.Mesh(knuckleG, steelM); w.add(kn);              // hub knuckle: inboard of the tyre, steers, no spin
-      Object.assign(w.userData, { spin, sq, un, kn, pen: 0 }); root.add(w); wheels.push(w);
+      Object.assign(w.userData, { spin, sq, un, kn, pen: 0, air: [tyreMats[i].tread.userData.tyre, tyreMats[i].face.userData.tyre], airB: [r * tyreP.hole, tw / 2 + (G0.bulge || 0)] }); root.add(w); wheels.push(w);
     }
     // suspension, posed from the physics each frame: per axle a solid axle tube (inboard hub -> hub) + diff, per wheel a link
     // (frame pivot -> axle) and a coil-over (shock mount -> axle: coil spring around a damper)
@@ -1479,7 +1479,7 @@ export class RendererGL {
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
     // wet look (gl-scene wetPatch): every lit part darkens + glosses under the chassis-frame water line; tyres whole (front / rear axle)
     { const K = this.truck; K.wet = wetUniforms(); K.wetT = [wetUniforms(), wetUniforms()];
-      for (let a = 0; a < 2; a++) for (const m of [tyreMats[a].tread, tyreMats[a].face, tyreMats[a].rim]) wetPatch(m, K.wetT[a], true);
+      for (let a = 0; a < 4; a++) for (const m of [tyreMats[a].tread, tyreMats[a].face, tyreMats[a].rim]) wetPatch(m, K.wetT[a < 2 ? 0 : 1], true);
       root.traverse(o => { if (o.isMesh && o.material) for (const m of [].concat(o.material)) if (!m.isMeshBasicMaterial && !m.userData.wet) wetPatch(m, K.wet); }); }
     RC.set(key, { truck: this.truck, mats: tyreMats });
   }
@@ -1860,10 +1860,15 @@ export class RendererGL {
       ang = Math.atan2(C[8], C[7]) + Math.PI / 2 - v.angle;            // contact direction (down = 0) in the pitched chassis frame
     }
     U.pen = pen;
-    const r = o.radius, k = (2 * r - pen) / (2 * r);
-    // aired down (v.air.k): the sidewalls bulge (wider across the axle) and the footprint is longer along the ground
-    const Q = TUNING.fx.squash, ak = v.air ? v.air.k : 0;
-    U.sq.rotation.z = ang; U.un.rotation.z = -ang; U.sq.scale.set(1 + Q.airLong * ak, k, 1 + Q.airWide * ak); U.sq.position.set(-Math.sin(ang) * pen / 2, Math.cos(ang) * pen / 2, 0);
+    // aired down (v.air.k, the real pressure): the carcass no longer squashes as a whole; the contact pen goes into a flat
+    // footprint (vertex shader: everything past the cap lands on the ground plane) + a lower-sidewall bulge near the contact.
+    // Road pressure (k 0): the whole-tyre squash as before, no flat, no bulge. Never wider as a whole.
+    const r = o.radius, Q = TUNING.fx.squash, ak = v.air ? v.air.k : 0, pu = pen * (1 - ak), k = (2 * r - pu) / (2 * r);
+    U.sq.rotation.z = ang; U.un.rotation.z = -ang; U.sq.scale.set(1, k, 1); U.sq.position.set(-Math.sin(ang) * pu / 2, Math.cos(ang) * pu / 2, 0);
+    if (U.air) {
+      const th = ang - ((o.angle || 0) - (v.angle || 0)), on = ak > 0.005, cap = on ? (r - pen + pu / 2) / k : 1e3, b = on ? Q.airBulge * ak * r : 0;
+      for (const A of U.air) { A.uAirA.value.set(Math.sin(th), -Math.cos(th), cap, b); A.uAirB.value.set(U.airB[0], r, U.airB[1]); }
+    }
   }
 
   // -- frame ------------------------------------------------------------------------------------------------------------------

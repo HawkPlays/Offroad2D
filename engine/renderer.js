@@ -2940,9 +2940,16 @@ export class Renderer {
   _squashBegin(o, x, y) {
     const sq = o.sq;
     if (!(sq > 0.002)) return false;
-    const ctx = this.ctx, by = y - o.radius;
+    const ctx = this.ctx, by = y - (o.acap > 0 ? o.acap : o.radius);
     ctx.save(); ctx.translate(x, by); ctx.scale(1 + TUNING.fx.squash.bulge * sq, 1 - sq); ctx.translate(-x, -by);
     return true;
+  }
+
+  /** Aired-down flat (o.acap > 0): clip to the half-plane on the hub side of the footprint line (frame centred on the hub at cx, cy). */
+  _airClip(o, cx, cy) {
+    const ctx = this.ctx, nx = o.anx, ny = o.any, L = 3 * o.radius, px = cx + nx * o.acap, py = cy + ny * o.acap, tx = -ny * L, ty = nx * L;
+    ctx.beginPath(); ctx.moveTo(px + tx, py + ty); ctx.lineTo(px - tx, py - ty); ctx.lineTo(px - tx - nx * L, py - ty - ny * L); ctx.lineTo(px + tx - nx * L, py + ty - ny * L);
+    ctx.closePath(); ctx.clip();
   }
 
   _wheel3(o, tw, far) {
@@ -2958,7 +2965,9 @@ export class Renderer {
     const Ax = -ss + cs * tf.Dx, Ay = cs * tf.Dy;                   // axle direction per m (pre-transform)
     const fa = cs + ss * tf.Dx, fb = ss * tf.Dy;                    // sidewall shear: (u, v) -> (fa·u, v + fb·u)
     const th = Math.atan2(tf.sy, tf.cy) + st, ct = Math.cos(th), sn = Math.sin(th);
-    const out = C30 * sn + ct >= 0 ? 1 : -1;                        // which sidewall faces the camera
+    const out = C30 * sn + ct >= 0 ? 1 : -1;
+    // aired down: wheel-plane points (u, q) past the flat cap land on it; the hull's edge rings bulge out along the axle near the contact
+    const AF = o.acap > 0, anx = o.anx, any = o.any, acap = o.acap, ab = o.ab;                        // which sidewall faces the camera
     this._tz(0);
     // tread lugs = solid blocks ON the tread (each: base angle ±d0 at the carcass, top ±d1 at r + depth, across the axle),
     // projected and filled as the hull of their corners: the half turned away is drawn first (only its knobs past the
@@ -2981,7 +2990,8 @@ export class Renderer {
             for (let ri = 0; ri < 2; ri++) {
               const rr = ri ? R1 : r - 0.02, dd2 = ri ? d1 : d0;
               for (let sg = -1; sg <= 1; sg += 2) {
-                const tt = t + off + sg * dd2, u = Math.cos(tt) * rr, q = Math.sin(tt) * rr;
+                const tt = t + off + sg * dd2; let u = Math.cos(tt) * rr, q = Math.sin(tt) * rr;
+                if (AF) { const e = u * anx + q * any - acap; if (e > 0) { u -= anx * e; q -= any * e; } }
                 G[gi++] = hx + fa * u + w * Ax; G[gi++] = hy + q + fb * u + w * Ay;
               }
             }
@@ -3000,7 +3010,9 @@ export class Renderer {
         for (let sI = 0; sI < nSeg; sI += 4) {
           for (let c = 0; c < 4; c++) {                              // corners p0 p1 p2 p3: (w, off, sg)
             const e = c === 1 || c === 2 ? 1 : 0, w = segs[sI + e] + (e ? -0.02 : 0.02), off = segs[sI + 2 + e], sg = c < 2 ? -1 : 1;
-            const tt = t + off + sg * d1, u = Math.cos(tt) * R1, q = Math.sin(tt) * R1, X = hx + fa * u + w * Ax, Y = hy + q + fb * u + w * Ay;
+            const tt = t + off + sg * d1; let u = Math.cos(tt) * R1, q = Math.sin(tt) * R1;
+            if (AF) { const e = u * anx + q * any - acap; if (e > 0) { u -= anx * e; q -= any * e; } }
+            const X = hx + fa * u + w * Ax, Y = hy + q + fb * u + w * Ay;
             c ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y);
           }
           ctx.closePath();
@@ -3014,7 +3026,8 @@ export class Renderer {
       const F = TREAD_F;                                             // both sidewall ellipses (discs stepped along it left see-through
       let fi = 0;                                                    // gaps when a steered tyre turns edge-on)
       for (let wi = 0; wi < 2; wi++) for (let k = 0; k < 24; k++) {
-        const w = wi ? tw / 2 : -tw / 2, t = k * TAU / 24, u = Math.cos(t) * rr, q = Math.sin(t) * rr;
+        const t = k * TAU / 24; let w = wi ? tw / 2 : -tw / 2, u = Math.cos(t) * rr, q = Math.sin(t) * rr;
+        if (AF) { const c = (u * anx + q * any) / rr, e = c * rr - acap; w += (wi ? ab : -ab) * smooth01((c - 0.3) / 0.65); if (e > 0) { u -= anx * e; q -= any * e; } }
         F[fi++] = hx + w * Ax + fa * u; F[fi++] = hy + w * Ay + q + fb * u;
       }
       ctx.beginPath(); hullPath(ctx, F, fi); ctx.fill();
@@ -3029,6 +3042,7 @@ export class Renderer {
     if (bl > 0) { ctx.globalAlpha = 0.9 * bl; ctx.fillStyle = far ? '#1a1b1e' : '#2a2b2f'; hull(r + dT * 0.55); }   // blur band = the lugs smeared round
     ctx.globalAlpha = 1;
     ctx.save(); ctx.translate(hx + out * tw / 2 * Ax, hy + out * tw / 2 * Ay); ctx.transform(fa, fb, 0, 1, 0, 0);
+    if (AF) this._airClip(o, 0, 0);
     this._wheelFace(0, 0, o.angle, r, far, bl);
     ctx.restore();
     if (far) {                                                       // far lane: darker + softer than the near tyres (depth); a soft translucent veil over the whole tyre
@@ -3409,8 +3423,10 @@ export class Renderer {
   }
 
   _wheelI(o, far) {
-    const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1);
+    const Zr = TUNING.render, bl = clamp((Math.abs(o.omega || 0) - Zr.treadBlurW) / Zr.treadBlurSpan, 0, 1), fl = o.acap > 0;
+    if (fl) { this.ctx.save(); this._airClip(o, o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0)); }
     this._wheelFace(o.x + (far ? 0.08 : 0), o.y + (far ? 0.06 : 0), o.angle, o.radius, far, bl);
+    if (fl) this.ctx.restore();
     if (far) { const ctx = this.ctx; ctx.fillStyle = `rgba(6,8,12,${Zr.farTyre.veil})`; ctx.beginPath(); ctx.arc(o.x + 0.08, o.y + 0.06, o.radius + 0.03, 0, TAU); ctx.fill(); }
   }
 
@@ -3894,7 +3910,14 @@ export class Renderer {
   _sqUpdate(v, dt) {
     const Q = TUNING.fx.squash, S = this._sqS || (this._sqS = new Float32Array(4)), st = (v.weightN || 0) / 4, k = 1 - Math.exp(-dt / Q.tau);
     for (let i = 0; i < v.wheels.length && i < 4; i++) {
-      const o = v.wheels[i]; S[i] += (squashTarget(o.load || 0, st, o.grounded, Q) * (1 + Q.air * (v.air ? v.air.k : 0)) - S[i]) * k; o.sq = S[i];   // aired down: flatter, wider
+      const o = v.wheels[i]; S[i] += (squashTarget(o.load || 0, st, o.grounded, Q) - S[i]) * k; o.sq = S[i];
+      // aired down (the real pressure, v.air.k): flat footprint at the ground (cap = hub -> flat along the contact direction n;
+      // the contact point sits mid-overlap, so the carcass pen = 2 x (r - |cp - hub|)) + the lower sidewall bulging out near it
+      const ak = v.air ? v.air.k : 0, c = o.contacts && o.contacts[0];
+      if (ak > 0.005 && c) {
+        const dx = c.x - o.x, dy = c.y - o.y, d = Math.hypot(dx, dy) || 1, pen = clamp(2 * (o.radius - d), 0, 0.25 * o.radius);
+        o.acap = o.radius - pen * ak; o.anx = dx / d; o.any = dy / d; o.ab = Q.airBulge * ak * o.radius;
+      } else o.acap = 0;
     }
   }
   _kick(k, silent = false, cap = 1) { const F = this.feel; if (k > 0) { F.trauma = Math.min(cap, Math.max(F.trauma, k) + k * 0.25); if (!silent) try { this.onKick?.(k); } catch (_) { /* haptics optional */ } } }

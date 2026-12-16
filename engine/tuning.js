@@ -456,8 +456,9 @@ export const TUNING = {
       bump:  { refV: 3,   refI: 300, minK: 0.1, trauma: 0.42, dust: 7, snd: 'bump',  vib: 'thump', vibK: 0.9 },
       droop: { refV: 0.6, refI: 120, minK: 0.1, trauma: 0.2,  dust: 4, snd: 'droop', vib: 'thump', vibK: 0.5 },
       rock:  { refV: 5,   refI: 100, minK: 0.1, trauma: 0.3,  dust: 5, snd: 'rock',  vib: 'thump', vibK: 0.6 } },
-    squash: { min: 0.09, max: 0.16, bulge: 0.8, tau: 0.05, air: 0.6,   // air: canvas squash x (1 + air x the aired-down share k)
-      airWide: 0.1, airLong: 0.025 },   // GL: an aired-down tyre is drawn this much wider (sidewall bulge) / longer along the ground at crawl pressure
+    squash: { min: 0.09, max: 0.16, bulge: 0.8, tau: 0.05,
+      airBulge: 0.22 },   // aired down (both renderers, x the real-pressure share k): the contact pen becomes a flat footprint and the
+                          // lower sidewall near it swells out this x radius along the axle (none at road pressure, never the whole tyre)
     //   body    render-only body motion applied to the drawn chassis (camera and physics untouched):
     //           rev tilt = engine torque reaction: roll ×(−1: near side up) revRollDeg · f, nose lift revPitchDeg · f, body lift revLift · f m, where
     //           f = clamp((Te / mass) / refNmPerKg, 0, fMax) (powerful light trucks rock more), 2nd-order spring at revHz / revZeta (a blip rocks it, ~1 overshoot);

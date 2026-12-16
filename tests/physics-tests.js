@@ -3446,6 +3446,12 @@ test('part 3 feel: camera spring math, impact events -> effects (throttled, clam
   const q = stv.wheels.map(w => w.sq), Q = T.squash;
   check(`tyre squash ${Q.min * 100}-${Q.max * 100} % under load: static ~${Q.min * 100} %, heavier up to ${Q.max * 100} % (clamped), airborne 0`,
     Math.abs(q[0] - Q.min) < 0.003 && q[1] > Q.min && q[1] <= Q.max + 1e-4 && Math.abs(q[3] - Q.max) < 1e-4 && q[2] < 0.001, q.map(n3).join(' '));
+  // aired down (render only): flat cap at the ground (contact point mid-overlap: pen = 2 x 0.03) + lower-sidewall bulge, x the real-pressure share k; none at road
+  const aw = k => { const o = { load: 4000, grounded: true, radius: 0.46, x: 0, y: 0.43, contacts: [{ x: 0, y: 0.43 - 0.43 }] }, sv = { weightN: 16000, air: { k }, wheels: [o, o, o, o] };
+    o.contacts[0].y = 0.43 - (0.46 - 0.03); R._sqUpdate(sv, 1 / 60); return o; };
+  const a0 = aw(0), a1 = aw(1), ah = aw(0.4);
+  check('aired-down tyre look: no flat / bulge at road, flat at the ground at crawl (cap = r - pen), partial between', a0.acap === 0 && Math.abs(a1.acap - (0.46 - 0.06)) < 1e-6 && a1.ab > 0 && ah.acap > a1.acap && ah.acap < 0.46 && ah.ab < a1.ab,
+    `cap ${a0.acap} / ${n3(ah.acap)} / ${n3(a1.acap)}, bulge ${n3(ah.ab)} / ${n3(a1.ab)}`);
 });
 
 // ---- Part 3 (2/3): wheel / mud / dust emission rules, secondary-motion springs --------------------------------------
