@@ -3671,7 +3671,7 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
     `${its.length} items, twigs ${its.filter(t => t.kind === 'twig').length}, overlap ${overlap}`);
   const build = id => { const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art; G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [], water: lv.water || [] }); return { G, phys, lv }; };
   const sig = G => { let h = 0; G.props.group.traverse(o => { if (!o.geometry) return; const a = o.isInstancedMesh ? o.instanceMatrix.array : o.geometry.attributes.position.array; for (let i = 0; i < a.length; i += 7) h = (h * 31 + Math.round(a[i] * 1000)) | 0; }); return h; };
-  const bad = [], cnt = { grass: 0, roots: 0, debris: 0, stones: 0, stumps: 0, twigs: 0, bushes: 0, objects: 0 }, kinds = new Set(), perLevel = [];
+  const bad = [], cnt = { grass: 0, roots: 0, debris: 0, stones: 0, stumps: 0, twigs: 0, bushes: 0, objects: 0 }, kinds = new Set(), perLevel = []; let tilted = 0;
   let edgeLo = Infinity, edgeHi = -Infinity, inMax = 0, triMax = 0, lowShare = 0, n = 0;
   for (const id of Object.keys(LEVELS)) {
     const { G, phys, lv } = build(id), E = G.props, TR = G.terrain, surfAt = (x, z) => { let g = null, by = -Infinity; for (const r of TR.ground) { const b = r.base; if (b.length < 2 || x < b[0][0] || x > b[b.length - 1][0]) continue; const y = TR.surfY(x, z); if (y > by) { by = y; g = r; } } return g ? g.surface : ''; };
@@ -3704,6 +3704,8 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
       if (b.y > TR.surfY(b.x, Math.sign(b.z) * rim) + 1e-6) bad.push(`${id}: bush base above the rim x ${n2(b.x)}`);
       if (b.side > 0 && (b.h > BU.nearMax + 1e-6 || !BU.low.includes(b.bk) || b.y + b.h - b.z * 0.5 > TR.surfY(b.x, 0) - T.half * 0.5 - BU.rigPad + 1e-6)) bad.push(`${id}: near ${b.bk} ${n2(b.h)} m over the rig line x ${n2(b.x)}`);
       if (b.bk === 'fern' && pal !== 'forest') bad.push(`${id}: fern on a ${pal} level`);
+      { const hw = Math.max(0.15, b.w / 2), sd = Math.sign(b.z), want = Math.atan2(TR.surfY(b.x + hw, sd * rim) - TR.surfY(b.x - hw, sd * rim), 2 * hw);
+        if (Math.abs(b.tilt - Math.max(-P.tiltMax, Math.min(P.tiltMax, want))) > 1e-6) bad.push(`${id}: ${b.bk} tilt ${n3(b.tilt)} vs slope ${n3(want)} x ${n2(b.x)}`); else if (Math.abs(want) > 0.12) tilted++; }
       if (lvObjs.some(([a, c]) => b.x > a && b.x < c)) bad.push(`${id}: bush on a log / bridge / water / sign x ${n2(b.x)}`); }
     for (const o of E.items.objects) { cnt.objects++; no++; kinds.add(o.bk);
       if (o.z > -(rim + off(o.x, o.z)) || !o.core) bad.push(`${id}: object ${o.bk} not far side / not kept on LOW`);
@@ -3729,9 +3731,9 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
     `widest ${n3(outer)} (tyreZ ${L.tyreZ}), gap ${n3(gap)}, in max ${n3(inMax)}, line ${n3(edgeLo)} .. ${n3(edgeHi)} m`);
   check('props placed per rules on every level (deterministic, edges / banks only, decals on the top)', !bad.length && cnt.grass > 50 && cnt.roots > 10 && cnt.debris > 20 && cnt.stones > 200,
     `${bad.slice(0, 4).join('; ')} | grass ${cnt.grass} roots ${cnt.roots} stumps ${cnt.stumps} debris ${cnt.debris} twigs ${cnt.twigs} stones ${cnt.stones}`);
-  check('bushes + objects: per rules (trail top / tyre track free, low foreground under the rig line, ferns forest only, objects clear of logs / bridges / signs / water, a few per level, LOW 40 % of bushes, objects kept), every bush kind + >= 3 object kinds used',
-    !bad.length && cnt.bushes > 100 && cnt.objects >= 4 && ['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock'].every(k => kinds.has(k)) && ['branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => kinds.has(k)).length >= 3,
-    `bushes / objects: ${perLevel.join(', ')}; missing ${['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock', 'branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => !kinds.has(k)).join(' ')}`);
+  check('bushes + objects: per rules (trail top / tyre track free, low foreground under the rig line, ferns forest only, tilted to the rim slope, objects clear of logs / bridges / signs / water, a few per level, LOW 40 % of bushes, objects kept), every bush kind + >= 3 object kinds used',
+    !bad.length && cnt.bushes > 100 && cnt.objects >= 4 && tilted > 5 && ['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock'].every(k => kinds.has(k)) && ['branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => kinds.has(k)).length >= 3,
+    `bushes / objects: ${perLevel.join(', ')}; tilted on slopes ${tilted}; missing ${['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock', 'branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => !kinds.has(k)).join(' ')}`);
   check('LOW keeps ~lowShare of the props; crumble <= 8.5k triangles per section mesh', Math.abs(lowShare / n - P.lowShare) < 0.15 && triMax <= 8500, `low share ${n2(lowShare / n)}, crumble tris max ${triMax}`);
 });
 test('webgl tyre treads: the tread lug count = the face shoulder lug count (whole copies, a tread lug under each shoulder lug); the art squeeze is reported', ['render', 'smoke'], check => {
@@ -3746,6 +3748,22 @@ test('webgl tyre treads: the tread lug count = the face shoulder lug count (whol
       `art would give ${nat} lugs (x${(nat / f.lugs).toFixed(2)}), u0 ${e.u0}`);
     check(`${vid}: lug squeeze within 0.3 .. 3 of the art`, nat / f.lugs > 0.3 && nat / f.lugs < 3, (nat / f.lugs).toFixed(2));
   }
+});
+test('webgl shadow box snapped to shadow-map texels (headless): while the camera creeps, a fixed world point keeps its sub-texel spot in the shadow map (no shimmer / flicker of shadow edges)', ['render', 'smoke'], check => {
+  const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
+  const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
+  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  car.reset(50.4, phys.groundAt(50.4) + 0.6, 0, 0); run(phys, 0.5, () => {});
+  const v0 = car.getState(), dyn = phys.getDynamic(), sc = G.sun.shadow.camera, P = new G.camera.position.constructor(50, 4.5, 0), fr = [];
+  let moved = 0;
+  for (let f = 0; f < 40; f++) {
+    const d = f * 0.013, v = { ...v0, x: v0.x + d, wheels: v0.wheels.map(o => ({ ...o, x: o.x + d, hx: o.hx != null ? o.hx + d : o.hx })) };
+    G.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2.5D' }); G.sun.updateMatrixWorld(); G.sun.target.updateMatrixWorld(); G.sun.shadow.updateMatrices(G.sun);
+    const q = P.clone().applyMatrix4(sc.matrixWorldInverse), ms = G.sun.shadow.mapSize, u = (q.x - sc.left) / (sc.right - sc.left) * ms.x, w = (q.y - sc.bottom) / (sc.top - sc.bottom) * ms.y;
+    fr.push([u - Math.round(u), w - Math.round(w)]); if (f) moved = Math.max(moved, Math.abs(G.cam.x - v0.x));
+  }
+  const spread = k => Math.max(...fr.map(a => a[k])) - Math.min(...fr.map(a => a[k]));
+  check('sub-texel offset of a world point constant while the camera moves', spread(0) < 0.02 && spread(1) < 0.02 && moved > 0.05, `spread u ${n3(spread(0))} v ${n3(spread(1))} texels, camera moved ${n2(moved)} m`);
 });
 test('webgl physics coverage (headless): every physics body and every fixture of every level has a visual (terrain chunk, log mesh, bridge plank instance + posts, rock polygon, chassis + tyres), with and without art', ['render', 'smoke'], check => {
   for (const withArt of [false, true]) for (const id of Object.keys(LEVELS)) {

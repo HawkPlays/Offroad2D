@@ -1821,9 +1821,16 @@ export class RendererGL {
     const A = SR ? ATMOS.showroom : this.atmo, cx = SR || !v ? (v ? v.x : 0) : this.cam.x, cy = SR || !v ? (v ? v.y : 0) : this.cam.y, cz = v ? v.z || 0 : 0;
     this._applyEnv(SR ? 'showroom' : this.atmoName);
     const sd = this._sd3 || (this._sd3 = new THREE.Vector3()); sd.set(A.sd[0], A.sd[1], A.sd[2]).normalize();
-    this.sun.position.set(cx + sd.x * 60, cy + sd.y * 60, cz + sd.z * 60); this.sun.target.position.set(cx, cy, cz);
     const sc = this.sun.shadow.camera, span = Math.max(G.shadow.span, 0.55 * this.w / this.ppm);
     if (sc.right !== span) { sc.left = -span; sc.right = span; sc.top = span * 0.75; sc.bottom = -span * 0.75; sc.updateProjectionMatrix(); }
+    // shadow box centre snapped to whole shadow-map texels in light space (the light camera's x / y axes: lookAt with up +y): a box
+    // that slides with the camera by sub-texel steps re-rasterises every shadow edge each frame (shimmer / flicker while crawling)
+    { const ms = this.sun.shadow.mapSize, tx = 2 * span / ms.x, ty = 1.5 * span / ms.y;
+      const ax = this._shX || (this._shX = new THREE.Vector3()), ay = this._shY || (this._shY = new THREE.Vector3()), up = this._shU || (this._shU = new THREE.Vector3(0, 1, 0));
+      ax.crossVectors(up, sd).normalize(); ay.crossVectors(sd, ax);
+      const pu = cx * ax.x + cy * ax.y + cz * ax.z, pv = cx * ay.x + cy * ay.y + cz * ay.z, du = Math.round(pu / tx) * tx - pu, dv = Math.round(pv / ty) * ty - pv;
+      this.sun.target.position.set(cx + ax.x * du + ay.x * dv, cy + ax.y * du + ay.y * dv, cz + ax.z * du + ay.z * dv);
+      const t = this.sun.target.position; this.sun.position.set(t.x + sd.x * 60, t.y + sd.y * 60, t.z + sd.z * 60); }
     const rd = A.rd || [0.5, 0.4, -1]; this.rim.position.set(cx + rd[0] * 60, cy + rd[1] * 60, cz + rd[2] * 60); this.rim.target.position.set(cx, cy, cz);
     // contact shadows sit on the ground a tyre touches: none when the drawn ground is far below it (bridge deck, airborne)
     const onG = o => o.grounded && o.y - o.radius - this._groundAt(o.x, o.z ?? 0) < 0.25;
