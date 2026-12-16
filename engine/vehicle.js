@@ -7,6 +7,7 @@
 import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
 import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope, ropeEndZ } from './trail.js';
 import { TUNING, kmh, hardGround } from './tuning.js';
+import { resolveRig } from './rig.js';
 
 const Vec2 = planck.Vec2;
 const DIR = -1;                 // forward (+x) rolling == negative angular velocity
@@ -294,7 +295,7 @@ export class Vehicle {
    */
   constructor(phys, cfg, spawn = { x: 0, y: 0 }) {
     this.phys = phys;
-    this.cfg = cfg;
+    this.cfg = resolveRig(cfg);   // per-rig tuning block -> the fields read below (engine/rig.js)
     this.resetControls();
     this.rpm = 0;               // engine OFF on spawn (key ignition cranks it)
     this.engineTorque = 0;      // N*m at the crank (requested)
@@ -338,24 +339,22 @@ export class Vehicle {
     const loadF = c.mass * g * (c.com[0] - xr) / (xf - xr) / 2;      // static load per front wheel
     const loadR = c.mass * g * (xf - c.com[0]) / (xf - xr) / 2;
     this.wheelbase = xf - xr; this._rearLx = xr;                    // heading pivot (rear axle, chassis-local x)
-    this.halfTrack = cfg.track ? cfg.track / 2 : clamp(0.3 * (xf - xr), 0.75, 1.15);   // wheel-centre |lz| (m)
-    this.tyreWidth = clamp(wc.radius * 0.8, 0.32, 0.55);
+    this.halfTrack = cfg.track / 2;                                 // wheel-centre |lz| (m)
+    this.tyreWidth = wc.width;
     this._zs = { lo: 0, hi: 0 };      // chassis z span (partial-log contacts; set in _lateralSync: z ± the drawn chassis half-width)
     // yawed chassis: its z span at world x (the nose of a truck angled away from a boulder misses it); one reused object
     const zAt = { zs: { lo: 0, hi: 0 } };
     this._zsAt = x => { const s = this._chassisZ(x, this.z, this.yaw); zAt.zs.lo = s[0]; zAt.zs.hi = s[1]; return zAt; };
 
-    // Part 2 corner suspension (TUNING.suspension), derived per truck from chassis mass / COM / axle x (see tuning.js):
-    // compression x from full droop (the strap), F(x) = F0 + k0 (x + prog x³ / (3 T²)) (+ bump stop), static x = sag·T
-    const S = TUNING.suspension;
+    // corner suspension, per axle from the rig's tuning block (truck JSON `tuning.axles`, engine/rig.js): compression x from full
+    // droop (the strap), F(x) = F0 + k0 (x + prog x³ / (3 T²)) (+ bump stop past xb), static x = sag·T; mC = static corner mass
     this.axleInfo = cfg.axles.map((ax, i) => {
       const s = ax.suspension, n = Math.hypot(ax.axis ? ax.axis[0] : 0, ax.axis ? ax.axis[1] : 1);
       const axis = ax.axis ? [ax.axis[0] / n, ax.axis[1] / n] : [0, 1];
-      const T = s.travel, mC = (i === 0 ? loadF : loadR) / g, xs = S.sag * T, need = xs + S.prog / 3 * xs * xs * xs / (T * T);
-      const om = Math.min(2 * Math.PI * S.hz, Math.sqrt(g * (1 - S.minPreload) / need)), k0 = mC * om * om, F0 = Math.max(0, mC * g - k0 * need);
-      const cc = 2 * Math.sqrt(k0 * mC), mu = S.unsprung * mC, kt = S.tireK * k0;
-      return { axis, p: 0, cStatic: xs, travel: T, mC, k0, F0, hz: om / (2 * Math.PI), cb: S.zetaBump * cc, cr: S.zetaRebound * cc,
-        mu, kt, ct: 2 * S.tireZeta * Math.sqrt(kt * mu), tMax: S.tireMax * wc.radius, defl: (mC + mu) * g / kt };
+      const T = s.travel, mC = (i === 0 ? loadF : loadR) / g, k0 = s.stiffness, mu = s.unsprungMass, kt = s.tyreStiffness;
+      return { axis, p: 0, cStatic: s.sag * T, travel: T, mC, k0, prog: s.progression, F0: s.preload, hz: Math.sqrt(k0 / mC) / (2 * Math.PI),
+        cb: s.damping, cr: s.reboundDamping, dV: s.digressV, dG: s.digress, kb: s.bumpStopStiffness, bAt: 1 - s.bumpStopLength / T,
+        mu, kt, ct: s.tyreDamping, tMax: wc.maxDefl, defl: (mC + mu) * g / kt };
     });
     const a0 = this.axleInfo[0], m0 = cfg.axles[0].mount;
     const wheelY = m0[1] + a0.axis[1] * a0.cStatic;
@@ -364,7 +363,7 @@ export class Vehicle {
     let bx0 = INF, bx1 = -INF, by0 = INF, by1 = -INF;
     for (const sh of c.shapes) for (const q of sh.points) { bx0 = Math.min(bx0, q[0]); bx1 = Math.max(bx1, q[0]); by0 = Math.min(by0, q[1]); by1 = Math.max(by1, q[1]); }
     const BL = bx1 - bx0, BH = by1 - by0, BW = 2 * this.halfTrack;
-    this.rollI = S.rollI * c.inertia * (BW * BW + BH * BH) / (BL * BL + BH * BH);
+    this.rollI = TUNING.suspension.rollI * c.inertia * (BW * BW + BH * BH) / (BL * BL + BH * BH);
     this.sRoll = 0; this.sRollV = 0;
 
     // belly lane: the chassis rides the shared ground AND a lane collider at the highest trail surface under its own width
@@ -1636,14 +1635,14 @@ export class Vehicle {
       const r = w.lz * sr, x = cg + r, xv = vg + w.lz * rv;          // physical compression (roll included) and its rate
       const fl = dmg > 0 ? noise(fi, wi + 1) * (1 - fs) + noise(fi + 1, wi + 1) * fs : 0;   // (smooth: a stepped one shook the truck)
       const k0 = I.k0 * (1 - H.shockStiffnessLoss * dmg) * (1 + H.shockFlutter * dmg * fl * 0.5), q = x / T;
-      let F = I.F0 + k0 * (x + S.prog / 3 * x * q * q) - I.k0 * H.shockSag * dmg * T, kt = k0 * (1 + S.prog * q * q);
+      let F = I.F0 + k0 * (x + I.prog / 3 * x * q * q) - I.k0 * H.shockSag * dmg * T, kt = k0 * (1 + I.prog * q * q);
       if (x < 0) { F = I.F0 + k0 * x; kt = k0; }                       // past the strap (the rope holds it; numerical only)
-      const xb = (S.bumpAt - H.shockWarp * dmg) * T;                  // warped shock bottoms early
-      if (x > xb) { F += S.bumpK * I.k0 * (x - xb); kt += S.bumpK * I.k0; }
+      const xb = (I.bAt - H.shockWarp * dmg) * T;                  // warped shock bottoms early
+      if (x > xb) { F += I.kb * (x - xb); kt += I.kb; }
       if (F < 0) F = 0;
       // damper: bump / rebound by the stroke direction, digressive above digressV, worn / fluttering when damaged
       const c0 = (xv >= 0 ? I.cb : I.cr) * (1 - H.shockDampingLoss * dmg) * (1 - H.shockFlutter * dmg * Math.abs(fl)), av = Math.abs(vg);
-      const cEq = av > S.digressV ? c0 * (S.digressV + (1 - S.digress) * (av - S.digressV)) / av : c0;
+      const cEq = av > I.dV ? c0 * (I.dV + (1 - I.dG) * (av - I.dV)) / av : c0;
       w.oSp = cg - F / kt; w.rOff = r; this._anchors(w);
       const pBx = pB.x - cA.x, pBy = pB.y - cA.y, sAx = pBx * aY - pBy * aX;
       const mEff = 1 / (mA + 1 / w.body.getMass() + iA * sAx * sAx), om = Math.sqrt(kt / mEff);
@@ -1776,13 +1775,13 @@ export class Vehicle {
    *  droop   a wheel extends onto its droop strap faster than variance.droopV m/s (the clunk); impulse = strap impulse, 0.1 s
    *  rock    a tyre's contact on rock (rock surface, boulder) closes faster than variance.rockV m/s (per-wheel cooldown) */
   _impacts(dt) {
-    const V = TUNING.variance, S = TUNING.suspension, SUB = FIXED_DT / TUNING.sim.substeps, rockRe = TUNING.slip.rock;
+    const V = TUNING.variance, SUB = FIXED_DT / TUNING.sim.substeps, rockRe = TUNING.slip.rock;
     for (let wi = 0; wi < 4; wi++) {
-      const w = this.wheels[wi], T = w.info.travel, xb = S.bumpAt * T, xe = Math.min(xb, V.bumpEvAt * T), im = w.imp || (w.imp = { b: 0, bv: 0, bi: 0, bt: 0, d: 0, dv: 0, di: 0, dt: 0, rc: 0, pv: 0 });
+      const w = this.wheels[wi], T = w.info.travel, xb = w.info.bAt * T, xe = Math.min(xb, V.bumpEvAt * T), im = w.imp || (w.imp = { b: 0, bv: 0, bi: 0, bt: 0, d: 0, dv: 0, di: 0, dt: 0, rc: 0, pv: 0 });
       // bump stop
       if (!im.b && w.comp > xe && w.compV > V.bumpV) { im.b = 1; im.bv = w.compV; im.bi = 0; im.bt = 0; }
       if (im.b) {
-        im.bi += (S.bumpK * w.info.k0 * Math.max(0, w.comp - xb) + Math.max(0, w.bump.m_impulse) / SUB) * dt; im.bt += dt;
+        im.bi += (w.info.kb * Math.max(0, w.comp - xb) + Math.max(0, w.bump.m_impulse) / SUB) * dt; im.bt += dt;
         if (w.comp < xe - 0.01 || im.bt > 0.3) { this._event('impact', { kind: 'bump', wheel: wi, name: w.name, speed: im.bv, impulse: im.bi, surf: this._wheelSurf(w) }); im.b = 0; }
       }
       // droop strap: armed once the wheel is clearly off it (> 5 % travel); fires when it reaches it extending fast (one clunk)

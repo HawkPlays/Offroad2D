@@ -19,17 +19,16 @@
 
 ## Tyres
 - Slip curve `TUNING.slip`: tyre mu × f(λ), λ = low-passed patch slip / max(|hub v|, `vMin` 2). 1 up to λ `peak` 0.2, smooth to the tail at λ ≥ 0.6: rock 0.9 / dirt-class 0.75 / mud-class 0.55 (user decision: softer than spec so crawls clear risers). Level surface `tail` overrides. Dev `O2D_NOSLIP=1` = flat Coulomb.
-- Tyre spring = soft planck contact: kt = 6·k0 (4 felt best but failed the 'L+ capped' + 'wheelspin' launch tests), ζ 0.3, rigid past 0.16 R. Soft contacts skip TOI: TOI on resting soft tyres pumped a wheel-hop limit cycle.
+- Tyre spring = soft planck contact, per axle from the tuning block (`tyreStiffness`, `tyreDamping`, rigid past `tyre.maxDefl`). Baseline kt = 6·k0 (4 felt best but failed the 'L+ capped' + 'wheelspin' launch tests), ζ 0.3, rigid past 0.16 R. Soft contacts skip TOI: TOI on resting soft tyres pumped a wheel-hop limit cycle.
 - ±5 % per-wheel grip (`valueNoise` over distance).
 
 ## Corner suspension (`_suspension`, per sub-step)
-- Derived per truck from its axle-load split: k0 = m_corner(2π·hz)², `hz` 0.95 for every truck. Higher (1.3) = toy bounce: a 0.4 m log at ~15 km/h launched all 4 tyres. Damping, unsprung mass or tyre ζ did not fix that.
-- Preload so static = `sag` 27.5 % (min `minPreload` 0.25 of corner weight at full droop).
-- Progressive k(x) = k0(1 + 1.8(x/T)²), bump stop +8k0 from 90 %, rope stops at 0 / T.
-- Damping ζ 0.45 bump / 0.75 rebound, digressive 50 % above 0.5 m/s. Keep rebound < 0.8 (ground-hugging).
+- Every number comes from the rig's tuning block (`tuning.axles[]`, vehicles.md): k0, progression, preload, bump / rebound damping, digressive knee, bump stop, unsprung mass, tyre spring. `TUNING.suspension` (hz 0.95, sag, ζ …) is only the BASELINE recipe `deriveRig` uses for a new rig; `rollMax` / `rollI` stay global.
+- Baseline recipe notes: 0.95 Hz for every truck (1.3 = toy bounce: a 0.4 m log at ~15 km/h launched all 4 tyres; damping, unsprung mass or tyre ζ did not fix that). Preload so static = sag 27.5 % (min 0.25 of corner weight at full droop). Keep rebound ζ < 0.8 (ground-hugging).
+- Progressive k(x) = k0(1 + prog(x/T)²), bump stop +`bumpStopStiffness` in the last `bumpStopLength`, rope stops at 0 / T.
+- Damping digressive `digress` 50 % above `digressV` 0.5 m/s.
 - planck WheelJoint spring carries F(x) via an anchor offset `oSp` + tangent rate.
 - Body ROLL = vehicle DOF `sRoll` (anchors shifted lz·sin roll; −Σ(F+cẋ)lz + Mgh sin φ − M a_lat h) → `getState().bodyRoll`.
-- Unsprung wheel mass = 8 % of the corner.
 
 ## Weight transfer
 - Drive reaction on the chassis = `driveReaction` 0.35 × wheel torque (DrivelineJoint `rho`).

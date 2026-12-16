@@ -1,48 +1,100 @@
 {
   "name": "Crawler 01",
   "paint": { "body": "#5f6e3d", "bed": "#56653a", "frame": "#26282a", "trim": "#34372f" },
-  "look": { "style": "jeep", "model": "goat", "links": 4, "tread": { "lugs": 14, "kind": "lug", "depth": 0.05 }, "rim": "#9a9fa5", "rimFinish": "steel",
-            "coil": { "spring": "#3d4232", "body": "#22252a" } },
+  "look": {
+    "style": "jeep",
+    "model": "goat",
+    "links": 4,
+    "tread": { "lugs": 14, "kind": "lug", "depth": 0.05 },
+    "rim": "#9a9fa5",
+    "rimFinish": "steel",
+    "coil": { "spring": "#3d4232", "body": "#22252a" }
+  },
   "chassis": {
-    "mass": 1400,
-    "inertia": 1900,
-    "com": [0.05, -0.12],
     "friction": 0.45,
     "restitution": 0.05,
     "shapes": [
-      { "kind": "frame", "points": [[-1.95, -0.22], [1.6, -0.22], [2.05, 0.08], [2.0, 0.3], [-2.0, 0.3]] },
-      { "kind": "hood",  "points": [[0.55, 0.3], [1.96, 0.3], [1.96, 0.66], [0.7, 0.69]] },
-      { "kind": "cab",   "points": [[-2.0, 0.3], [0.7, 0.3], [0.7, 0.69], [0.53, 1.2], [-2.0, 1.2]] }
+      { "kind": "frame", "points": [[-1.95, -0.22], [1.6, -0.22], [2.05, 0.08], [2, 0.3], [-2, 0.3]] },
+      { "kind": "hood", "points": [[0.55, 0.3], [1.96, 0.3], [1.96, 0.66], [0.7, 0.69]] },
+      { "kind": "cab", "points": [[-2, 0.3], [0.7, 0.3], [0.7, 0.69], [0.53, 1.2], [-2, 1.2]] }
     ],
-    "collide": [
-      { "kind": "rack",  "points": [[-1.9, 1.34], [0.45, 1.34], [0.45, 1.39], [-1.9, 1.39]] }
-    ]
+    "collide": [{ "kind": "rack", "points": [[-1.9, 1.34], [0.45, 1.34], [0.45, 1.39], [-1.9, 1.39]] }]
   },
-  "wheels": { "radius": 0.46, "mass": 38, "inertia": 5.0, "grip": 1.0 },
-  "axles": [
-    {
-      "name": "front", "mount": [1.3, -0.42], "axis": [0, 1], "brakeBias": 1.0,
-      "shockTop": [0.95, 0.52], "linkPivot": [0.35, -0.1],
-      "suspension": { "stiffness": 24000, "damping": 2600, "reboundDamping": 3600, "travel": 0.36, "preload": 0.02,
-                      "bumpStopStiffness": 160000, "bumpStopLength": 0.07 }
-    },
-    {
-      "name": "rear", "mount": [-1.3, -0.42], "axis": [0, 1], "brakeBias": 0.8,
-      "shockTop": [-0.95, 0.52], "linkPivot": [-0.35, -0.1],
-      "suspension": { "stiffness": 22000, "damping": 2400, "reboundDamping": 3400, "travel": 0.36, "preload": 0.02,
-                      "bumpStopStiffness": 160000, "bumpStopLength": 0.07 }
+  "tuning": {
+    "chassis": { "mass": 1400, "inertia": 1900, "com": [0.05, -0.12], "track": 1.56 },
+    "tyre": { "radius": 0.46, "width": 0.36800000000000005, "maxDefl": 0.0736, "inertia": 5, "mu": 1 },
+    "axles": [
+      {
+        "travel": 0.36,
+        "sag": 0.275,
+        "stiffness": 12949.86997465242,
+        "progression": 1.8,
+        "preload": 2225.3481301572174,
+        "damping": 1952.5602494493946,
+        "reboundDamping": 3254.2670824156576,
+        "digressV": 0.5,
+        "digress": 0.5,
+        "bumpStopStiffness": 103598.95979721936,
+        "bumpStopLength": 0.035999999999999976,
+        "unsprungMass": 29.076923076923077,
+        "tyreStiffness": 77699.21984791452,
+        "tyreDamping": 901.8489485028567
+      },
+      {
+        "travel": 0.36,
+        "sag": 0.275,
+        "stiffness": 11990.620346900387,
+        "progression": 1.8,
+        "preload": 2060.507527923349,
+        "damping": 1807.9261568975874,
+        "reboundDamping": 3013.210261495979,
+        "digressV": 0.5,
+        "digress": 0.5,
+        "bumpStopStiffness": 95924.9627752031,
+        "bumpStopLength": 0.035999999999999976,
+        "unsprungMass": 26.92307692307692,
+        "tyreStiffness": 71943.72208140232,
+        "tyreDamping": 835.0453226878302
+      }
+    ],
+    "engine": { "inertia": 0.42 },
+    "drivetrain": {
+      "lowRatio": 57,
+      "highRatio": 20,
+      "highTorque": 0.886,
+      "lowMult": 3.5,
+      "torqueScale": 1.467,
+      "lowSpeed": 0.35,
+      "lowBrake": 2,
+      "efficiency": 0.9,
+      "ranges": { "L": { "speed": 0.91, "torque": 1.04 }, "L-": { "speed": 0.76, "torque": 1.16 } }
     }
+  },
+  "axles": [
+    { "name": "front", "mount": [1.3, -0.42], "axis": [0, 1], "brakeBias": 1, "shockTop": [0.95, 0.52], "linkPivot": [0.35, -0.1] },
+    { "name": "rear", "mount": [-1.3, -0.42], "axis": [0, 1], "brakeBias": 0.8, "shockTop": [-0.95, 0.52], "linkPivot": [-0.35, -0.1] }
   ],
   "engine": {
-    "idleRpm": 800, "launchRpm": 1900, "redlineRpm": 5000, "inertia": 0.42, "engineBrake": 45, "friction": 23, "compression": 60, "tipIn": 0.1,
+    "idleRpm": 800,
+    "launchRpm": 1900,
+    "redlineRpm": 5000,
+    "engineBrake": 45,
+    "friction": 23,
+    "compression": 60,
+    "tipIn": 0.1,
     "torqueCurve": [[600, 150], [1000, 215], [1600, 285], [2400, 320], [3200, 310], [4000, 280], [4600, 240], [5000, 200]]
   },
-  "drivetrain": { "lowRatio": 57, "highRatio": 20, "highTorque": 0.886, "lowMult": 3.5, "torqueScale": 1.467, "lowSpeed": 0.35, "lowBrake": 2.0, "efficiency": 0.9, "ranges": { "L": { "speed": 0.91, "torque": 1.04 }, "L-": { "speed": 0.76, "torque": 1.16 } } },
   "fuel": { "tank": 1.1 },
   "brakes": { "torque": 2600 },
   "winch": {
-    "mount": [2.05, 0.05], "maxLength": 16, "minLength": 0.8, "reelSpeed": 0.4,
-    "maxPull": 30000, "breakTension": 40000, "stiffness": 220000, "damping": 15000
+    "mount": [2.05, 0.05],
+    "maxLength": 16,
+    "minLength": 0.8,
+    "reelSpeed": 0.4,
+    "maxPull": 30000,
+    "breakTension": 40000,
+    "stiffness": 220000,
+    "damping": 15000
   },
   "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2250, "lockSpeed": 5, "transGain": 0.18, "transSteepGain": 1.5 }
 }

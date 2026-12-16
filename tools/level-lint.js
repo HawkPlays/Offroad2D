@@ -4,6 +4,7 @@
 // Rules live in LIMITS (named numbers, below); the physics content test imports the same LIMITS for the numbers it measures.
 // A rule row is {scope, rule, ok, detail}; rule ids are the keys of RULES.
 import * as LX from '../engine/levelx.js';
+import { resolveRig } from '../engine/rig.js';
 
 export const LIMITS = {
   signs: { textMax: LX.SIGN_TEXT_MAX, upper: true },                          // sign text (strings/en.json value) length / case
@@ -200,7 +201,7 @@ export async function loadData(root = new URL('../', import.meta.url)) {
   const fs = await import('node:fs/promises'), rd = async rel => JSON.parse(await fs.readFile(new URL(rel, root), 'utf8'));
   const manifest = await rd('content.json'), levels = {}, vehicles = {};
   for (const l of manifest.levels) levels[l.id] = await rd(l.file);
-  for (const v of manifest.vehicles) vehicles[v.id] = await rd(v.file);
+  for (const v of manifest.vehicles) vehicles[v.id] = resolveRig(await rd(v.file));
   const { FALLBACK_MANIFEST } = await import('../engine/manifest.js'), { ICONS } = await import('../engine/icons.js');
   return { manifest, fallback: FALLBACK_MANIFEST, levels, vehicles, strings: await rd('strings/en.json'), icons: ICONS };
 }

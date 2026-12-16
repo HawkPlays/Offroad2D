@@ -16,13 +16,15 @@ const ROUGHM = await import('../engine/rough.js');
 const clamp01 = v => Math.max(0, Math.min(1, v));
 const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor, freeRev, DEFAULT_STEER: DEFAULT_STEER_T } = await import('../engine/vehicle.js');
 
+const { resolveRig } = await import('../engine/rig.js');
+const rigOf = j => (j && j.tuning && j.axles ? resolveRig(j) : j);   // truck JSON: tuning block -> the fields the engine reads
 async function loadJSON(rel) {
   const url = new URL(rel, import.meta.url);
   if (isNode) {
     const fs = await import('node:fs/promises');
-    return JSON.parse(await fs.readFile(url, 'utf8'));
+    return rigOf(JSON.parse(await fs.readFile(url, 'utf8')));
   }
-  return (await fetch(url)).json();
+  return rigOf(await (await fetch(url)).json());
 }
 
 // ---- tiny harness ------------------------------------------------------------------------------

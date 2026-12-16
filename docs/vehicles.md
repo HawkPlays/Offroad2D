@@ -15,12 +15,21 @@ New truck = one JSON in `vehicles/` + a `content.json` `vehicles` entry mirrored
 - Stock Low caps L+ 15, L 10, L- 6.2 km/h with redline AT the cap; each rig's `ranges.speed` scales cap + rpm map (per-rig crawl speeds), `torque` / `brake` scale pull / engine braking.
 
 ## Truck JSON
-- `name`, `chassis {mass, inertia, com, friction, shapes [{kind frame|hood|cab|bed, points ≤ 8 convex}], collide? [{kind, points}]}`, `wheels`, `axles` ×2 front-first (mount, shockTop, linkPivot, `suspension`), `engine {…torqueCurve, redlineRpm}`, `drivetrain {lowRatio, highRatio, highTorque?, torqueScale?, ranges?, efficiency}`, `brakes`, `winch`, `intakeY?`.
+- `name`, `chassis {friction, shapes [{kind frame|hood|cab|bed, points ≤ 8 convex}], collide? [{kind, points}]}`, `tuning {}` (below), `axles` ×2 front-first (mount, axis?, brakeBias, shockTop, linkPivot), `engine {…torqueCurve, redlineRpm}`, `brakes`, `winch`, `intakeY?`.
 - `chassis.collide`: collision-only chassis fixtures (e.g. crawler01's roof-rack top strip, kind `rack`): not body panels, not in the body box (roll inertia, water box, intake), so mass / COM / inertia and every derived number stay; drawn by the matching part (the Goat's rack top = the strip).
 - Optional: `hardcore {}` (keys of `DEFAULT_HARDCORE`), `fuel {}`, `dive {}`, `steer {}`, `track`, `sound {profile, horn?, rate?}`, `paint {body, bed, frame, trim, accent}`.
 - `look {style jeep|bogger|buggy|truggy|wedge, tube, tread {lugs, depth, kind lug|paddle|block}, rim, rimFinish paint|steel|matte|gunmetal|bronze|alloy, beadlock, coil {spring, body}, links, tyreArt}`: render only (renderer.md). `tyreArt` = the GL tyre art set (bogger crawler02, buggy crawler03, truggy crawler04, fango crawler05; none = the default Jeep set; renderer-gl-detail.md).
 - Drivetrain semantics (`torqueScale`, `ranges` multipliers): drivetrain.md.
-- Suspension is derived from the axle-load split (physics-tuning.md); don't add per-truck spring rates.
+
+## Tuning block (`tuning`, `engine/rig.js`)
+- ONE block per rig holds every number that makes it drive the way it does. Rig identity work = data edits here, not code.
+- `chassis {mass, inertia, com [x, y], track}` (sprung mass kg, pitch inertia about the CoM, CoM in chassis coords, wheel-centre track m).
+- `tyre {radius, width, maxDefl, inertia, mu}`: geometry (frozen for art, see memory), carcass bottoms at `maxDefl` m, wheel spin inertia, tyre grip multiplier.
+- `axles [front, rear]` each `{travel, sag, stiffness k0 N/m, progression, preload N, damping, reboundDamping N·s/m, digressV, digress, bumpStopStiffness N/m, bumpStopLength m, unsprungMass kg, tyreStiffness N/m, tyreDamping N·s/m}`. Spring law F(x) = preload + k0 (x + progression·x³ / 3T²), stop engages `bumpStopLength` before full bump. `sag` = static compression share of travel (spawn pose only): keep it consistent with spring + preload (`node tools/rig-tuning.mjs --check`).
+- `engine {inertia}` (flywheel), `drivetrain {lowRatio, highRatio, highTorque?, lowMult, torqueScale?, lowSpeed, lowBrake, efficiency, ranges?}` (semantics: drivetrain.md).
+- `resolveRig(cfg)` mirrors the block onto the fields the engine / renderer / tests read (`cfg.chassis.mass`, `cfg.wheels.radius | width | inertia | grip`, `cfg.axles[i].suspension`, `cfg.engine.inertia`, `cfg.drivetrain`, `cfg.track`). Every loader calls it (index `loadEntry`, tests `loadJSON`, level-lint); the Vehicle constructor too (idempotent, `cfg._rig`).
+- The numbers were filled 2026-12-16 with exactly what the old in-code derivation produced (bit-identical sim): springs 0.95 Hz from the axle-load split, sag 27.5 %, ζ 0.45 / 0.75, unsprung 8 % of the corner, tyre spring 6·k0 ζ 0.3. `deriveRig(cfg)` / `node tools/rig-tuning.mjs --derive <id>` reproduces that baseline for a new or re-massed rig.
+- `node tools/rig-tuning.mjs [ids]` = report per rig (corner mass, ride Hz, ζ, sag, stop, tyre spring, CoM height, theoretical back-flip / side-tip angles).
 
 ## Showroom
 - Start screen = showroom (`refs/Updated_UI.png`). Index `preview()` = own flat `SHOWROOM` world; a new truck spawns `SHOW_DROP` 0.5 m up (drops + settles, no damage). START builds a fresh run world.

@@ -43,6 +43,7 @@
     import { PhysicsWorld } from './engine/physics.js';
     import { TUNING } from './engine/tuning.js';
     import { Vehicle } from './engine/vehicle.js';
+    import { resolveRig } from './engine/rig.js';
     import { Renderer } from './engine/renderer.js';
     import { createHud, createMenu, overallDamage } from './engine/hud.js';
     import { createAudio } from './engine/audio.js';
@@ -75,7 +76,7 @@
     const loadEntry = async (list, id, dir) => {
       const urls = [...new Set([(list.find(x => x.id === id) || {}).file, `${dir}/${id}.json`].filter(Boolean).map(f => './' + f.replace(/^\.?\//, '')))];
       let err;
-      for (const u of urls) { try { return await json(u); } catch (e) { err = e; } }
+      for (const u of urls) { try { const j = await json(u); return dir === 'vehicles' ? resolveRig(j) : j; } catch (e) { err = e; } }   // truck: tuning block -> engine fields (engine/rig.js)
       throw err;
     };
 

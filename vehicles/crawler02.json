@@ -1,45 +1,98 @@
 {
   "name": "Mega Bogger",
   "paint": { "body": "#e46f1c", "bed": "#d4641a", "frame": "#1f2023", "trim": "#2a2b2f" },
-  "look": { "style": "bogger", "tyreArt": "bogger", "links": 4, "tread": { "lugs": 10, "kind": "paddle", "depth": 0.09 }, "rim": "#3a3b40", "rimFinish": "matte",
-            "coil": { "spring": "#d8dade", "body": "#1d1e22" } },
+  "look": {
+    "style": "bogger",
+    "tyreArt": "bogger",
+    "links": 4,
+    "tread": { "lugs": 10, "kind": "paddle", "depth": 0.09 },
+    "rim": "#3a3b40",
+    "rimFinish": "matte",
+    "coil": { "spring": "#d8dade", "body": "#1d1e22" }
+  },
   "chassis": {
-    "mass": 2300,
-    "inertia": 4400,
-    "com": [0.1, 0.0],
     "friction": 0.45,
     "restitution": 0.05,
     "shapes": [
       { "kind": "frame", "points": [[-2.55, -0.12], [2.15, -0.12], [2.65, 0.16], [2.6, 0.36], [-2.6, 0.36], [-2.65, 0.05]] },
-      { "kind": "hood",  "points": [[0.9, 0.36], [2.55, 0.36], [2.45, 0.78], [1.05, 0.86]] },
-      { "kind": "cab",   "points": [[-0.85, 0.36], [1.05, 0.36], [1.05, 0.86], [0.6, 1.45], [-0.7, 1.45]] },
-      { "kind": "bed",   "points": [[-2.6, 0.36], [-0.85, 0.36], [-0.85, 0.8], [-2.6, 0.8]] }
+      { "kind": "hood", "points": [[0.9, 0.36], [2.55, 0.36], [2.45, 0.78], [1.05, 0.86]] },
+      { "kind": "cab", "points": [[-0.85, 0.36], [1.05, 0.36], [1.05, 0.86], [0.6, 1.45], [-0.7, 1.45]] },
+      { "kind": "bed", "points": [[-2.6, 0.36], [-0.85, 0.36], [-0.85, 0.8], [-2.6, 0.8]] }
     ]
   },
-  "wheels": { "radius": 0.62, "mass": 70, "inertia": 24.0, "grip": 1.1 },
-  "axles": [
-    {
-      "name": "front", "mount": [1.75, -0.38], "axis": [0, 1], "brakeBias": 1.0,
-      "shockTop": [1.35, 0.72], "linkPivot": [0.5, 0.0],
-      "suspension": { "stiffness": 21000, "damping": 3000, "reboundDamping": 4300, "travel": 0.56, "preload": 0.02,
-                      "bumpStopStiffness": 260000, "bumpStopLength": 0.09 }
-    },
-    {
-      "name": "rear", "mount": [-1.75, -0.38], "axis": [0, 1], "brakeBias": 0.8,
-      "shockTop": [-1.35, 0.72], "linkPivot": [-0.5, 0.0],
-      "suspension": { "stiffness": 20000, "damping": 2900, "reboundDamping": 4200, "travel": 0.56, "preload": 0.02,
-                      "bumpStopStiffness": 260000, "bumpStopLength": 0.09 }
+  "tuning": {
+    "chassis": { "mass": 2300, "inertia": 4400, "com": [0.1, 0], "track": 2.1 },
+    "tyre": { "radius": 0.62, "width": 0.496, "maxDefl": 0.0992, "inertia": 24, "mu": 1.1 },
+    "axles": [
+      {
+        "travel": 0.56,
+        "sag": 0.275,
+        "stiffness": 21657.50741187902,
+        "progression": 1.8,
+        "preload": 2476.485182581844,
+        "damping": 3265.4836038788594,
+        "reboundDamping": 5442.472673131432,
+        "digressV": 0.5,
+        "digress": 0.5,
+        "bumpStopStiffness": 173260.05929503217,
+        "bumpStopLength": 0.055999999999999966,
+        "unsprungMass": 48.62857142857143,
+        "tyreStiffness": 129945.04447127413,
+        "tyreDamping": 1508.2622701870148
+      },
+      {
+        "travel": 0.56,
+        "sag": 0.275,
+        "stiffness": 19316.155259243445,
+        "progression": 1.8,
+        "preload": 2208.757054735157,
+        "damping": 2912.4583494054687,
+        "reboundDamping": 4854.097249009114,
+        "digressV": 0.5,
+        "digress": 0.5,
+        "bumpStopStiffness": 154529.24207394756,
+        "bumpStopLength": 0.055999999999999966,
+        "unsprungMass": 43.37142857142856,
+        "tyreStiffness": 115896.93155546067,
+        "tyreDamping": 1345.2068896262563
+      }
+    ],
+    "engine": { "inertia": 0.5 },
+    "drivetrain": {
+      "lowRatio": 70,
+      "highRatio": 24.5,
+      "highTorque": 0.952,
+      "lowMult": 3,
+      "torqueScale": 1.26,
+      "lowSpeed": 0.35,
+      "lowBrake": 1.5,
+      "efficiency": 0.88,
+      "ranges": { "L+": { "speed": 1.1, "torque": 1 }, "L": { "speed": 1.21, "torque": 0.96 }, "L-": { "speed": 1.52, "torque": 0.91 } }
     }
+  },
+  "axles": [
+    { "name": "front", "mount": [1.75, -0.38], "axis": [0, 1], "brakeBias": 1, "shockTop": [1.35, 0.72], "linkPivot": [0.5, 0] },
+    { "name": "rear", "mount": [-1.75, -0.38], "axis": [0, 1], "brakeBias": 0.8, "shockTop": [-1.35, 0.72], "linkPivot": [-0.5, 0] }
   ],
   "engine": {
-    "idleRpm": 700, "launchRpm": 1700, "redlineRpm": 4200, "inertia": 0.5, "engineBrake": 70, "friction": 43, "compression": 103,
+    "idleRpm": 700,
+    "launchRpm": 1700,
+    "redlineRpm": 4200,
+    "engineBrake": 70,
+    "friction": 43,
+    "compression": 103,
     "torqueCurve": [[500, 260], [900, 380], [1400, 480], [1800, 520], [2400, 505], [3000, 460], [3600, 400], [4200, 330]]
   },
-  "drivetrain": { "lowRatio": 70, "highRatio": 24.5, "highTorque": 0.952, "lowMult": 3.0, "torqueScale": 1.26, "lowSpeed": 0.35, "lowBrake": 1.5, "efficiency": 0.88, "ranges": { "L+": { "speed": 1.10, "torque": 1.00 }, "L": { "speed": 1.21, "torque": 0.96 }, "L-": { "speed": 1.52, "torque": 0.91 } } },
   "brakes": { "torque": 5800 },
   "winch": {
-    "mount": [2.65, 0.12], "maxLength": 20, "minLength": 0.8, "reelSpeed": 0.36,
-    "maxPull": 45000, "breakTension": 60000, "stiffness": 300000, "damping": 22000
+    "mount": [2.65, 0.12],
+    "maxLength": 20,
+    "minLength": 0.8,
+    "reelSpeed": 0.36,
+    "maxPull": 45000,
+    "breakTension": 60000,
+    "stiffness": 300000,
+    "damping": 22000
   },
   "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2100, "lockSpeed": 5.5, "transGain": 0.3, "transSteepGain": 2.5 }
 }
