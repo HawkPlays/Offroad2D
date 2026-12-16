@@ -29,7 +29,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 ## Tests
 - Every test is tagged `[system, tier]`. Tiers are cumulative: `lint` (no physics, < 30 s) ⊂ `smoke` (one short run per system, target < 5 min) ⊂ `full` (merges only).
 - `node tests/physics-tests.js --tier lint|smoke|full` (default full); `--list` shows name / system / tier; `--jobs N` = N worker processes.
-- Static level / truck / strings rules: `node tools/level-lint.js [level ids]` (limits in `LIMITS`, docs/level-lint.md). Edit a level → run it first.
+- Static level / truck / strings rules: `node tools/level-lint.js [level ids]` (limits in `LIMITS`, docs/level-lint.md).
 - Related tests: `node tests/physics-tests.js --only <words>`; regex filter `O2D_ONLY=<regex>`.
 - Full suite: run in the background (`--jobs 2` or 3); exit 1 on any FAIL. Times: docs/tests.md.
 
@@ -42,7 +42,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `tools/make-playtest.sh` deletes tests/, tools/, refs/, docs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/, read only what the task needs)
-- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for glue / flow changes.
+- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for glue / flow.
 - `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for driving / the engine.
 - `holds-braking.md`: engine braking (engDrag), gas-off start/flat/edge holds, stiction slope hold. Read for creep, holds, descents.
 - `physics-tuning.md`: TUNING keys, stepping, patched planck, suspension, weight transfer, ruts, logs, bridges, water. Read before physics numbers.
@@ -50,7 +50,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for cross-trail collisions.
 - `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before editing / adding a level.
 - `vehicles.md`: trucks, truck JSON + `tuning` block, showroom. Read before truck edits.
-- `renderer-painter.md`: 2.5D depth-sorted painter and the full draw order. Read for draw-order / occlusion work.
+- `renderer-painter.md`: 2.5D depth-sorted painter and draw order. Read for draw-order / occlusion work.
 - `renderer-gl.md`: WebGL renderer (default; `?r=canvas` fallback, FPS overlay), shared render-math, camera match, pose, squash, wheels. Read for any GL work.
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet look, signs, flags, spotter, shake, falls.
 - `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
@@ -59,8 +59,9 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.
 - `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD / input.
-- `audio.md`: audio API, engine sound, world sounds, impacts, horns. Read for sound work.
+- `audio.md`: audio API, engine sound, world sounds, impacts, horns.
 - `tests-render.md`: render-angle harness (static + live checks).
 - `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules. Read before tests.
 - `tyres.md`: grip model, tyre set, surfaces, air. `tests-x1.md`: X1 drives, hard limits.
-- `level-lint.md`: level-lint rules + named limits, `sections`, strings. Read before editing a level or a rule.
+- `level-lint.md`: rules + named limits, `sections`, strings. Read before editing a level or a rule.
+- `WATCHLIST.md`: risks found, not changed: add new ones, fix only if urgent.
