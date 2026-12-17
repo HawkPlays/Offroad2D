@@ -22,6 +22,7 @@ import { Spotter } from './spotter.js';
 import { reliefMesh, reliefTyre, reliefAt, patchAt } from './relief.js';
 import { createGlAuto } from './gl-auto.js';
 import { EdgeProps, EdgeLine } from './gl-props.js';
+import { pumpX, pumpZ, padGeometry, buildPump, tickPump, buildMarks, tickMarks, secStep, buildAntenna, poseAntenna, buildCan } from './gl-dress.js';
 import { paintIcon } from './icons.js';
 import { str } from './strings.js';
 import { SURF_TEX, surfClass, faceClass, TEX_CLASSES, groundMaterial, groundAttrs, boulderGeometry, creaseNormals, blobTexture, fbm, GROUND_WET } from './gl-ground.js';
@@ -985,6 +986,13 @@ export class RendererGL {
       }
     }
     this._cpFlags();
+    // refuel pumps (the zone's far end, on a pad of trail ground carried past the far rim; display green while filling) + rock paint marks (gl-dress.js)
+    this.pumps = (level.refuel || []).filter(q => Number.isFinite(q.x0) && Number.isFinite(q.x1)).map(q => {
+      const x = pumpX(q), z = pumpZ(rim), run = this.terrain.ground.find(r => r.base.length >= 2 && x >= r.base[0][0] && x <= r.base[r.base.length - 1][0]);
+      const cls = surfClass(run ? run.surface : 'dirt')[0], pad = new THREE.Mesh(padGeometry(x, gA, rim), this.art ? this._gmat(cls, cls) : new THREE.MeshLambertMaterial({ color: lin('#7a5a3c') }));
+      pad.receiveShadow = true; pad.userData.kind = 'pumpPad'; this.world.add(pad);
+      const g = buildPump(x, this.terrain.surfY(x, -rim), z); g.userData.q = q; this.world.add(g); return g; });
+    this.paintMarks = buildMarks(level, (x, z) => this.terrain.surfY(x, z)); for (const m of this.paintMarks) this.world.add(m);
   }
   /** Trail marker post (props atlas 'post' photo) as a standing card at (x, z) facing the camera, h m tall, base sunk into the
    *  ground; re-graded darker / greyer in code (TUNING props.marker) with the stage number `num` painted on ('' = plain).
@@ -1049,6 +1057,8 @@ export class RendererGL {
       if (c.flash > 0) c.flash = Math.max(0, c.flash - dt * 1.4);
       C.mat.color.copy(lin(c.passed ? '#3f8f58' : '#c79a32')).lerp(lin('#fff0c8'), c.flash); C.mat.emissive.setRGB(0.5 * c.flash, 0.42 * c.flash, 0.2 * c.flash);
     }
+    for (const g of this.pumps || []) { const q = g.userData.q; tickPump(g, !!(v && v.refuelling && v.x >= q.x0 && v.x <= q.x1), t); }
+    if (this.paintMarks && this.paintMarks.length) tickMarks(this.paintMarks, this._dynLogs, (this.level && this.level.logDefs) || [], (x, z) => this.terrain.surfY(x, z));
     const K = this.truck; if (!K || !K.wet || !v) return;
     // wet look: under the water line (chassis frame) while wading; it stays and dries over W.dry s once out
     const U = K.wet, wd = v.wade, P = this._wp || (this._wp = new THREE.Vector3()), dry = dt / W.dry;
@@ -1418,6 +1428,11 @@ export class RendererGL {
     // lamps: emissive headlight blocks + red tail lights; one spot light (the headlight beam)
     const lampM = new THREE.MeshBasicMaterial({ color: lin('#fff2c4') }), tailM = new THREE.MeshBasicMaterial({ color: lin('#ff3020') });
     const PR = model ? [] : this._rigParts(shape, { fb, hb, cb, bb: box.bed || null, B, F, r, pt, style: lk.style || 'truck', cab, bed: shape.shapes.find(s => s.kind === 'bed'), lampM, tailM, arches, Rw, cut, zi: h - tw / 2 - 0.06 }); for (const m of PR) body.add(m);
+    // secondary motion parts (gl-dress.js, as 2.5D): antenna whip (not the wedge; the Goat's on the cowl, else the cab's rear corner,
+    // near side), cargo = a jerry can on the Goat's roof rack (bounces up off it)
+    const sec = { tx: NaN, ty: NaN }, st = lk.style || 'truck';
+    if (st !== 'wedge') { sec.ant = model ? buildAntenna(hb.x0 + 0.06, hb.y1 - 0.02, B * 0.9, 1.15) : buildAntenna(cb.x0 + 0.14, cb.y1 - 0.02, B * 0.82, 1.15); body.add(sec.ant); }
+    { const rk = model && (shape.collide || []).find(c => c.kind === 'rack'); if (rk) { const xs = rk.points.map(p => p[0]), top = Math.max(...rk.points.map(p => p[1])); sec.can = buildCan(Math.max(...xs) - 0.45, top - 0.11, -0.26); body.add(sec.can); } }
     const revC = new THREE.Color(0, 0, 0), goat = model ? this._goatBuild(shape, lampM, tailM, this._goatLite(), revC) : null; if (goat) body.add(goat.group);
     const front = Math.max(fb.x1, hb.x1), ly = clamp(hb.y0 + 0.12, fb.y0, hb.y1);
     const G = TUNING.render.gl, spot = new THREE.SpotLight(0xfff0d0, 0, G.lampDist, G.lampAngle, 0.55, 1.2);
@@ -1476,7 +1491,7 @@ export class RendererGL {
     this.scene.add(root);
     if (!this.truckBlob) { this.truckBlob = this._blob(22, 10, TUNING.render.gl.blobTruck, this.scene); }
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(8, 6, TUNING.render.gl.blobTyre, this.scene));
-    this.truck = { root, body, wheels, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
+    this._sec = null; this.truck = { root, body, wheels, sec, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
     this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.revC = revC; this.truck.revK = 0; this.truck.tailBase = tailM.color.clone();
     if (goat) { this.truck.goat = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = B - 0.07; }   // coil tops inside the wells (not through the flares)
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
@@ -1899,7 +1914,7 @@ export class RendererGL {
     } else if (v) {
       zoomStep(this, v, frame.dt);
       this.ppm = this.ppmBase * this.zoom;
-      if (camFollow(this, v, v.angle || 0, frame.dt, this.level && this.level.anchors, this.w / this.ppm, this.h / this.ppm, frame.anchor, v.z || 0)) this._heave = null;
+      if (camFollow(this, v, v.angle || 0, frame.dt, this.level && this.level.anchors, this.w / this.ppm, this.h / this.ppm, frame.anchor, v.z || 0)) { this._heave = null; this._sec = null; }
       const hv = camHeave(this, v, dt, this.shakeScale);
       this.shake.feel(v, dt); const sk = this.shake.step(dt, this.w, this.h, this.shakeScale, this.dpr || 1);   // trauma² shake (screen px)
       [ox, oy] = viewOrigin(this.w, this.h, this.ppm, this.cam, hv.y, frame.anchor, sk[0], sk[1]);
@@ -1915,6 +1930,9 @@ export class RendererGL {
         const o = bf.step(I, dt); this._lurch = o.lurch; this._twist = o.twist; if (o.caught) this._catchPuff = TUNING.fx.body.catchPuff;
       } else this._lurch = this._twist = 0;
       this._poseTruck(v);
+      if (this.truck.sec) { const S = this.truck.sec, e = SR ? null : (this._sec = dt > 0 ? secStep(this._sec, v, dt) : this._sec);   // antenna whip + cargo bounce (render only)
+        if (S.ant) { const tx = e ? e.aX.x : 0, ty = e ? e.aY.x : 0; if (tx !== S.tx || ty !== S.ty) { poseAntenna(S.ant, tx, ty); S.tx = tx; S.ty = ty; } }
+        if (S.can) S.can.position.y = S.can.userData.y0 + (e ? Math.max(0, e.cY.x) : 0); }
       const on = !SR && !(v.falling || Math.abs(v.roll || 0) > 0.15) ? lampLevel(v, this._lampT = (this._lampT || 0) + dt) : 0;   // stalled: dimmed, cranking: dips, lugging: flickers
       this._lampK += (on - this._lampK) * Math.min(1, dt * lampRate(v));
       const A = this.atmo, lk = this._lampK * (0.35 + 0.65 * A.night);
@@ -1934,7 +1952,7 @@ export class RendererGL {
         if (this._rutDirty && (this._rutT += dt) >= G.rutDt && v) {     // re-shape the chunks near the truck (ruts dug this frame)
           this._rutDirty = false; this._rutT = 0; this._rutReshape(v.x);
         }
-        this._logs(dyn.logs || []); this._planks(dyn.planks || []);
+        this._logs(dyn.logs || []); this._planks(dyn.planks || []); this._dynLogs = dyn.logs || null;
       }
       this._mark('chunk');
       if (v && dt > 0) this._emit(v, dt);
@@ -1995,6 +2013,7 @@ export class RendererGL {
       this.gl.clear();
       this.gl.render(this.bg.scene, this.bg.camera);
       this.gl.clearDepth();
+      this._srReflect(SR, v);
       this.gl.render(this.scene, this.camera);
       if (this.stutter) {                                              // stutter log: shader programs compiled / textures + geometries uploaded this frame
         const I = this.gl.info, np = I.programs ? I.programs.length : 0, g = this._gpuN;
@@ -2009,6 +2028,42 @@ export class RendererGL {
     this._mark('gl');
     this._spot(SR ? null : v, frame, dt);
     this._mark('spot'); this._P = null;
+  }
+  /** Showroom glass reflection (as 2.5D: the rig mirrored in the slab top, faded out below the near tyres' contact line, then
+   *  darkened): the rig rendered mirrored about the glass top (y = 0) into a reduced render target, drawn by a quad on the glass
+   *  top (x px ± 3.6, z ± 1.6 = overlay2d's stand) sampling it at screen position. Tier key `reflect` (LOW: off). Render only. */
+  _srReflect(SR, v) {
+    const K = this.truck, on = !!(SR && K && v && this.q && this.q.T && this.q.T.reflect), RF = TUNING.render.gl.dress.reflect;
+    if (this._srQ) this._srQ.visible = false;
+    if (!on) return;
+    const gl = this.gl, sz = gl.getDrawingBufferSize(this._srSz || (this._srSz = new THREE.Vector2())), W = Math.max(2, Math.round(sz.x * RF.res)), H = Math.max(2, Math.round(sz.y * RF.res));
+    let RT = this._srRT; if (!RT) RT = this._srRT = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, depthBuffer: true }); else if (RT.width !== W || RT.height !== H) RT.setSize(W, H);
+    let Q = this._srQ;
+    if (!Q) {
+      const U = { tR: { value: RT.texture }, uRes: { value: new THREE.Vector2() }, uY0: { value: 0 }, uH: { value: 1 }, uA: { value: RF.a }, uDark: { value: RF.dark }, uFade: { value: RF.fade } };
+      Q = this._srQ = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 3.2).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({ uniforms: U, transparent: true, depthWrite: false, premultipliedAlpha: true, blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+        vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: `uniform sampler2D tR; uniform vec2 uRes; uniform float uY0, uH, uA, uDark, uFade;
+          void main() { vec4 c = texture2D(tR, gl_FragCoord.xy / uRes); float d = clamp((uY0 - gl_FragCoord.y) / uH, 0.0, 1.0);
+            float a1 = uA * c.a * (1.0 - d), a2 = uDark * clamp(d / uFade, 0.0, 1.0); gl_FragColor = vec4(c.rgb, 1.0) * a1;
+            #include <tonemapping_fragment>
+            #include <colorspace_fragment>
+            gl_FragColor = vec4(gl_FragColor.rgb * (1.0 - a2), a1 + a2 - a1 * a2); }` }));
+      Q.name = 'srReflect'; Q.frustumCulled = false; Q.renderOrder = 3; this.scene.add(Q);
+    }
+    // contact line: the near tyres' ground row (z = half track) on screen; fade over min(above it, below it, H m)
+    const Y0 = this._oy + ((this.shape && this.shape.halfTrack) || 0.9) * S30 * this.ppm, Hp = Math.min(Y0, this.h - Y0, RF.H * this.ppm), k = sz.y / this.h;
+    if (!(Hp > 4)) return;
+    const U = Q.material.uniforms; U.uRes.value.copy(sz); U.uY0.value = sz.y - Y0 * k; U.uH.value = Hp * k; U.tR.value = RT.texture;
+    Q.position.set(SR.x, 0.002, 0);
+    // mirrored pass: world matrices updated, the rig's mirrored about y = 0 (three flips the winding for a negative determinant)
+    const sc = this.scene, M = this._srM || (this._srM = new THREE.Matrix4().makeScale(1, -1, 1)), sa = gl.shadowMap.autoUpdate, cc = gl.getClearColor(this._srC || (this._srC = new THREE.Color())), ca = gl.getClearAlpha();
+    sc.updateMatrixWorld(); K.root.traverse(o => o.matrixWorld.premultiply(M));
+    sc.matrixWorldAutoUpdate = false; gl.shadowMap.autoUpdate = false;
+    gl.setRenderTarget(RT); gl.setClearColor(0x000000, 0); gl.clear(); gl.render(sc, this.camera); gl.setRenderTarget(null);
+    gl.setClearColor(cc, ca); sc.matrixWorldAutoUpdate = true; gl.shadowMap.autoUpdate = sa;
+    Q.visible = true;
   }
   /** Stutter columns: ms since the last mark -> section k (only while the stutter overlay is on). */
   _mark(k) { const P = this._P; if (!P) return; const n = performance.now(); P[k] += n - this._pt; this._pt = n; }
@@ -2202,6 +2257,7 @@ export class RendererGL {
       geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
       const N = geo.attributes.normal.array, col = new Float32Array(3 * nv);
       const cls = root ? 'log1' : 'rock', t = this.art ? this._tint(rocky ? 'rock' : name, root ? 'rock' : 'rock') : this._surfCol(rocky ? 'rock' : name);
+      const soil = root ? this._surfCol(name) : null;   // roots: soil-coated (dirt over the bark in patches), not a dark line
       if (this.art) groundAttrs(geo, nv);
       const A = geo.attributes, rootC = lin(S.rootCol);
       for (let k = 0; k < nv; k++) {
@@ -2209,13 +2265,16 @@ export class RendererGL {
         const tone = rocky ? ST.lift * (1 + ST.tone * (hh(key, 21) * 2 - 1)) : root ? 1 : S.ledgeLift, warm = rocky ? (hh(key, 22) - 0.5) * ST.hue : 0;
         const ao = lerp(rocky ? ST.ao : S.ao, 1, clamp(h / (S.aoH + 0.2 * P.hmax), 0, 1) ** 0.7);
         const sh = tone * ao * (1 + 0.12 * fbm(X * 2, Y * 2, Z * 2, pi + 3, 2)) * (1 + 0.08 * Math.max(0, N[3 * k + 1]));
-        const r = (root ? rootC.r : t.r) * sh * (1 + warm), g = (root ? rootC.g : t.g) * sh, b = (root ? rootC.b : t.b) * sh * (1 - warm);
+        let rc = rootC;
+        if (root) { const k = clamp(S.rootSoil[0] + S.rootSoil[1] * fbm(X * 1.3, 0, Z * 1.7, pi + 9, 2) + S.rootSoil[2] * (1 - clamp(h / Math.max(0.01, P.hmax), 0, 1)), 0, 1);   // more soil on the low flanks + in patches along it
+          rc = this._rcT || (this._rcT = new THREE.Color()); rc.copy(rootC).lerp(soil, k).multiplyScalar(lerp(1, S.rootLift, k)); }
+        const r = (root ? rc.r : t.r) * sh * (1 + warm), g = (root ? rc.g : t.g) * sh, b = (root ? rc.b : t.b) * sh * (1 - warm);
         col[3 * k] = r; col[3 * k + 1] = g; col[3 * k + 2] = b;
         if (this.art) { A.gcA.setXYZ(k, r, g, b); A.gcB.setXYZ(k, r * 0.96, g * 0.96, b * 0.96); A.gw.setXY(k, rocky ? clamp(0.25 + 0.6 * hh(key, 23), 0, 1) : 0, 1); A.guv.setXY(k, Z / G.texM.log1, X / G.texM.log1); }
       }
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
       const mat = !this.art ? this.rockMat : root ? this._gmat('log1', 'log1') : rocky ? this._reliefMat() : this._gmat('rock', 'rock', true);
-      const m = new THREE.Mesh(geo, mat); m.castShadow = m.receiveShadow = true;
+      const m = new THREE.Mesh(geo, mat); m.castShadow = !root; m.receiveShadow = true;   // a 3-5 cm root's sun shadow read as a black line across the trail
       m.userData = { kind: 'relief', patch: pi, n0, cls };
       this.reliefObjs.push(m); this.world.add(m);
     });

@@ -11,6 +11,8 @@ import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
 import { edgeDrop } from './trail.js';
 import { surfClass, faceClass, groundAttrs } from './gl-ground.js';
+import { dressSection, pumpX } from './gl-dress.js';
+const PADW = () => { const P = TUNING.render.gl.dress.pad; return P.w + 2 * P.end; };   // pump pad span (gl-dress padGeometry): no far rim dressing on it
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), lerp = (a, b, t) => a + (b - a) * t;
 const isWater = n => /ford|water|river/.test(n || '');
@@ -60,7 +62,7 @@ export class EdgeLine {
     for (const b of level.bridges || []) if (b.from && b.to) add(Math.min(b.from[0], b.to[0]), Math.max(b.from[0], b.to[0]), 2.5);
     for (const q of level.water || []) add(q.x0, q.x1, 0.5);
     for (const g of runs) if (isWater(g.surface)) add(g.base[0][0], g.base[g.base.length - 1][0], 0.6);
-    for (const a of [...(level.anchors || []), ...(level.signs || []), ...(level.stages || []), ...(level.checkpoints || []), ...(level.refuel || []), level.finish]) if (a && a.x != null) add(a.x, a.x, L.clear);
+    for (const a of [...(level.anchors || []), ...(level.signs || []), ...(level.stages || []), ...(level.checkpoints || []), ...(level.refuel || []).map(q => ({ x: pumpX(q) })), level.finish]) if (a && a.x != null) add(a.x, a.x, L.clear);
     const E = level.edges || (level.zones && level.zones.edges) || [];
     for (const e of Array.isArray(E) ? E : []) if (e && e.type && e.type !== 'lip' && e.x0 != null) add(e.x0, e.x1 ?? e.x0, L.clear);
     // tables at dx (per side): wave in [-1, 1] -> off
@@ -115,7 +117,7 @@ export class EdgeProps {
   constructor(R) {
     this.R = R; this.group = new THREE.Group(); this.group.name = 'props';
     this.u = { uTime: { value: 0 }, uWind: { value: 0 } };
-    this.low = false; this.items = { grass: [], roots: [], twigs: [], stumps: [], debris: [], stones: [], clods: [], spills: 0, bushes: [], objects: [] };
+    this.low = false; this.items = { grass: [], roots: [], twigs: [], stumps: [], debris: [], stones: [], clods: [], spills: 0, bushes: [], objects: [], lvProps: [] };
     this.cores = [];                                                   // [mesh, core count, full count, instanced]
   }
   /** Build every section of the level (level: setLevel's static level; atlas: the props texture or null). */
@@ -130,6 +132,7 @@ export class EdgeProps {
     for (const q of level.water || []) out.push([q.x0 - 0.5, q.x1 + 0.5]);
     for (const b of level.bridges || []) if (b.from && b.to) out.push([Math.min(b.from[0], b.to[0]) - 2.5, Math.max(b.from[0], b.to[0]) + 2.5]);
     const blocked = x => out.some(o => x >= o[0] && x <= o[1]);
+    const pads = (level.refuel || []).map(q => [pumpX(q) - PADW() / 2, pumpX(q) + PADW() / 2]); this.padAt = x => pads.some(o => x >= o[0] && x <= o[1]);
     const runAt = x => { let best = null, by = -Infinity; for (const g of runs) { const b = g.base, n = b.length; if (x < b[0][0] || x > b[n - 1][0]) continue; let lo = 0, hi = n - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (b[m][0] <= x) lo = m; else hi = m; } const dx = b[hi][0] - b[lo][0], y = lerp(b[lo][1], b[hi][1], dx > 1e-6 ? (x - b[lo][0]) / dx : 0); if (y > by) { by = y; best = g; } } return best; };
     // depth below the rim top -> face z offset past the rim (inverse of edgeDrop, as the rock face)
     const dW = T.dropW || 0.3, ZD = []; for (let i = 0; i <= 60; i++) { const d = i * 0.025; let lo = 0, hi = 1; for (let k = 0; k < 20; k++) { const t = (lo + hi) / 2; if (edgeDrop(T, rim + t * dW) < d) lo = t; else hi = t; } ZD.push((lo + hi) / 2 * dW); }
@@ -147,12 +150,12 @@ export class EdgeProps {
     for (const b of level.bridges || []) if (b.from && b.to) things.push([Math.min(b.from[0], b.to[0]) - 2.5, Math.max(b.from[0], b.to[0]) + 2.5]);
     for (const q of level.water || []) things.push([q.x0 - 0.5, q.x1 + 0.5]);
     for (const g of runs) if (isWater(g.surface)) things.push([g.base[0][0] - 0.6, g.base[g.base.length - 1][0] + 0.6]);
-    for (const a of [...(level.anchors || []), ...(level.signs || []), ...(level.stages || []), ...(level.checkpoints || []), ...(level.refuel || []), level.finish]) if (a && a.x != null) things.push([a.x - (a.w || 0) / 2, a.x + (a.w || 0) / 2]);
+    for (const a of [...(level.anchors || []), ...(level.signs || []), ...(level.stages || []), ...(level.checkpoints || []), ...(level.refuel || []).map(q => ({ x: pumpX(q), w: PADW() })), level.finish]) if (a && a.x != null) things.push([a.x - (a.w || 0) / 2, a.x + (a.w || 0) / 2]);
     const near = (x, pad) => things.some(([a, b]) => x > a - pad && x < b + pad);
     const sc = level.scenery || {}, pal = sc.pal || 'forest';
     this._silBuild(R);
     const SEC = P.section;
-    for (let xa = x0; xa < x1; xa += SEC) this._section(xa, Math.min(x1, xa + SEC), { TR, T, P, rim, rnd, rndB, rndO, x0, x1, info, blocked, near, pal, faceZ, atlas, man, EL });
+    for (let xa = x0; xa < x1; xa += SEC) this._section(xa, Math.min(x1, xa + SEC), { TR, T, P, rim, rnd, rndB, rndO, x0, x1, info, blocked, near, pal, faceZ, atlas, man, EL, level });
     return this;
   }
 
@@ -166,7 +169,7 @@ export class EdgeProps {
     for (const s of [1, -1]) {
       let prev = null;
       for (let x = xa; x <= xb + 1e-6; x += P.crumbleDx) {
-        const I = blocked(x) ? null : info(x);
+        const I = blocked(x) || (s < 0 && this.padAt(x)) ? null : info(x);   // far rim: none across a pump pad
         if (!I || I.water) { prev = null; continue; }
         const ci = Math.round(x / P.crumbleDx), hj = h1(ci, seed + (s > 0 ? 5 : 9)) * 2 - 1;   // per-column crumbs
         const o = I.o(s), lD = EL.lipDark(x, s), lH = EL.lipHi(x, s);   // drawn edge offset; patchy dark lip line; lip top highlight
@@ -285,11 +288,13 @@ export class EdgeProps {
       const x = lerp(xa + 1, xb - 1, rnd()), I = blocked(x) ? null : info(x);
       const ys = [-0.45, -0.2, 0, 0.2, 0.45].map(d => TR.surfY(x + d, -rim)), flat = Math.max(...ys) - Math.min(...ys) < 0.12;   // flat far rim only (no floating)
       if (I && flat && !I.water && I.cls !== 'rock' && I.fc !== 'rock') {
-        const o = { kind: 'stump', x, y: Math.min(...ys) - 0.12, z: -(rim + I.o(-1) + 0.28), w: lerp(0.7, 1.0, rnd()), flip: rnd() < 0.5, tint: this._rootTint(rnd, 0.72), core: true };
-        card(pick('stump'), o); this.items.stumps.push(o);
+        const w = lerp(0.7, 1.0, rnd()), it = pick('stump'), h = it ? w * it.rect[3] / it.rect[2] : w;   // sunk stumpSink x height: its roots in the ground (no upright floating root ball)
+        const o = { kind: 'stump', x, y: Math.min(...ys) - Math.max(0.12, h * TUNING.render.gl.dress.lv.stumpSink), z: -(rim + I.o(-1) + 0.28), w, flip: rnd() < 0.5, tint: this._rootTint(rnd, 0.72), core: true };
+        card(it, o); this.items.stumps.push(o);
       }
     }
     this._bushes(xa, xb, C, cards);
+    dressSection(this, xa, xb, C, cards, sec);                       // level props (gl-dress.js, own stream)
     // -- decals on the trail top: debris patches + lying twigs (not on digging / water ground: ruts re-shape it) -------------
     const decals = [];
     for (const [kind, rate] of [['debris', P.rate.debris], ['twig', P.rate.twigTop]]) for (let x = xa + rnd() * 3; x < xb; x += this._gap(rnd, rate * this._dAt(info, x, kind))) {

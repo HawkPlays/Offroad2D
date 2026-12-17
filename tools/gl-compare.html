@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- GL look / bench page (phone, via CDP): ?level=level02&vehicle=crawler01&atmo=day&t=6&sr=0&cw=360&q=low|med|high
+<!-- GL look / bench page (phone, via CDP): ?level=level02&vehicle=crawler01&atmo=day&t=6&sr=0&cw=360&q=low|med|high&extra=<level json keys>
      Drives a sim into renderer-gl.js (the only renderer; S.R[1], S.R[0] = null since the canvas renderer was dropped), then
      window.o2dCompare() returns per-region mean luma (sRGB Y', 0-255) + mean RGB; window.o2dShot() = the frame (JPEG data URL).
      Waits for the GL art (assets/gl) first. Synchronous sim + readback: works with the tab in background. -->
@@ -22,6 +22,7 @@ let S = null;
 async function build() {
   const sr = get('sr', '0') === '1', atmo = get('atmo', 'day'), T = +get('t', 6);
   const level = sr ? SHOWROOM : await (await fetch('../' + ((ent(FALLBACK_MANIFEST.levels, get('level', 'level02')) || {}).file || 'levels/' + get('level') + '.json'))).json();   // dev levels: by file
+  { const ex = get('extra', null); if (ex && !sr) Object.assign(level, JSON.parse(ex)); }   // &extra=<json>: level keys merged in (look checks: refuel, marks, props)
   const cfg = await (await fetch('../' + ent(FALLBACK_MANIFEST.vehicles, get('vehicle', 'crawler01')).file)).json();
   const R = [null, new RendererGL(document.getElementById('b'))];   // [0] was the canvas renderer
   const phys = new PhysicsWorld(level), car = new Vehicle(phys, cfg, sr ? { x: 0, y: 0.5 } : level.spawn);

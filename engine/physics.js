@@ -354,7 +354,23 @@ export class PhysicsWorld {
     for (const b of (level.bridges || [])) this.addBridge(b);
     this.world.on('pre-solve', c => this._preSolve(c));
     this.world.on('post-solve', (c, imp) => this._postSolve(c, imp));
+    this._presettle();
   }
+
+  /** Level build: logs / boulders (and bridge planks) settle onto their beds and sink before the run starts (no truck yet), so
+   *  the first drawn frame shows them at rest instead of dropping in. Deterministic (same steps every build); the step clock and
+   *  events are reset after, so the run starts at step 0. Bounded by TUNING.phys.presettle (s). */
+  _presettle() {
+    if (!this.logs.length && !this.bridges.length) return;
+    const max = Math.round((TUNING.phys.presettle ?? 2) / FIXED_DT);
+    for (let i = 0; i < max; i++) {
+      this.stepFixed();
+      if (i > (this.bridges.length ? 36 : 8) && this.logs.every(b => { const t = b.getUserData().tether; return !t || t.sunk || t.frozen; }) && this._quiet()) break;
+    }
+    this.stepCount = 0; this.time = 0; this._subN = 0; this.accumulator = 0; this.events.length = 0;
+  }
+  /** Every awake log slow (presettle exit; bridge planks never fully rest, WATCHLIST). */
+  _quiet() { for (const b of this.logs) { if (!b.isDynamic() || !b.isAwake()) continue; const v = b.getLinearVelocity(); if (Math.hypot(v.x, v.y) > 0.01 || Math.abs(b.getAngularVelocity()) > 0.02) return false; } return true; }
 
   surface(name) { return this.surfaces[name] || this.surfaces.dirt; }
 
