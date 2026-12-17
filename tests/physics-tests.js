@@ -4903,7 +4903,7 @@ test('spec-00 controls: locked controls do nothing, unlocks fire at their x (tru
     if (s.fourWDOn) used.fourWD = used.fourWD ?? s.x;
     if (s.x > 100) return false;
   } });
-  const step = 0.05;                                                 // < 1 base step of travel at crawl speed
+  const step = 0.065;                                                // one base step of travel at the speed it passes the mark (step 7: the model-7 Jeep does 22.5 km/h in H there = 5.2 cm a step; was 0.05)
   check('unlock fires the first frame the truck centre passes x (L at 40, 4WD at 95); then the truck uses it',
     r.unlockAt.L >= 40 && r.unlockAt.L < 40 + step && r.unlockAt['4wd'] >= 95 && r.unlockAt['4wd'] < 95 + step && used.L > 40 && used.fourWD > 95,
     `unlock L ${n3(r.unlockAt.L)} 4wd ${n3(r.unlockAt['4wd'])}, in L from ${n2(used.L)}, 4WD on from ${n2(used.fourWD)}`);

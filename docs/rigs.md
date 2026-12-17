@@ -6,7 +6,7 @@ Status (phase B): the Jeep runs on model 7 (`model: 7` + `identity` in crawler01
 ## Identity sheet (proposed)
 | rig | feel target | what creates it |
 |---|---|---|
-| Grandpa's Goat (Jeep) | Balanced, predictable: the reference and tutorial rig. One swing and it sits. Calm spin-up. Deepest crawl gear: holds any descent at idle. Tall body: respect steep faces. | 1.00 / 1.05 Hz, ζ 0.40 / 0.65, sag 28 % (art), L- 184:1 (4.7 km/h), engine 0.26 kg·m² = 96 % of the L- inertia, front sway bar that disconnects in Low, open diffs + lockers |
+| Grandpa's Goat (Jeep) | Balanced, predictable: the reference and tutorial rig. One swing and it sits. Calm spin-up. Deepest crawl gear: holds any descent at idle. Tall body: respect steep faces. | 1.00 / 1.05 Hz, ζ 0.45 / 0.75, sag 28 % (art), L- 184:1 (4.7 km/h), engine 0.26 kg·m² = 96 % of the L- inertia, front sway bar that disconnects in Low, open diffs + lockers |
 | Mud Hippo (Bogger) | Heavy, slow to answer. Wallows, then settles. Lazy spin-up that keeps turning. Floats over mud, stiff-legged and clumsy on rock. | 2484 kg, 31 % unsprung (190 kg corners), 49" tyres I 24, 0.90 Hz ζ 0.35 / 0.55, tyre squat 32 mm, fixed front sway bar, engine 0.50, tallest crawl gear 104:1 |
 | Cage Frog (Buggy) | Light and plush. Long droop keeps tyres down. Revs and hooks up at once. Nose comes up first: floored on the steepest faces it goes over. | 972 kg, 240 W/kg, 0.80 Hz, sag 45 % (279 mm droop), ζ 0.35 / 0.70, no sway bars, engine 0.16 (spin-up 0.33 s), flip back 56° |
 | Redline Rhino (Truggy) | Strong and planted. Swallows drops, stays level. Pulls through without lockers. | 500 mm travel, sag 35 %, ζ 0.55 / 0.75, soft bump stops from 70 % (spring-only drop to metal 0.46–0.50 m, Jeep 0.21), rear limited-slip 0.45, rear sway bar |
@@ -15,7 +15,7 @@ Status (phase B): the Jeep runs on model 7 (`model: 7` + `identity` in crawler01
 ### Numbers (`node tools/rig-derive.mjs --md`)
 | rig | kg (unsprung) | CoM h m | flip back / side ° | ride Hz f / r | sag % | ζ bump / reb | tyre squat mm | L- ratio, cap km/h | engine = % inertia L- / H | free spin-up L- s | diffs |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Grandpa's Goat | 1512 (21 %) | 0.85 | 56.9 / 42.9 | 1.00 / 1.05 | 28 | 0.40 / 0.65 | 22 | 184:1, 4.7 | 96 / 23 | 0.46 | open / open |
+| Grandpa's Goat | 1512 (21 %) | 0.85 | 57.0 / 43.0 | 1.00 / 1.05 | 28 | 0.45 / 0.75 | 26 | 184:1, 4.7 | 96 / 23 | 0.46 | open / open |
 | Mud Hippo | 2484 (31 %) | 0.76 | 64.8 / 54.3 | 0.90 / 0.95 | 35 | 0.35 / 0.55 | 32 | 104:1, 9.4 | 84 / 22 | 0.47 | open / open |
 | Cage Frog | 972 (29 %) | 0.79 | 56.4 / 46.8 | 0.80 / 0.80 | 45 | 0.35 / 0.70 | 20 | 158:1, 8.4 | 93 / 24 | 0.33 | open / open |
 | Redline Rhino | 1458 (22 %) | 0.77 | 61.4 / 49.5 | 0.95 / 1.00 | 35 | 0.55 / 0.75 | 22 | 157:1, 7.5 | 93 / 21 | 0.44 | open / lsd |
@@ -30,7 +30,7 @@ Today's blocks for comparison: every rig 1.01 Hz, sag 28 %, ζ 0.42 / 0.70, tyre
 - `budget [{name, kg, x, y, w?, h?}]`: sprung components at their art positions → sprung mass, CoM, pitch inertia. Without it: total mass and whole-rig CoM stay as specified.
 - `mass {unsprung [f, r] kg per corner, wheel kg, wheelK}`: wheel + tyre + its share of the axle. Wheel inertia = `wheelK` 0.65 × wheel mass × r² (D4 disc = 0.5).
 - `ride {hz [f, r], sag [f, r], zeta [bump, rebound], prog, stopAt, stopK}`: ride frequency at the static point, static compression share of travel, damping ratios (S2; rebound slower than bump, S3), bump stop start (share of travel) and rate (× k0). Spring rate from Hz, preload from the sag; the S1 spring (sag = half the travel) is printed next to it.
-- `tyre {squat m, zeta}`: static tyre deflection at road pressure → tyre spring. By pressure: × (0.9 × psi / road psi + 0.1) = × 0.61 trail, × 0.38 crawl (a real radial: 342–450 kN/m at 32 psi, printed as reference).
+- `tyre {squat m, zeta, carcass, range}`: static tyre deflection at road pressure → tyre spring (a real radial: 342–450 kN/m at 32 psi, printed as reference). By pressure: × ((1 − carcass) × psi / road psi + carcass). `range` = soft range before the rim, share of the radius.
 - `arb [f, r]`: anti-roll bar as a share of that axle's spring roll stiffness (S5: F = (xL − xR) × k, moves load across the axle, total unchanged).
 - `engine {inertia}`, `caps {L-, L, L+ km/h}`: ONE ratio per gear = redline at the cap; wheel torque = engine torque × that ratio × efficiency (Low × 0.94 for the transfer case). No `torqueScale`, `highTorque`, `ranges.torque`.
 - `diff {front, rear: open | lsd, lsd 0..1}`: what an unlocked axle does (D2). Lockers stay a driver control on every rig.
@@ -49,16 +49,19 @@ Today's blocks for comparison: every rig 1.01 Hz, sag 28 %, ζ 0.42 / 0.70, tyre
 - Sprung CoM from the mass budget (11 components, 1202 kg): (0.10, +0.19); spec was (0.05, −0.12). Whole rig 0.85 m above the ground (spec 0.60). Pitch inertia 1592 (spec 1900) kg·m².
 - Cross-check: NHTSA lists a static stability factor of 1.18 for the 2008 Wrangler 2-door = CoM 0.67 m on its 1.57 m track (stock tyres, 1.80 m roof). The Goat's roof sits 0.16 m higher (1.96 m) and its axles 0.08 m higher (36" tyres): 0.67 → ~0.80 m, + rack, cargo, winch and driver ≈ 0.83 m. The first budget (0.94 m) had the floor at the top of the `frame` polygon; the tub floor sits on the rails at its bottom. Tilt-table data for a lifted 2-door on 36" tyres was not found.
 - Top of the budget (kg × height over the sprung CoM): hardtop 75 kg at 1.0, rack + cargo 30 kg at 1.33, tub 230 kg at 0.22, seats + driver 110 kg at 0.27, front clip 85 kg at 0.33.
-- With it: flip back 62.8 → 56.9°, forward 61.8 → 53.9°, side tip 52.6 → 42.9°; the front lifts at 0.45 g of thrust on a 45° face (was 0.89 g).
+- With it: flip back 62.8 → 57.0°, forward 61.8 → 54.0°, side tip 52.6 → 43.0°; the front lifts at 0.45 g of thrust on a 45° face (was 0.89 g).
 
 ## Model 7 (what a truck JSON with `model: 7` switches on; `engine/vehicle.js`, `TUNING.rig7`)
 - Drive reaction: the whole wheel torque reacts on the chassis (was 35 %). No per-gear nose lift, no added brake dive, no engine-brake dive: load transfer is F × h / L (test `x1 rig7 tool = sim`: front axle share on a 30° climb).
 - One ratio per gear: `drivetrain.caps` (km/h at redline) gives the ratio; wheel torque = engine torque × ratio × `efficiency` (× `lowEfficiency` 0.94 in Low / R). H = max(`highRatio`, redline at the H cap).
 - Engine on the shaft (Low / R, clutch locked above the idle speed): the engine is its own state, inertia × ratio² at the wheels, coupled both ways. Throttle accelerates it under the pedal's rpm ceiling; above the ceiling and off the gas the crank drag (× `flywheel.drag`) slows it. That drag × ratio is the only engine braking; the idle governor still pushes below the idle speed. H keeps the slipping converter and its old drag.
+- Hill start: on the gas in Low / R the in-gear hold (`staticG`) still resists rolling BACK against the gear until the drive torque carries the rig; hooked tyres only, never a push forward. A taut winch rope with the gas off = clutch held (no engine drag on the rope).
+- Placement (spawn, respawn, recover) on a slope = the static pose for that slope (`_pose`): axle loads from the sprung CoM, each spring + tyre at its own compression, body pitched by the difference.
+- Wheel-speed cap: with the engine on the shaft the governor may take away the drive torque + the crank drag to keep a flaring open-diff wheel at the gear's cap.
 - Flat gas-off hold: waits while a driven tyre is loose or the tread is above `runOnKmh` 3 km/h (the engine winds down first), then brakes as before.
 - Limited-slip (`drivetrain.diff {front, rear: open | lsd, lsd, lsdPre}`): lock impulse capped at lsd × half the torque through the diff × clamp(speed difference / 2 rad/s) + preload. A lifted wheel = nearly open.
 - Sway bar (`axles[].arb` N/m, `arbDisc`): F = (x − x other side) × k per corner, opposite pair. `arbDisc`: connected in H, eased out over 0.4 s in Low.
-- Tyre spring by pressure: tyre-set key `comp` (carcass compliance ×, 1 at road, 2.62 at crawl; blends on deflection like every air key) → × 0.60 at trail, × 0.38 at crawl. `tyre.maxDefl` = the rim (identity `tyre.range` × radius, 0.24).
+- Tyre spring by pressure: tyre-set key `comp` (carcass compliance ×, 1 at road, 2.62 at crawl; blends on deflection like every air key) → tyre spring × (1 − carcass) × psi / road psi + carcass (identity `tyre.carcass`: Jeep 0.3 = × 0.69 trail, × 0.52 crawl; a real radial ~0.1). No `roll` gearing term: the deeper footprint is the smaller rolling radius. `tyre.maxDefl` = the rim (identity `tyre.range` × radius, 0.24).
 - `recover()` puts the chassis back under its own CoM (before: each RESET moved the rig ahead by its CoM offset).
 - Off by default: load-sensitive grip (`tyre.loadSens`, T7).
 - Step 8 hooks: `getState().wheels[i]` `stopF` / `stopPk` (bump-stop force now / peak since placed, N), `comp`, `rim` (load past the carcass' soft range), `tMax`, `load`; `car.wheels[i].sagAdd` (m of lost ride height); `cfg.intakeY`.
