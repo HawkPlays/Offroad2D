@@ -44,7 +44,7 @@ export const TUNING = {
       strip: { lift: 1.12, tone: 0.14, hue: 0.12, ao: 0.42, aoH: 0.12, blob: 0.5, blobW: 1.5 },
       // step 6c relief patch meshes (renderer-gl _reliefMeshes): ground-level vertices sunk `sink` m, near-rim skirt depth, contact AO
       // (ledges / roots; rocks use strip.ao) within aoH m + 0.2 x the patch height, ledge tone over the rock tint, root colour
-      relief: { sink: 0.004, skirt: 0.25, ao: 0.6, aoH: 0.05, ledgeLift: 1.06, rootCol: '#5a4532', rootSoil: [0.35, 0.5, 0.35], rootLift: 1.25 },   // roots: soil share = base + fbm x [1] + low-flank x [2] (0..1), lift x on soil
+      relief: { sink: 0.004, skirt: 0.25, ao: 0.6, aoH: 0.05, ledgeLift: 1.06, rootCol: '#5a4532', rootSoil: [0.35, 0.5, 0.35], rootLift: 0.95, rootBark: 0.85 },   // roots: soil share = base + fbm x [1] + low-flank x [2] (0..1); bark / soil multipliers (x the textures, like logs / ground)
       // level water (gl-scene waterMaterial): muddy brown, never blue / grey: shallow / deep albedo (darker with depth), full deep at
       // deepD m, shore foam band (m), alpha shallow (see-through: a submerged tyre shows) / deep, shallows fade to clear by fadeD m, far earth bank crest over the water (m),
       // wet ground band above the waterline (height m, alpha), near face: full dark by faceD m, alpha at its top / deep, fine ripples = normal map

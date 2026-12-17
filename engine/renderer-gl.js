@@ -2257,7 +2257,8 @@ export class RendererGL {
       geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
       const N = geo.attributes.normal.array, col = new Float32Array(3 * nv);
       const cls = root ? 'log1' : 'rock', t = this.art ? this._tint(rocky ? 'rock' : name, root ? 'rock' : 'rock') : this._surfCol(rocky ? 'rock' : name);
-      const soil = root ? this._surfCol(name) : null;   // roots: soil-coated (dirt over the bark in patches), not a dark line
+      // roots: bark (texture A, multiplier ~1 like the logs) blended with the run's own soil texture (B) in patches + on the low flanks
+      const sCls = root ? surfClass(name)[0] : null, soilA = root ? this._surfCol(name) : null, soilT = root && this.art ? this._tint(name, sCls) : null;
       if (this.art) groundAttrs(geo, nv);
       const A = geo.attributes, rootC = lin(S.rootCol);
       for (let k = 0; k < nv; k++) {
@@ -2265,15 +2266,16 @@ export class RendererGL {
         const tone = rocky ? ST.lift * (1 + ST.tone * (hh(key, 21) * 2 - 1)) : root ? 1 : S.ledgeLift, warm = rocky ? (hh(key, 22) - 0.5) * ST.hue : 0;
         const ao = lerp(rocky ? ST.ao : S.ao, 1, clamp(h / (S.aoH + 0.2 * P.hmax), 0, 1) ** 0.7);
         const sh = tone * ao * (1 + 0.12 * fbm(X * 2, Y * 2, Z * 2, pi + 3, 2)) * (1 + 0.08 * Math.max(0, N[3 * k + 1]));
-        let rc = rootC;
-        if (root) { const k = clamp(S.rootSoil[0] + S.rootSoil[1] * fbm(X * 1.3, 0, Z * 1.7, pi + 9, 2) + S.rootSoil[2] * (1 - clamp(h / Math.max(0.01, P.hmax), 0, 1)), 0, 1);   // more soil on the low flanks + in patches along it
-          rc = this._rcT || (this._rcT = new THREE.Color()); rc.copy(rootC).lerp(soil, k).multiplyScalar(lerp(1, S.rootLift, k)); }
+        let rc = rootC, ks = 0;
+        if (root) { ks = clamp(S.rootSoil[0] + S.rootSoil[1] * fbm(X * 1.3, 0, Z * 1.7, pi + 9, 2) + S.rootSoil[2] * (1 - clamp(h / Math.max(0.01, P.hmax), 0, 1)), 0, 1);   // soil share: low flanks + patches along it
+          rc = this._rcT || (this._rcT = new THREE.Color()); rc.copy(rootC).lerp(soilA, ks); }
         const r = (root ? rc.r : t.r) * sh * (1 + warm), g = (root ? rc.g : t.g) * sh, b = (root ? rc.b : t.b) * sh * (1 - warm);
         col[3 * k] = r; col[3 * k + 1] = g; col[3 * k + 2] = b;
-        if (this.art) { A.gcA.setXYZ(k, r, g, b); A.gcB.setXYZ(k, r * 0.96, g * 0.96, b * 0.96); A.gw.setXY(k, rocky ? clamp(0.25 + 0.6 * hh(key, 23), 0, 1) : 0, 1); A.guv.setXY(k, Z / G.texM.log1, X / G.texM.log1); }
+        if (this.art && root) { const bk = S.rootBark * sh; A.gcA.setXYZ(k, bk, bk * 0.93, bk * 0.86); A.gcB.setXYZ(k, soilT.r * sh * S.rootLift, soilT.g * sh * S.rootLift, soilT.b * sh * S.rootLift); A.gw.setXY(k, ks, 1); A.guv.setXY(k, Z / G.texM.log1, X / G.texM.log1); }
+        else if (this.art) { A.gcA.setXYZ(k, r, g, b); A.gcB.setXYZ(k, r * 0.96, g * 0.96, b * 0.96); A.gw.setXY(k, rocky ? clamp(0.25 + 0.6 * hh(key, 23), 0, 1) : 0, 1); A.guv.setXY(k, Z / G.texM.log1, X / G.texM.log1); }
       }
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      const mat = !this.art ? this.rockMat : root ? this._gmat('log1', 'log1') : rocky ? this._reliefMat() : this._gmat('rock', 'rock', true);
+      const mat = !this.art ? this.rockMat : root ? this._gmat('log1', sCls) : rocky ? this._reliefMat() : this._gmat('rock', 'rock', true);
       const m = new THREE.Mesh(geo, mat); m.castShadow = !root; m.receiveShadow = true;   // a 3-5 cm root's sun shadow read as a black line across the trail
       m.userData = { kind: 'relief', patch: pi, n0, cls };
       this.reliefObjs.push(m); this.world.add(m);
