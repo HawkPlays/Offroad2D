@@ -14,60 +14,88 @@
     "friction": 0.45,
     "restitution": 0.05,
     "shapes": [
-      { "kind": "frame", "points": [[-1.95, -0.22], [1.6, -0.22], [2.05, 0.08], [2, 0.3], [-2, 0.3]] },
-      { "kind": "hood", "points": [[0.55, 0.3], [1.96, 0.3], [1.96, 0.66], [0.7, 0.69]] },
-      { "kind": "cab", "points": [[-2, 0.3], [0.7, 0.3], [0.7, 0.69], [0.53, 1.2], [-2, 1.2]] }
+      {
+        "kind": "frame",
+        "points": [[-1.95, -0.22], [1.6, -0.22], [2.05, 0.08], [2, 0.3], [-2, 0.3]]
+      },
+      {
+        "kind": "hood",
+        "points": [[0.55, 0.3], [1.96, 0.3], [1.96, 0.66], [0.7, 0.69]]
+      },
+      {
+        "kind": "cab",
+        "points": [[-2, 0.3], [0.7, 0.3], [0.7, 0.69], [0.53, 1.2], [-2, 1.2]]
+      }
     ],
-    "collide": [{ "kind": "rack", "points": [[-1.9, 1.34], [0.45, 1.34], [0.45, 1.39], [-1.9, 1.39]] }]
+    "collide": [
+      {
+        "kind": "rack",
+        "points": [[-1.9, 1.34], [0.45, 1.34], [0.45, 1.39], [-1.9, 1.39]]
+      }
+    ]
   },
   "tuning": {
-    "chassis": { "mass": 1400, "inertia": 1900, "com": [0.05, -0.12], "track": 1.56 },
-    "tyre": { "radius": 0.46, "width": 0.36800000000000005, "maxDefl": 0.0736, "inertia": 5, "mu": 1, "peakSlip": 0.15, "spinFloor": 0.7, "crr": 1, "crrSoft": 1, "relax": 0.01 },
+    "chassis": { "mass": 1202, "inertia": 1592.4341039933445, "com": [0.0973377703826955, 0.1863144758735441], "track": 1.56, "intakeY": 1.22 },
+    "tyre": {
+      "radius": 0.46,
+      "width": 0.36800000000000005,
+      "maxDefl": 0.1104,
+      "inertia": 5.776680000000001,
+      "mu": 1,
+      "peakSlip": 0.15,
+      "spinFloor": 0.7,
+      "crr": 1,
+      "crrSoft": 1,
+      "relax": 0.01,
+      "mass": 42
+    },
     "axles": [
       {
         "travel": 0.36,
-        "sag": 0.275,
-        "stiffness": 12949.86997465242,
+        "sag": 0.27777777777777773,
+        "stiffness": 11196.464387889468,
         "progression": 1.8,
-        "preload": 2225.3481301572174,
-        "damping": 1952.5602494493946,
-        "reboundDamping": 3254.2670824156576,
+        "preload": 1997.1480779337871,
+        "damping": 1623.575083375205,
+        "reboundDamping": 2638.309510484708,
         "digressV": 0.5,
         "digress": 0.5,
-        "bumpStopStiffness": 103598.95979721936,
-        "bumpStopLength": 0.035999999999999976,
-        "unsprungMass": 29.076923076923077,
-        "tyreStiffness": 77699.21984791452,
-        "tyreDamping": 901.8489485028567
+        "bumpStopStiffness": 89571.71510311574,
+        "bumpStopLength": 0.03599999999999999,
+        "unsprungMass": 80,
+        "tyreStiffness": 179701.36363636365,
+        "tyreDamping": 2274.950389069457,
+        "arb": 6375.764443103724,
+        "arbDisc": true
       },
       {
         "travel": 0.36,
-        "sag": 0.275,
-        "stiffness": 11990.620346900387,
+        "sag": 0.27777777777777773,
+        "stiffness": 10624.335456861247,
         "progression": 1.8,
-        "preload": 2060.507527923349,
-        "damping": 1807.9261568975874,
-        "reboundDamping": 3013.210261495979,
+        "preload": 1615.5597160876664,
+        "damping": 1467.249432932577,
+        "reboundDamping": 2384.2803285154378,
         "digressV": 0.5,
         "digress": 0.5,
-        "bumpStopStiffness": 95924.9627752031,
-        "bumpStopLength": 0.035999999999999976,
-        "unsprungMass": 26.92307692307692,
-        "tyreStiffness": 71943.72208140232,
-        "tyreDamping": 835.0453226878302
+        "bumpStopStiffness": 84994.68365488997,
+        "bumpStopLength": 0.03599999999999999,
+        "unsprungMass": 75,
+        "tyreStiffness": 157405.90909090912,
+        "tyreDamping": 2061.5430011170142,
+        "arb": 0
       }
     ],
-    "engine": { "inertia": 0.42 },
+    "engine": { "inertia": 0.26 },
     "drivetrain": {
-      "lowRatio": 57,
       "highRatio": 20,
-      "highTorque": 0.886,
-      "lowMult": 3.5,
-      "torqueScale": 1.467,
-      "lowSpeed": 0.35,
-      "lowBrake": 2,
       "efficiency": 0.9,
-      "ranges": { "L": { "speed": 0.91, "torque": 1.04 }, "L-": { "speed": 0.76, "torque": 1.16 } }
+      "lowEfficiency": 0.94,
+      "caps": { "L-": 4.712000000000001, "L": 9.1, "L+": 15 },
+      "diff": { "front": "open", "rear": "open" }
+    },
+    "air": {
+      "mul": { "stiff": 1, "comp": 2.6229508196721314 }
     }
   },
   "axles": [
@@ -86,15 +114,44 @@
   },
   "fuel": { "tank": 1.1 },
   "brakes": { "torque": 2600 },
-  "winch": {
-    "mount": [2.05, 0.05],
-    "maxLength": 16,
-    "minLength": 0.8,
-    "reelSpeed": 0.4,
-    "maxPull": 30000,
-    "breakTension": 40000,
-    "stiffness": 220000,
-    "damping": 15000
+  "winch": { "mount": [2.05, 0.05], "maxLength": 16, "minLength": 0.8, "reelSpeed": 0.4, "maxPull": 30000, "breakTension": 40000, "stiffness": 220000, "damping": 15000 },
+  "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2250, "lockSpeed": 5, "transGain": 0.18, "transSteepGain": 1.5, "wheelHit": 2.85 },
+  "model": 7,
+  "identity": {
+    "feel": "balanced and predictable: the reference. Settles in one swing, heavy flywheel = calm spin-up, deepest crawl gear holds any descent at idle",
+    "art": {
+      "src": "gl-goat.js + Jeep ref (576 px/m)",
+      "wheelbase": 2.618,
+      "track": 1.56,
+      "tyreRadius": 0.46,
+      "hubY": -0.32,
+      "bumpY": -0.06,
+      "roofY": 1.2,
+      "topY": 1.39,
+      "intakeY": 1.22
+    },
+    "budget": [
+      { "name": "frame rails, skids, sliders", "kg": 162, "x": 0, "y": -0.15, "w": 4, "h": 0.2 },
+      { "name": "engine (4.0 six, dressed)", "kg": 240, "x": 0.95, "y": 0.12, "w": 0.8, "h": 0.6 },
+      { "name": "gearbox + transfer case", "kg": 110, "x": 0.15, "y": -0.12, "w": 0.9, "h": 0.35 },
+      { "name": "radiator, battery, grille, fenders, bonnet", "kg": 85, "x": 1.5, "y": 0.33, "w": 0.7, "h": 0.4 },
+      { "name": "winch + front bumper", "kg": 55, "x": 2, "y": -0.02 },
+      { "name": "tub, doors, floor, dash", "kg": 230, "x": -0.4, "y": 0.22, "w": 2.6, "h": 0.6 },
+      { "name": "hardtop, glass, screen frame", "kg": 75, "x": -0.6, "y": 1, "w": 2.6, "h": 0.3 },
+      { "name": "seats + driver", "kg": 110, "x": -0.2, "y": 0.27 },
+      { "name": "fuel tank (half full)", "kg": 50, "x": -1.5, "y": -0.12 },
+      { "name": "rear bumper, spare, ladder", "kg": 55, "x": -2, "y": 0.3 },
+      { "name": "roof rack, cargo, lamp pods", "kg": 30, "x": -0.7, "y": 1.33 }
+    ],
+    "mass": { "unsprung": [80, 75], "wheel": 42 },
+    "ride": { "hz": [1, 1.05], "zeta": [0.4, 0.65] },
+    "tyre": { "squat": 0.022, "range": 0.24 },
+    "arb": [1, 0],
+    "engine": { "inertia": 0.26 },
+    "diff": { "front": "open", "rear": "open" },
+    "intake": 1.22,
+    "arbDisc": [true, false],
+    "sound": { "profile": "jeep" }
   },
-  "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2250, "lockSpeed": 5, "transGain": 0.18, "transSteepGain": 1.5 }
+  "sound": { "profile": "jeep" }
 }

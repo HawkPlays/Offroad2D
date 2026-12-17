@@ -4,12 +4,14 @@
 //   node tools/rig-derive.mjs --current [ids]  current block only
 //   node tools/rig-derive.mjs --json <id>      print the derived tuning block (JSON)
 //   node tools/rig-derive.mjs --md             identity table (markdown) for docs/rigs.md
+//   node tools/rig-derive.mjs --write <ids>    write the derived block into the truck JSON (`model: 7`, `identity`, `tuning`)
+//   node tools/rig-derive.mjs --check          exit 1 when a model-7 truck's block is not what its identity derives (data drift)
 // Geometry read from the truck JSON: axle mounts (wheelbase), travel, tyre radius / width, track, chassis shapes + collide
 // (clearance, approach / departure / breakover, roof), intakeY. Identity inputs (docs/rigs.md "Identity inputs"): unsprung + wheel
 // mass, ride Hz, sag share, damping ratios bump / rebound, tyre squat at road pressure, anti-roll bars, engine inertia, Low caps,
 // diffs, intake. Optional `art` (measured on the model) and `budget` (sprung component masses at art positions -> mass, CoM, pitch
 // inertia). Formulas: fundamentals S1 k = 2 m g / T, S2 zeta = c / 2 sqrt(k m), W1 / W2 / W3, D3 I·ratio², D4 0.5 m r².
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolveRig } from '../engine/rig.js';
 import { TUNING } from '../engine/tuning.js';
 import { gearsFor, crankDrag } from '../engine/vehicle.js';
@@ -70,19 +72,18 @@ export function deriveBlock(cfg, id = {}) {
     const at = ride.stopAt ?? 1 - s.bumpStopLength / T, kb = (ride.stopK ?? s.bumpStopStiffness / s.stiffness) * k0;
     const kt = squat ? (m + mu[i]) * G / squat : s.tyreStiffness;
     return { travel: T, sag: q, stiffness: k0, progression: p, preload: F0, damping: zb * cc, reboundDamping: zr * cc, digressV: s.digressV, digress: s.digress,
-      bumpStopStiffness: kb, bumpStopLength: T * (1 - at), unsprungMass: mu[i], tyreStiffness: kt, tyreDamping: 2 * tz * Math.sqrt(kt * mu[i]), arb: arb[i] * ks / 2, ...(note ? { note } : {}) };
+      bumpStopStiffness: kb, bumpStopLength: T * (1 - at), unsprungMass: mu[i], tyreStiffness: kt, tyreDamping: 2 * tz * Math.sqrt(kt * mu[i]), arb: arb[i] * ks / 2, ...(id.arbDisc && id.arbDisc[i] ? { arbDisc: true } : {}), ...(note ? { note } : {}) };
   });
   const e = cfg.engine, d = cfg.drivetrain, Gs = gearsFor(d), w = e.redlineRpm * Math.PI / 30;
-  const caps = { ...Object.fromEntries(LOWS.map(k => [k, Gs[k].vCapKmh])), ...(id.caps || {}) }, gears = { H: Math.max(d.highRatio, w * R / (Gs.H.vCapKmh / KMH)) };
-  for (const k of LOWS) gears[k] = w * R / (caps[k] / KMH);
-  gears.R = gears.L;
-  const wm = id.mass?.wheel, wk = id.mass?.wheelK ?? 0.65;
+  const caps = { ...Object.fromEntries(LOWS.map(k => [k, Gs[k].vCapKmh])), ...(id.caps || {}) };
+  const wm = id.mass?.wheel, wk = id.mass?.wheelK ?? 0.65, A = TUNING.air;
   return {
     chassis: { mass: ch.mass, inertia: ch.inertia, com: ch.com, track: art.track ?? c.track ?? cfg.track, intakeY: id.intake ?? cfg.intakeY ?? null },
-    tyre: { ...t0.tyre, inertia: wm ? wk * wm * R * R : t0.tyre.inertia, ...(wm ? { mass: wm } : {}) },
+    tyre: { ...t0.tyre, ...(id.tyre?.range ? { maxDefl: id.tyre.range * R } : {}), inertia: wm ? wk * wm * R * R : t0.tyre.inertia, ...(wm ? { mass: wm } : {}) },   // range: soft range of the carcass as a share of the radius (the rim past it)
     axles, engine: { inertia: id.engine?.inertia ?? e.inertia },
-    drivetrain: { efficiency: d.efficiency, gears, caps, diff: id.diff || { front: 'open', rear: 'open' } },
-    _legacy: !id.caps && !id.newGears,
+    drivetrain: { highRatio: d.highRatio, efficiency: d.efficiency, lowEfficiency: EFF_LOW, caps, diff: id.diff || { front: 'open', rear: 'open' } },
+    // tyre spring by pressure: the crawl set's compliance = 1 / stiffness share at the crawl pressure (the blend runs on deflection)
+    air: { mul: { stiff: 1, comp: 1 / airStiff(A.psi[A.psi.length - 1]) } },
   };
 }
 
@@ -95,7 +96,7 @@ const boxPts = cfg => [...cfg.chassis.shapes, ...(cfg.chassis.collide || [])].fl
 const tangent = (p, cx, R, oy, dir) => { const dx = dir * (p[0] - cx), dy = oy + p[1] - R, d = Math.hypot(dx, dy); return d <= R || dx <= 0 ? 90 : (Math.atan2(dy, dx) + Math.asin(R / d)) * DEG; };
 
 /** Every number of the report for a raw truck JSON with tuning block `blk` (derived or current). */
-export function describe(raw, blk, cfg0) {
+export function describe(raw, blk, cfg0, legacy = false) {
   const cfg = resolveRig({ ...JSON.parse(JSON.stringify(raw)), tuning: { ...cfg0.tuning, chassis: { ...blk.chassis }, tyre: blk.tyre, axles: blk.axles, engine: { inertia: blk.engine.inertia } }, _rig: undefined });
   const r = rigReport(cfg), R = cfg.wheels.radius, e = cfg0.engine, W = r.M * G, xs = cfg.axles.map(a => a.mount[0]), b = r.comX - xs[1], h = r.comY;
   const ax = blk.axles.map((s, i) => {
@@ -113,9 +114,11 @@ export function describe(raw, blk, cfg0) {
   const geo = { clear: oy + Math.min(...P.map(p => p[1])), approach: Math.min(...fr.map(p => tangent(p, xs[0], R, oy, 1))), depart: Math.min(...re.map(p => tangent(p, xs[1], R, oy, -1))),
     breakover: Math.min(...mid.map(p => tangent(p, xs[0], R, oy, -1) + tangent(p, xs[1], R, oy, 1))), roof: oy + Math.max(...P.map(p => p[1])), wade: blk.chassis.intakeY != null ? oy + blk.chassis.intakeY : null, oy };
   // drivetrain: one ratio per gear (speed AND torque), engine inertia at the wheels, spin-up / run-on
-  const d = cfg0.drivetrain, Gs = gearsFor(d), Iw = 4 * blk.tyre.inertia, Irig = r.M * R * R + Iw, Tmax = Math.max(...e.torqueCurve.map(p => p[1])), fd = TUNING.flywheel.drag;
+  const d = cfg0.drivetrain, Gs = gearsFor(d), wRed = e.redlineRpm * Math.PI / 30, ratios = { H: Math.max(d.highRatio, wRed * R / (Gs.H.vCapKmh / KMH)) };
+  for (const k of LOWS) ratios[k] = wRed * R / (blk.drivetrain.caps[k] / KMH);
+  const Iw = 4 * blk.tyre.inertia, Irig = r.M * R * R + Iw, Tmax = Math.max(...e.torqueCurve.map(p => p[1])), fd = TUNING.flywheel.drag;
   const gears = ['H', ...LOWS.slice().reverse()].map(k => {
-    const ratio = blk.drivetrain.gears[k], low = k !== 'H', eff = blk._legacy ? Gs[k].torque * d.highRatio * d.efficiency * (d.highTorque ?? 1) * (low ? d.torqueScale ?? 1 : 1) / ratio : d.efficiency * (low ? EFF_LOW : 1);
+    const ratio = ratios[k], low = k !== 'H', eff = legacy ? Gs[k].torque * d.highRatio * d.efficiency * (d.highTorque ?? 1) * (low ? d.torqueScale ?? 1 : 1) / ratio : d.efficiency * (low ? EFF_LOW : 1);
     const Ie = blk.engine.inertia * ratio * ratio, cap = e.redlineRpm * Math.PI / 30 / ratio * R * KMH;
     let tUp = 0, tDn = 0, xDn = 0; const n = 400, w0 = e.idleRpm * Math.PI / 30, w1 = e.redlineRpm * Math.PI / 30;
     for (let i = 0; i < n; i++) {
@@ -145,6 +148,22 @@ export function artGaps(cfg, id, D) {
   return out;
 }
 
+/** Deep equality, numbers within 1e-9 relative (a block read back and derived again differs in the last bits). */
+function same(a, b) {
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(k => same(a[k], b[k]));
+}
+
+/** JSON, 2-space, with leaf arrays / objects on one line (the truck files' style). */
+function pretty(o) {
+  let t = JSON.stringify(o, null, 2), prev;
+  const one = m => { const x = m.replace(/\s*\n\s*/g, ' '); return x.length <= 170 ? x.replace(/\[ /g, '[').replace(/ \]/g, ']') : m; };
+  for (let i = 0; i < 3 && t !== prev; i++) { prev = t; t = t.replace(/\{[^{}\[\]]*\}|\[[^{}\[\]]*\]/g, one); t = i ? t.replace(/\[(?:[^{}\[\]]|\[[^{}\[\]]*\]|\{[^{}\[\]]*\})*\]|\{(?:[^{}\[\]]|\[[^{}\[\]]*\])*\}/g, one) : t; }
+  return t;
+}
+
 function print(name, D, tag) {
   const g = D.geo, L = D.gears.at(-1);
   console.log(`  [${tag}] ${f(D.M, 0)} kg (unsprung ${f(D.unsprung * 100, 0)} %)  CoM h ${f(D.h)} x ${f(D.split * 100, 0)} % front  flip back ${f(D.flipBack, 1)}° fwd ${f(D.flipFwd, 1)}° side ${f(D.tipSide, 1)}°  front lifts at ${f(D.lift30)} g on 30°, ${f(D.lift45)} g on 45°  transfer ${f(D.xfer * 100, 0)} % of thrust`);
@@ -158,9 +177,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   let ID = {}; try { ID = rd('tools/rig-identity.json'); } catch { /* none: current blocks only */ }
   const man = rd('content.json').vehicles.filter(v => !ids.length || ids.includes(v.id)), rows = [];
   for (const v of man) {
-    const raw = rd(v.file), cfg = resolveRig(rd(v.file)), id = ID[v.id] || {}, cur = describe(raw, deriveBlock(cfg), cfg);
+    const raw = rd(v.file), cfg = resolveRig(rd(v.file)), m7 = (raw.model | 0) >= 7, id = raw.identity || ID[v.id] || {}, has = !!(raw.identity || ID[v.id]);
     if (flag('--json')) { console.log(JSON.stringify(deriveBlock(cfg, id), null, 1)); continue; }
-    const neu = flag('--current') || !ID[v.id] ? null : describe(raw, deriveBlock(cfg, id), cfg);
+    if (flag('--check')) { if (m7) { if (!same(JSON.parse(JSON.stringify(deriveBlock(cfg, id))), raw.tuning)) { console.log(`${v.id}: tuning block != derived from its identity (run --write ${v.id})`); process.exitCode = 1; } } continue; }
+    if (flag('--write')) {
+      if (!ids.includes(v.id)) continue;
+      raw.model = 7; raw.identity = id; raw.tuning = deriveBlock(cfg, id); delete raw.intakeY;
+      if (raw.identity.sound) raw.sound = { ...(raw.sound || {}), ...raw.identity.sound };
+      writeFileSync(new URL(v.file, ROOT), pretty(raw) + '\n'); console.log('wrote', v.file); continue;
+    }
+    const cur = describe(raw, m7 ? raw.tuning : deriveBlock(cfg), cfg, !m7);
+    const neu = flag('--current') || !has || m7 ? null : describe(raw, deriveBlock(cfg, id), cfg);
     if (flag('--md')) { rows.push([v, id, cur, neu || cur]); continue; }
     console.log(`${v.id}  ${v.name}${id.feel ? '  — ' + id.feel : ''}`);
     print(v.name, cur, 'now');

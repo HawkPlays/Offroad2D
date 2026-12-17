@@ -13,7 +13,7 @@ import { TUNING } from './tuning.js';
 const G = 9.81, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 /** Tyre-set numbers (blend linearly): TUNING.tyre keys + the wheel spin inertia. */
-export const TYRE_KEYS = ['mu', 'peakSlip', 'spinFloor', 'crr', 'crrSoft', 'relax', 'inertia', 'airGain', 'roll', 'dig', 'stiff', 'deflMax'];
+export const TYRE_KEYS = ['mu', 'peakSlip', 'spinFloor', 'crr', 'crrSoft', 'relax', 'inertia', 'airGain', 'roll', 'dig', 'stiff', 'deflMax', 'comp', 'loadSens'];
 /** Full runtime tyre set from a (partial) tyre block, on top of `base` (default TUNING.tyre): every TYRE_KEYS number present. */
 export function tyreSet(t = {}, base = TUNING.tyre) {
   const o = {};
@@ -80,7 +80,8 @@ export function resolveRig(cfg) {
   cfg.axles = cfg.axles.map((ax, i) => ({ ...ax, suspension: t.axles[i] }));
   cfg.engine = { ...cfg.engine, ...t.engine };
   cfg.drivetrain = t.drivetrain;
-  if (t.air) cfg.air = { ...TUNING.air, ...t.air };                  // per-rig air presets / crawl set (default TUNING.air)
+  if (t.air) cfg.air = { ...TUNING.air, ...t.air, mul: { ...TUNING.air.mul, ...(t.air.mul || {}) }, add: { ...TUNING.air.add, ...(t.air.add || {}) } };   // per-rig air presets / crawl set (default TUNING.air)
+  if (t.chassis.intakeY != null) cfg.intakeY = t.chassis.intakeY;
   cfg._rig = true;
   return cfg;
 }

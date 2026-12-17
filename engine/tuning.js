@@ -294,7 +294,13 @@ export const TUNING = {
   //   dig        rut digging rate multiplier (flotation: a longer footprint carries the load at a lower ground pressure)
   //   stiff / deflMax  tyre spring rate / soft deflection range multipliers (x the axle's tyre spring kt, x tireMax): a softer
   //              carcass squats more and wraps further over an edge before it is rigid
-  tyre: { mu: 1, peakSlip: 0.15, spinFloor: 0.7, crr: 1, crrSoft: 1, relax: 0.01, airGain: 0, roll: 1, dig: 1, stiff: 1, deflMax: 1 },
+  tyre: { mu: 1, peakSlip: 0.15, spinFloor: 0.7, crr: 1, crrSoft: 1, relax: 0.01, airGain: 0, roll: 1, dig: 1, stiff: 1, deflMax: 1, comp: 1, loadSens: 0 },
+  // step 7 rig model (a truck JSON with `model: 7`; docs/rigs.md): effLow = transfer-case low stage on top of the rig's driveline
+  //   efficiency; runOnKmh = the flat gas-off hold waits while the locked engine still turns the tread faster than this (it winds
+  //   down with its own drag first: run-on); lsdRef rad/s = wheel speed difference at which a limited-slip diff transfers its full
+  //   share (D2); arbEase s = a disconnecting sway bar lets go / takes up over this; tyre `comp` = carcass compliance x (air-down:
+  //   1 / stiffness share of the pressure), `loadSens` = grip lost per 100 % load above the static corner load (T7; 0 = off)
+  rig7: { effLow: 0.94, runOnKmh: 3, lsdRef: 2, arbEase: 0.4, stopEv: 0.5 },
 
   // -- tyre air (step 6b, docs/tyres.md "Air"): three presets, both axles together. The pressure is sim state (Vehicle.air.psi);
   //   it moves toward the requested preset (controls.air 0 road | 1 trail | 2 crawl) only while the rig is stopped, and up only
