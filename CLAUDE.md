@@ -61,6 +61,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns.
 - `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules.
 - `tyres.md`: grip model, tyre set, surfaces, air. `tests-x1.md`: X1 drives, hard limits.
+- `rigs.md`: rig identity, `tools/rig-derive.mjs`. `step7-status.md`: step 7 progress.
 - `relief.md`, `tests-relief.md`: level `seed`, bedded rocks, `fields`, relief, dev levels.
 - `level-lint.md`: rules + named limits, `sections`, strings. Read before editing a level or a rule.
 - `WATCHLIST.md` + `watchlist-<physics|tests|render|content>.md`: risks found, not changed: add new ones, fix only if urgent.
