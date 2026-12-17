@@ -1,5 +1,5 @@
 // engine/rough.js — per-section terrain roughness (level `rough`, spec-00). Pure math (no planck, no DOM), shared by physics.js
-// (tyre lane colliders) and renderer.js (drawn trail top + stones / roots), so both see the same bumps.
+// (tyre lane colliders) and the renderers (drawn trail top + relief), so both see the same bumps.
 //
 //   rough [{x0, x1, amp, wave, laneBias?, style?, seed?}]
 //     amp       peak height (m, 0.02-0.30)            wave   dominant spacing (m, 0.4-3.0)

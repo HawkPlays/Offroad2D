@@ -62,7 +62,6 @@ Rule: physics owns the shape, the renderer draws exactly it. Shapes come from le
 - GL: one mesh per patch on `Terrain.surfY0` (the lane surface without patches); ground-level vertices sit 4 mm under it (no z-fight), a skirt closes rocks cut by the near rim. Rows / fields: boulder art blended with rock, a tone per stone, contact AO. Ledges: the rock class. Roots: bark.
 - Tiers: the geometry is the same on every tier (test 'webgl relief'); tiers only change materials / shadows as for all ground.
 - `Terrain.surfY` includes the patches (tyre squash, contact shadows, rope, props); `nodeY` (the trail-top mesh) does not.
-- Canvas renderer (`?r=canvas`): patches are part of its ground slabs (ground colour, its own depth rows): coarse. Bedded rows have no lump strip there.
 - Spotter: boulder fields with rocks ≥ 0.2 m are a hazard (AUTO shows the inset); bedded rocks are drawn as a height-shaded plan.
 
 ## Cost

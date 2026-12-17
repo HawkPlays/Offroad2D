@@ -81,13 +81,13 @@ export function scoreRun({ time, par, burned, fuel = 1, tank = 1, fuelRef, damag
 
 /**
  * @param root     container element (positioned over the canvas)
- * @param handlers { onRecover() (RESET tap = field-repair kit), onRestart() (RESET hold), onTow() (TOW hold), onPlayAgain(), onMenu() (level select), onPause?(paused), active?() (false: keydowns ignored), cam? '2.5D'|'2D', onCam?(mode),
+ * @param handlers { onRecover() (RESET tap = field-repair kit), onRestart() (RESET hold), onTow() (TOW hold), onPlayAgain(), onMenu() (level select), onPause?(paused), active?() (false: keydowns ignored), 
  *                   ui? {steer, wheel, gas, brake} (saved sizes), onUi?(ui), onVolume?(vols), onShift?(kind 'tick'|'drive'|'key', info) }   (onPlayAgain falls back to onRestart)
  * @returns { state, resetControls(), update(vehicleState), toast(text), hint(text, ms?), showFinish(run), hideFinish(),
  *            pause(open?), paused, ui, dodge {top, right} (left-cluster box, CSS px, for the debug overlay), destroy() }
  *   state = { gas, brake (0..1 analog: touch slide / key = 1), winch, left, right (0|1 momentary), steer (-1..1: wheel angle + right - left), reverse, fourWD, lockF, lockR, range, low,
  *             ignition (key-turn counter: KEY / key K; each change = one turn -> vehicle cranks an off engine / shuts a running one), keyHeld (key down: cranking goes on),
- *             debug, mute (pause-panel switches, keys G / M), cam ('2.5D'|'2D', key C; steering switches to 2.5D) }
+ *             debug, mute (pause-panel switches, keys G / M) }
  */
 export function createHud(root, handlers = {}) {
   const state = { gas: 0, brake: 0, winch: 0, left: 0, right: 0, steer: 0 };
@@ -401,7 +401,7 @@ export function createHud(root, handlers = {}) {
     if (isLk(state.gate)) { const g = RANGES.find(r => !isLk(r)) || 'H'; state.gate = 'N'; setGate(g, true); }
   }
   // fresh run / new truck: 2WD, lockers open, range H, engine-off key, pause panel closed; DOM classes synced immediately (sync ring cleared).
-  // DEBUG / MUTE / CAM / sizes are settings and survive runs.
+  // DEBUG / MUTE / sizes are settings and survive runs.
   const resetControls = () => {
     state.ignition = 0; state.keyHeld = false; keyPid = null;
     for (const t of TOGGLES) { state[t.id] = false; els[t.id].classList.remove('on', 'pending', 'blink'); }
@@ -422,7 +422,6 @@ export function createHud(root, handlers = {}) {
   const syncSteer = () => {
     const analog = ui.steer === 'buttons' ? 0 : steerIn[ui.steer] || 0;
     state.steer = Math.max(-1, Math.min(1, analog + state.right - state.left));
-    if (Math.abs(state.steer) > 0.05 && state.cam !== '2.5D') setCam('2.5D');
     const a = Math.round(Math.max(-1, Math.min(1, state.steer + wheelVis)) * wheelLock(ui) * 57.2958);
     if (wheelRot && a !== wheelShown) { steerTick(a - wheelShown, follow); wheelShown = a; wheelRot.style.transform = `rotate(${a}deg)`; }
   };
@@ -780,11 +779,7 @@ export function createHud(root, handlers = {}) {
   const gfxT = tile('gfx', 'graphics quality', 'gfx', () => setUi('gfx', GFX_MODES[(GFX_MODES.indexOf(ui.gfx) + 1) % GFX_MODES.length]));
   const soundT = tile('sound', 'sound', 'speaker', () => setView('sound'));
   // camera toggle: icon shows the live mode (2.5D oblique cube <-> flat 2D square)
-  state.cam = handlers.cam === '2D' ? '2D' : '2.5D';
-  const camT = tile('cam', 'camera 2.5D / 2D (C)', 'cam3', () => setCam(state.cam === '2D' ? '2.5D' : '2D'));
-  const camFixed = handlers.camToggle === false;                 // WebGL renderer: 2.5D only (no flat 2D mode), tile hidden
-  const setCam = m => { if (camFixed) m = '2.5D'; state.cam = m; setIcon(camT.el, m === '2D' ? 'cam2' : 'cam3'); camT.el.classList.toggle('on', m === '2.5D'); handlers.onCam?.(m); };
-  setCam(state.cam); if (camFixed) camT.el.style.display = 'none';
+  state.cam = '2.5D';                                            // the only view (WebGL)
   const nextSpot = () => setUi('spot', SPOT_UI[(SPOT_UI.indexOf(ui.spot) + 1) % SPOT_UI.length]);
   const spotT = tile('spot', 'spotter view: auto / on / off (O)', 'eye', nextSpot);
   const setOption = (id, v) => {
@@ -1019,7 +1014,7 @@ export function createHud(root, handlers = {}) {
 
   // KEYBOARD. Driving: W/↑ gas, S/↓/Space brake, A/← D/→ steer (adds to wheel / tilt in every steering mode), E winch, V rev,
   // 1 2 3 4WD / lockers, Q Z 4 L range, K I key, H horn, R recover (Shift+R restart), Enter play again.
-  // Anytime: Esc MENU, G debug, M mute, C cam. MENU open: driving keys dead, ←/→ (A/D) = steering mode, Enter resumes.
+  // Anytime: Esc MENU, G debug, M mute. MENU open: driving keys dead, ←/→ (A/D) = steering mode, Enter resumes.
   // Holds re-assert on auto-repeat (a key still down after RESUME / refocus drives again); one-shot keys ignore repeats.
   // Ctrl / Alt / Meta chords belong to the browser (and macOS drops keyups while Meta is down: they would stick), Meta keyup /
   // blur / hidden tab / pause release every key. handlers.active?() false (start screen): keydowns ignored, keyups still release.
@@ -1031,7 +1026,6 @@ export function createHud(root, handlers = {}) {
     if (mom) { e.preventDefault(); if (!paused) keyHold(mom.id, e.code, true); return; }   // arrows / Space never scroll
     if (e.repeat) return;
     for (const o of OPTIONS) if (o.key === e.code) setOption(o.id, !state[o.id]);
-    if (e.code === 'KeyC') setCam(state.cam === '2D' ? '2.5D' : '2D');
     if (e.code === 'Escape') { setPause(!paused); return; }
     if (e.code === 'KeyH' && !paused) setHorn('key', true);
     if (e.code === 'KeyO') nextSpot();
@@ -1527,7 +1521,7 @@ export function createMenu(root, manifest, initial, onStart, onSelect, opts = {}
     for (const it of list) {
       const c = mk('card', '', row);
       c.setAttribute('role', 'button');
-      if (it.thumb) {                                         // level teaser: real in-game snapshot (tools/level-thumbs.mjs)
+      if (it.thumb) {                                         // level teaser: in-game snapshot (levels/thumbs; no generator now: docs/WATCHLIST)
         const img = mk('card-thumb', '', c, 'img'); img.alt = ''; img.decoding = 'async'; img.draggable = false;
         img.src = './' + it.thumb.replace(/^\.?\//, ''); img.onerror = () => img.remove();
       }

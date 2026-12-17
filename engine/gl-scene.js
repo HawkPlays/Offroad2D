@@ -239,7 +239,7 @@ export function waveFlag(g, t, ph = 0) {
 }
 
 // -- camera shake --------------------------------------------------------------------------------------------------------------
-/** Camera trauma (renderer.js parity: shake ∝ trauma², 4-8 Hz two-sine noise, ≤ 1.3 % of the short side, decays ~0.55 s from
+/** Camera trauma (shake ∝ trauma², 4-8 Hz two-sine noise, ≤ 1.3 % of the short side, decays ~0.55 s from
  *  full; locker clunk = one half-sine dip). Kicks: impact events + state edges (chassis / tyre strikes, bottom-outs, axle and
  *  rope snaps). step() -> [dx, dy] screen px. */
 export function createShake() {

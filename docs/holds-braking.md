@@ -2,6 +2,14 @@
 
 Split from drivetrain.md (gears, shifting, API there).
 
+## Gas-off hold rules (design, agreed with the user; the details below implement them)
+1. Start hold: after a key start the truck is held until the first gas (any gear but N; a spawn in N is held until the first gear).
+2. Flat: chassis grade under ~4° (`TUNING.hold.flatDeg`, hysteresis `flatHyst`) and gas off = hold, NO idle creep. At 4° and up the engine braking / creep of the gear applies (descents roll).
+3. Edge: any tyre's tread edge past the trail rim = brake hold while the gas is off; gas releases it (the fall rule is separate: CoM past the rim).
+4. Gas releases every hold, at once. Brake input always works on top.
+5. Winch: the holds ease out as the rope tension builds (0 → `winchN` 2 kN), so they never fight a pulling winch; on a slack reel they stay.
+6. The hold is a VIRTUAL BRAKE PEDAL at `TUNING.hold.brake` 0.6 through the normal brake + stiction path (tyre grip is the limit), never a pin: no position lock, no frozen body, no teleport — a big enough force (slope past grip, a push, the winch) still moves the truck.
+
 - Engine braking: one rpm-drag model for every gear (`TUNING.engDrag`, below). Flat `brakeG` × weight (0.25/0.18/0.10/0.04 g) only when braked / held uphill; dead engine `brakeG` ×3.
 - Gas-off holds (`TUNING.hold`, every gear but N, `vehicle._preStep` `holdOn`; the winch never changes gear, clutch, brake or hold): a virtual brake pedal `brake` 0.6 (stiction included) while the gas is off in
   - start hold: after a key start (crank catch / restart) until the first gas; `startEngine()` (tests) does not latch it.

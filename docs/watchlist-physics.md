@@ -1,0 +1,29 @@
+# Watchlist: Physics / sim
+
+Risks found but NOT changed. One line each: **system**: what | why it could get expensive later.
+Rule: found-not-changed goes here; fix only if urgent. Fixed or proven wrong = delete the line (no history). Index: WATCHLIST.md.
+
+- **Wheel hub (2D)**: `hx/hy` hub is stop-clamped and can sit ~10 cm off the wheel body under body roll (GL draws hubs at the wheel body instead) | anything new that reads the hub (suspension art, damage, per-lane relief with more roll) inherits the offset.
+- **Goat hardtop collision**: c01 cab roof runs at 1.2 m to the tail + rack strip; rollover / back-flip behaviour moved (R 4 stops at 117° on the roof tail corner) and was never retuned | rig identity (7) and damage (8) will tune flips on a shape that changed for art; each new code-built body repeats it.
+- **Boulder = circle**: physics boulder is a rock-log circle; `_seatBoulder` hides that the 3D lanes can sit ~6 cm below the 2D circle rest | any exact mesh = physics rule has to remove this seat fudge first.
+- **Boulder / bark mesh tolerance**: contact zone drawn within −7 % / +2 % of the physics radius (7 cm on a 1 m rock) | a tyre can visibly float or sink; tighter fit touches displacement bins + 3 detail tests.
+- **Sim tyre spring**: squats 50 mm at road pressure (real ~25 mm), so air-down uses carcass × 0.8 instead of the real × 0.4 | rim hits / bead unseat (8) get built on a tyre that is already too soft.
+- **Surface peaks above real**: dirt 0.85 (real 0.68), gravel 0.72 (0.60), rock at the top of the real range | lowering them fails shipped climbs: every level waits for step 9; the slope-grip lint (14 stretches) is warn-only until then.
+- **Air-down never required**: content passes at road pressure, rock gain goes past real data | step 9 has to re-author obstacles before air-down is a real decision.
+- **Spin floor 0.70**: real loose ground loses only 5–10 % when spun | kept for the feathering skill; a realism pass moves every spin / hook-up test.
+- **Flywheel carry is partial**: only loose driven tyres, only Low / R, not with the brake; hooked two-way engine inertia not done; the brake stops a spin at once | a full driveline-inertia model moves every crawl time and the 2 s spin-out limit.
+- **Rolling-resistance fade off**: `slip.rrFade` 0 (with 0.1 a rig in neutral creeps on the lip, 2 edge tests fail) | L4 of the fundamentals plan is not active; turning it on reopens the neutral = still rule.
+- **Ledge-crest back-side contact**: chassis vs chain contacts with a downward normal are disabled in `_preSolve` (upright only) | a workaround for a chaotic "teleport"; new ledges / lips (more crests) may find cases it misses or wrongly drops.
+- **Open-diff edge hang**: both near tyres over the rim with open diffs = hangs, no fall; two tyres dropping off lands the frame tail (~0.08 body damage) | accepted now; damage (8) makes that hit cost real health.
+- **Lateral steering near the rim**: at 0.7 / 1.0 gas, steering into the edge from z ~2.36 never reached the rim in 7 s (possible lip hold); not re-checked since 2026-12-03 | could be a hidden hold against the "plain lip never holds" rule.
+- **Water drag point**: applied at the submerged centroid (user's choice) = ~4° extra nose dip | deeper fords in new levels may read as a dive.
+- **Edge search cost**: `edgeEnv` is ~20 % of a step while steering near an edge, no bit-identical shortcut found | the A04 is at its 30 fps limit; any new per-lane work stacks on it.
+- **Rough-zone cost**: adaptive `rough` lanes cost ~+22 % per step where present (target ≤ +30 %) | the A04 is at its 30 fps limit: a level with long rough stretches (step 9) drops it below; relief must not go through this path trail-wide.
+- **Patched planck**: soft tyre contacts live in `engine/vendor/planck.mjs` | no upstream fixes; new shape types must be checked against the soft-contact branch.
+- **Relief: rest check at its limit**: between two columns the lane is a chord of highest-of-5 heights; the `relief: mesh = physics` rest check (a 0.4 m wheel rests ≤ 10 mm above the drawn rock) reads 9.64 / 10 mm in the dev_rocks boulder field (shipped rows ≤ 2.5 mm) | denser / taller step 9 fields will fail it: they need finer field columns (smaller `dx`, more lane vertices = step cost), not a looser limit.
+- **Relief: parked on a root / ledge**: a tyre standing on one touches every patch column under it (5 lane edges, not 2): +22 % step cost for a stopped Bogger on a level01 root | step 9 slabs with many ledges / roots stack this per tyre on the A04 30 fps limit; fix = fewer columns per root (wider dx) or merging contacts.
+- **Relief: sideways into a rock**: the lane under a tyre rises as steering moves it onto a rock flank (≤ 54° across z); `_rimRise` / `_zBlocked` do not look at relief | a fast yaw into a tall rock lifts the tyre like a ramp instead of blocking it; a wall-like rock needs the `isWall` logic.
+- **Relief: loose bodies**: patches live on the tyre + belly lanes only, not on the shared ground chain | a log / plank / free rock resting where a bedded rock is drawn sinks into it; lint keeps fields off bridges, nothing keeps `free` logs out of fields.
+- **Relief: no washboard**: lane vertices are ≤ 0.5 m apart, real washboard is 0.3–1 m long | gravel gets only long undulation; real corrugation needs denser lane vertices on gravel (the rough-zone cost).
+- **Lockers on grippy ground**: on dry dirt / rock a cross-axle boulder section is crawled as fast with open diffs (rock tops grip at mu 1.05, a wheel is light for < 0.3 s); lockers decide it only on mud / clay | until step 9 lowers the peaks, lockers stay optional on rock sections.
+- **Relief build time**: generated at every level load (+65–130 ms per shipped level in node on the busy phone: tables + ~700 extra lane vertices) | long boulder levels add to the level-switch time; cache per level + seed if it shows in `loads (ms)`.

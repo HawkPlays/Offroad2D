@@ -1,5 +1,5 @@
 // engine/tuning.js — the ONE tuning object for the drivetrain / gearing / traction spec (Part 1) + sim timing + render scale.
-// Pure data (no DOM, no planck): physics.js, vehicle.js, renderer.js, audio.js, hud.js and index.html read it.
+// Pure data (no DOM, no planck): physics.js, vehicle.js, renderer-gl.js, audio.js, hud.js and index.html read it.
 // SI units everywhere (m, kg, s, N, rad); km/h only in the human-facing gear table (converted by kmh()).
 // Every number here is a starting value to tune (spec: "Off-Road Drivetrain and Suspension Spec", part 1).
 export const kmh = v => v / 3.6;
@@ -260,7 +260,7 @@ export const TUNING = {
   //          refuel zone or finish x burn100 (design burn, tank fraction per 100 m of a stock tank = level-lint fuel.plan 9 %) / rig tank + reserve
   //   tow: fee = min(cap, perM x distance); currency comes later, 0 for now. holdMs = HUD hold time
   //   wreck: body damage from which RESET tap gives no help; failView: s of falling shown before LEVEL FAILED
-  run: { kitMax: 2, heal: 0.6, wreck: 0.95, failView: 0.8, fuelTargetK: 0.3,
+  run: { kitMax: 2, heal: 0.6, wreck: 0.95, failView: 0.8, fuelTargetK: 0.3, finishBrake: 0.22,   // finishBrake: brake share after the line (runrules finishControls)
     floor: { damage: 0.3, burn100: 0.09, reserve: 0.1 },
     tow: { perM: 0, cap: 0, holdMs: 1200 } },
   fourWD: { maxKmh: 72, airSpin: 6, drag: 0.05, fuel: 1.12, rack: 0.85, steerLoad: 0.2 },

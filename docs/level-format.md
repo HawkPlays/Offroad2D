@@ -5,7 +5,7 @@ New level = one JSON in `levels/` + a `content.json` entry mirrored in `engine/m
 ## content.json
 - `{levels: [{id, file, thumb?, name, difficulty?, blurb? ≤ 20 ch}], vehicles: [...] (vehicles.md), vehicleSlots?}`.
 - Display names are deliberately dumb/lovable: L01 Log Jam Gulch, L02 Oh-No Gorge, L03 Cliff Says No, L05 Rut Roulette. Names live in content.json + manifest.js only; JSON `name` fields are unchanged.
-- Teaser thumbs `levels/thumbs/<id>.jpg` = colour-graded scenery-only snapshots. Regen: `PORT=8091 node tools/level-thumbs.mjs`.
+- Teaser thumbs `levels/thumbs/<id>.jpg` = colour-graded scenery-only snapshots. No generator now (the canvas tool is gone; WATCHLIST): a new level needs a hand-made teaser.
 
 ## Level JSON (only `ground` required)
 - `name, gravity, bottom, spawn {x,y,angle?}, finish {x}, par?`.
@@ -47,9 +47,9 @@ A level without them behaves exactly as before.
   - `shoulder`: no berm/lip; from `TRAIL.edge` 1.9 the ground slopes down and outward `shoulderDeg` 26° (0.95 m wide, 0.46 m deep at the rim), then drops. The body leans out (+0.1 rad parked at z 1.45) and can go over.
   - `barrier`: the lip geometry + the hard sideways limit: a tyre's outer edge cannot cross the crest (z, then heading held, nose eases straight). The only type that holds; renderer draws a heavier kerb with bigger stones so the player sees what stops them.
   - `cliff`: no berm, no lip, no berm surface: flat to the rim, then a direct drop.
-- `refuel [{x0, x1, rate?}]` (`LX.refuelAt` / `checkRefuel`; `TUNING.refuel` rate 0.08 tank/s, vStop 0.1 m/s): auto-fill, no HUD button. Fills only while the chassis centre is inside, speed < 0.1 m/s and the engine off (not cranking); turning the key stops it. The level timer pauses while filling (`vehicle.refuelTime`); the score counts fuel BURNED (`vehicle.fuelUsed`, ui.md), refills go to `fuelAdded`. Renderer: a fuel pump at the zone's far end (far edge), display green while filling. `cans` stay in the code, unused.
-- `marks [{x, z, kind dot | arrow | x | bar}]`: paint blazes on the rock top at (x, z) (drawn surface or boulder top), flat in the 2.5D ground plane; visual only.
-- `props [{x, layer, kind, s?, flip?}]`, `propFill [{x0, x1, layer, kinds, density, seed}]`, `propClear [{x0, x1, layers}]`: visual only (renderer.md).
+- `refuel [{x0, x1, rate?}]` (`LX.refuelAt` / `checkRefuel`; `TUNING.refuel` rate 0.08 tank/s, vStop 0.1 m/s): auto-fill, no HUD button. Fills only while the chassis centre is inside, speed < 0.1 m/s and the engine off (not cranking); turning the key stops it. The level timer pauses while filling (`vehicle.refuelTime`); the score counts fuel BURNED (`vehicle.fuelUsed`, ui.md), refills go to `fuelAdded`. Renderer: a fuel pump at the zone's far end (far edge), display green while filling (canvas-only: not drawn in GL yet). `cans` stay in the code, unused.
+- `marks [{x, z, kind dot | arrow | x | bar}]`: paint blazes on the rock top at (x, z) (drawn surface or boulder top), flat in the 2.5D ground plane; visual only. Not drawn by the GL renderer yet (WATCHLIST).
+- `props [{x, layer, kind, s?, flip?}]`, `propFill [{x0, x1, layer, kinds, density, seed}]`, `propClear [{x0, x1, layers}]`: visual only; not drawn by the GL renderer yet (GL edge props are its own seeded set: renderer-gl-props.md; WATCHLIST).
 - `signs [{x, layer edgeFar | far, icon, key?}]`: `key` = `strings/en.json` entry (≤ 12 uppercase ch; no literal `text`); validator `checkSigns(level, ICONS, strings)`. `sections [{x}]` (optional) = section start points for the lint section rules (default: the stage posts). Static rules + limits: level-lint.md.
 - Dev level `levels/dev_prep.json` (~300 m, not in the manifest; `?level=dev_prep`): locked start, unlocks x 40 (L- L L+) / 95 (4WD + lockers; winch stays locked), checkpoints 118 / 236, 0.45 m ford x 52–64, rough lumps/wave/roots, prop fill/clear, 2 signs.
 

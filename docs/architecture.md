@@ -4,7 +4,7 @@
 - Static ES-module browser game. No build, no npm.
 - Serve: `python3 tools/serve.py` (no-cache; avoids stale modules on phones). Open `index.html`.
 - planck is vendored in `engine/vendor/planck.mjs` (patched; see physics-tuning.md). No internet needed.
-- URL: `?level=<id>&vehicle=<id>&cam=2d|2.5d&atmo=day|dusk|overcast|night`.
+- URL: `?level=<id>&vehicle=<id>&atmo=day|dusk|overcast|night&fps=1`.
   - No `?level=` = level01, never the last played level (levelx `startSelection`). The vehicle is the stored last pick.
   - An unlisted `?level=` id (e.g. `dev_prep`) becomes the menu selection; `loadEntry` falls back to `levels/<id>.json`.
   - `atmo` otherwise random per `start()`.
@@ -16,8 +16,8 @@
 - `engine/vehicle.js` truck, drivetrain, hardcore rules, steering (drivetrain.md, steering-trail.md).
 - `engine/tuning.js` `TUNING` = the single tuning object (physics-tuning.md).
 - `engine/rig.js` per-rig `tuning` block: `resolveRig`, `deriveRig`, tyre set `tyreSet` / `blendTyre` (vehicles.md, tyres.md). No DOM.
-- `engine/renderer.js`, `fx.js`, `lights.js`, `spotter.js`, `rough.js` (renderer.md).
-- `engine/render-math.js` shared render geometry + camera framing (both renderers + tests); `engine/renderer-gl.js` WebGL renderer, the default (`?r=canvas` = 2D fallback; renderer-gl.md).
+- `engine/overlay2d.js` (spotter overlay data, showroom backdrop paint, ATMOS), `fx.js`, `lights.js`, `spotter.js`, `rough.js` (renderer.md).
+- `engine/render-math.js` shared render geometry + camera framing (both renderers + tests); `engine/renderer-gl.js` WebGL renderer, the only one (no WebGL = DEVICE NOT SUPPORTED load screen; renderer-gl.md).
 - `engine/save.js`, `runrules.js`, `actions.js` (no DOM; save.md).
 - `engine/hud.js`, `icons.js`, `haptics.js`, `tilt.js`, `wheels.js` (ui.md).
 - `engine/audio.js` (audio.md).

@@ -14,6 +14,12 @@ export const parOf = level => level.par ?? ((level.finish?.x ?? 0) - (level.spaw
 export function runGoals({ time, par, burned, target, towed = false, dry = false }) {
   return { finish: true, fuel: !dry && burned <= target, par: !towed && time <= par };
 }
+/** Past the finish line the player's driving input is cut: no gas, steering, winch or own brake; a gentle fixed brake
+ *  (TUNING.run.finishBrake) rolls the truck to a stop. Mutates and returns the controls. */
+export function finishControls(c, T = TUNING.run) {
+  c.throttle = 0; c.steer = 0; c.winch = 0; c.brake = T.finishBrake;
+  return c;
+}
 export const goalBits = g => (g.finish ? STAR.finish : 0) | (g.fuel ? STAR.fuel : 0) | (g.par ? STAR.par : 0);
 
 // ---- drivable floor ---------------------------------------------------------------------------------------------------

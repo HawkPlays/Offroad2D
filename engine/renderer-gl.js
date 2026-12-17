@@ -1,10 +1,10 @@
-// engine/renderer-gl.js — WebGL renderer PROTOTYPE (three.js r170, engine/vendor/three.mjs), selected with ?r=gl.
-// Same interface as renderer.js (setLevel / setVehicle / draw / setAtmosphere / setQuality / resize / clearFx / impact …);
-// renderer.js stays the default + fallback. Consumes only plain data (getStatic / getDynamic / getShape / getState); shared
-// geometry + camera framing come from render-math.js (the 2D renderer and the node tests use the same functions).
-// Camera = the 2.5D view (renderer.js, the reference): oblique parallel projection, screen = ox + (x + z·cos30)·ppm,
-// oy − (y − z·sin30)·ppm, same framing (camFollow with the trail-depth follow). Background = the 2.5D screen-space sky +
-// parallax ridges + atmosphere tint (bg pass); the world is lit (sRGB out, ACES) per atmosphere to the 2.5D brightness.
+// engine/renderer-gl.js — the game renderer: WebGL (three.js r170, engine/vendor/three.mjs). No WebGL = index.html shows a
+// "device not supported" screen (the old 2D canvas renderer is gone). Consumes only plain data (getStatic / getDynamic /
+// getShape / getState); shared geometry + camera framing come from render-math.js (the node tests use the same functions).
+// Camera = the 2.5D view: oblique parallel projection, screen = ox + (x + z·cos30)·ppm, oy − (y − z·sin30)·ppm, framing by
+// camFollow with the trail-depth follow. Background = screen-space sky + parallax ridges + atmosphere tint (bg pass; colours
+// = overlay2d.js ATMOS); the world is lit (sRGB out, ACES) per atmosphere. 2D canvas helpers (spotter overlay, showroom
+// backdrop paint): overlay2d.js.
 // headless (node tests: no WebGL): the scene graph is built and posed, nothing is drawn.
 import * as THREE from './vendor/three.mjs';
 import { TUNING } from './tuning.js';
@@ -12,7 +12,7 @@ import { BRIDGE } from './physics.js';
 import { createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
 import { edgeDrop, ropeHull, ropeRowZ, ropeEndZ, rutAt } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30, gorgeRivers } from './render-math.js';
-import { Renderer, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix } from './renderer.js';
+import { Overlay2D, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix, paintShowroomBg, paintShowroomTrack, paintPlatform } from './overlay2d.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
 import { buildGoat, goatTextures, goatSteps, goatTextureSteps } from './gl-goat.js';
 import { fanSprite, glowSprite } from './lights.js';
@@ -50,7 +50,7 @@ export function dustWake(dx, dy, dz, w, R, out) {
   out[3] = f * k * edge;
   return out[3] > 0.02;
 }
-const WFX = { wetD: 0.03, splashV: 0.8, splashRef: 8, splashMin: 4, splashMax: 34, bowV: 1.5, bowRate: 9, bowMax: 60 };   // renderer.js WATER_FX
+const WFX = { wetD: 0.03, splashV: 0.8, splashRef: 8, splashMin: 4, splashMax: 34, bowV: 1.5, bowRate: 9, bowMax: 60 };
 const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|clay|slick|swamp/.test(n || ''), isWater = n => /ford|water|river/.test(n || '');
 const QMODES = { low: 1, med: 1.5, high: 2 };
 // art (assets/gl, built by tools/process-assets.mjs from the git-ignored assets/raw): ground classes = gl-ground.js SURF_TEX
@@ -59,7 +59,7 @@ const ART = typeof document !== 'undefined' ? new URL('../assets/gl/', import.me
 const LAYER_ART = ['bg_mountains', 'bg_pines', 'bg_bushes'];
 
 // world light per atmosphere (physical units, r170): hemisphere sky / ground + intensity, sun colour + intensity + direction, ambient,
-// tone-mapping exposure, lamp night share. Sky, ridges + tint = the 2.5D ATMOS (renderer.js). Tuned on the phone: average luminance
+// tone-mapping exposure, lamp night share. Sky, ridges + tint = overlay2d.js ATMOS. Tuned on the phone: average luminance
 // of the GL frame within ~10 % of the 2.5D frame per atmosphere (tools/gl-compare.html).
 // world light per atmosphere (physical units, r170; Standard/Lambert diffuse = albedo x irradiance / pi): hemisphere sky / ground +
 // intensity, sun colour + intensity + direction (also the shadow), ambient, rim (back light: colour, intensity, direction from the
@@ -83,7 +83,7 @@ const woodTex = d => (d.wood === 'b' ? 'log2' : 'log1');
 const TYRE_ART = ['', 'bogger', 'buggy', 'truggy', 'fango'];
 const DISP_CLASSES = ['rock', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v'];
 const ROPE_N = TUNING.rope.n, ROPE_R = TUNING.rope.r;   // winch rope: segments, radius (m) (shared with the physics pull)
-const DECK_W = 1.9;   // bridge deck half width (renderer.js W; rope rails at physics BRIDGE.rail 1.85)
+const DECK_W = 1.9;   // bridge deck half width (rope rails at physics BRIDGE.rail 1.85)
 const DUSTC = new THREE.Color('#e4d6b8'), SMOKEC = new THREE.Color('#3a3b3e'), SOOTC = new THREE.Color('#0b0b0c'), STEAMC = new THREE.Color('#f2f4f5'), GREYC = new THREE.Color('#a3a6a9');
 
 let seed = 0x9e3779b9;                                                  // render-only noise (never touches the sim)
@@ -257,7 +257,7 @@ class Pool {
   }
 }
 
-const h01r = (i, k = 0) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };   // renderer.js h01 (sky noise)
+const h01r = (i, k = 0) => { const v = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return v - Math.floor(v); };   // stable sky noise
 /** CSS colour (hex / rgb / rgba) -> [linear Color, alpha]. */
 function cssCol(c) {
   const m = /rgba?\(([^)]+)\)/.exec(c);
@@ -266,9 +266,9 @@ function cssCol(c) {
   return [new THREE.Color().setRGB(p[0] / 255, p[1] / 255, p[2] / 255, THREE.SRGBColorSpace), p.length > 3 ? p[3] : 1];
 }
 
-/** Background pass (screen px, y down, drawn before the world, not tone mapped): the 2.5D sky (renderer.js _sky): gradient,
+/** Background pass (screen px, y down, drawn before the world, not tone mapped): the sky: gradient,
  *  stars, sun / moon + halo, 4 parallax ridges + pine fringe + haze bands, then the atmosphere tint. Showroom: the 2.5D
- *  showroom backdrop + lane + glass stand painted by renderer.js on a 2D canvas (static per framing) as one textured quad.
+ *  showroom backdrop + lane + glass stand painted by overlay2d.js on a 2D canvas (static per framing) as one textured quad.
  *  The world's tint share is matched by the GL lighting (ATMOS), not by an overlay. */
 class Backdrop {
   constructor() {
@@ -388,7 +388,7 @@ class Backdrop {
       const step = w / (48 + li * 24);
       let px = 0, py = yAt(0);
       for (let x = step; x <= w + step; x += step) { const y = yAt(x); this._tri(px, py, x, y, x, h, col); this._tri(px, py, x, h, px, h, col); px = x; py = y; }
-      if (li >= 2) {                                                // pine fringe (renderer.js: same index math)
+      if (li >= 2) {                                                // pine fringe
         const sp = (li === 2 ? 0.012 : 0.02) * h, th = (li === 2 ? 0.025 : 0.045) * h;
         for (let k = Math.floor(-off / sp) - 1, n = 0; n < w / sp + 3; k++, n++) {
           const X = ((k * sp - (off % sp)) + sp * 4) - sp * 4, r = h01r(k, li);
@@ -402,7 +402,7 @@ class Backdrop {
     if (K.tint) this._quad(0, 0, w, h, K.tint);
     this._flush();
   }
-  /** Showroom: renderer.js paints the backdrop, lane and glass stand (2.5D, static per framing) onto a 2D canvas -> texture. */
+  /** Showroom: overlay2d.js paints the backdrop, lane and glass stand (2.5D, static per framing) onto a 2D canvas -> texture. */
   showroom(w, h, ppm, ox, oy, px, carX) {
     this.sky.m.visible = false; this.sr.visible = true;
     if (this.art) { this.artSky.visible = false; for (const m of this.artLayers) m.visible = false; }
@@ -412,12 +412,12 @@ class Backdrop {
       this.srKey = key;
       const cv = this.srCanvas || (this.srCanvas = document.createElement('canvas'));
       cv.width = w; cv.height = h;
-      const ctx = cv.getContext('2d'), F = { ctx, w, h, _srG: null }, RP = Renderer.prototype, PL = 3.6, PW = 1.6, PT = 0.14;   // renderer.js SHOW_PL / SHOW_PW
+      const ctx = cv.getContext('2d'), F = { ctx, w, h, _srG: null }, PL = 3.6, PW = 1.6, PT = 0.14;   // glass stand half-length / half-width / thickness (m)
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      RP._showroomBg.call(F, oy - (PW * S30 + 0.3) * ppm, ox + px * ppm, oy, PL * ppm);
+      paintShowroomBg(F, oy - (PW * S30 + 0.3) * ppm, ox + px * ppm, oy, PL * ppm);
       ctx.setTransform(ppm, 0, 0, -ppm, ox, oy); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-      RP._showroomTrack.call(F, -ox / ppm - 3, (w - ox) / ppm + 3, PT, px - PL, px + PL, PW);
-      RP._platform.call(F, px, PL, PW, PT, { x: carX, wheels: [{ y: 0.45, radius: 0.45 }] });
+      paintShowroomTrack(F, -ox / ppm - 3, (w - ox) / ppm + 3, PT, px - PL, px + PL, PW);
+      paintPlatform(F, px, PL, PW, PT, { x: carX, wheels: [{ y: 0.45, radius: 0.45 }] });
       if (this.sr.material.map) this.sr.material.map.dispose();
       const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.minFilter = t.magFilter = THREE.LinearFilter; t.generateMipmaps = false;
       this.sr.material.map = t; this.sr.material.needsUpdate = true;
@@ -649,7 +649,7 @@ export class RendererGL {
   /** GPU resources now (programs, textures, geometries): the baseline for the "after prewarm" log in draw(). */
   _gpuMark() { const I = this.gl && this.gl.info; if (I) this._gpuN = { p: I.programs ? I.programs.length : 0, t: I.memory.textures, g: I.memory.geometries }; }
 
-  // -- interface (renderer.js parity) --------------------------------------------------------------------------------------
+  // -- interface ---------------------------------------------------------------------------------------------------------
   /** Frame-rate cap the glue honours (0 = none, 30 = AUTO's last resort). */
   get frameCap() { return this.q.cap || 0; }
   /** ?fps=1 overlay: last frame's draw calls + triangles. */
@@ -921,7 +921,7 @@ export class RendererGL {
       const wb = new THREE.Mesh(wetBandGeometry(q, gA, rim, W.wetH, W.wetA), this._wetBandM || (this._wetBandM = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 })));
       wb.renderOrder = 1; wb.userData.kind = 'wetband'; this.world.add(wb);   // damp earth above the waterline
     }
-    // gorge rivers under the bridges (as the canvas renderer: render-math gorgeRivers): the band water look, no earth bank
+    // gorge rivers under the bridges (render-math gorgeRivers): the band water look, no earth bank
     this.rivers = gorgeRivers(level.bridges, x => this.terrain.groundY(x));
     // teal like the canvas river (water.river colours); the surface runs back to the gorge wall (no cut-off edge over the drop),
     // its depth fades out toward the span ends past the far rim (soft ends), a wet band + foam at the wall (_gorgeWall / shader)
@@ -1059,8 +1059,8 @@ export class RendererGL {
     } else U.uWet.value.y = Math.max(0, U.uWet.value.y - dry);
     for (let a = 0; a < 2; a++) { const T2 = K.wetT[a].uWet.value, inW = wd && (wd.depth[2 * a] > 0.03 || wd.depth[2 * a + 1] > 0.03); T2.y = inW ? 1 : Math.max(0, T2.y - dry); T2.x = 99; K.wetT[a].uRootInv.value.copy(U.uRootInv.value); }
   }
-  /** SPOTTER inset (renderer.js spotter.js on a 2D overlay canvas above the GL view; same box / modes as 2.5D). The overlay's
-   *  data side is a renderer.js instance (level, ground, colours, rig shape), never drawn itself. */
+  /** SPOTTER inset (spotter.js on a 2D overlay canvas above the GL view). The overlay's
+   *  data side is an Overlay2D (level, ground, colours, rig shape), never drawn itself. */
   _spot(v, frame, dt) {
     if (typeof document === 'undefined' || !this.canvas || !this.canvas.parentNode) return;
     const sp = frame && frame.spot, want = v && sp && sp.box && sp.mode !== 'off' && this.level;
@@ -1068,7 +1068,7 @@ export class RendererGL {
     if (!this._ov) {
       const c = this._ov = document.createElement('canvas'); c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;display:block';
       this.canvas.parentNode.insertBefore(c, this.canvas.nextSibling);
-      this._r2 = new Renderer(c, { atmo: this.atmoName, alpha: true }); this._r2.spotter = this.spotter;
+      this._r2 = new Overlay2D(c, { atmo: this.atmoName, alpha: true }); this._r2.spotter = this.spotter;
     }
     const R2 = this._r2, ctx = R2.ctx;
     R2.q.dpr = this.dpr || 1; R2.resize();
@@ -1091,7 +1091,7 @@ export class RendererGL {
     Object.assign(S, keep); this._spotDrew = true; this._spotOn = true;
     this._spot(null, { spot: null }, 0);                               // cleared (the next run frame draws it if wanted)
   }
-  /** Surface colour as 2.5D paints it (renderer.js _surfColor: gradeHex of the authored colour). */
+  /** Surface colour: gradeHex of the authored colour (as the spotter's Overlay2D _surfColor). */
   _surfCol(name, out) {   // graded linear colour per surface name, cached per level (no hex parse per wheel per frame)
     const M = this._scol || (this._scol = new Map()); let k = M.get(name);
     if (!k) { k = this._surfCol0(name); M.set(name, k); }
@@ -1879,7 +1879,7 @@ export class RendererGL {
   }
 
   // -- frame ------------------------------------------------------------------------------------------------------------------
-  /** One frame like renderer.js 2.5D: render pitch (pitchGain), camFollow with the trail-depth follow (z3 = truck z), heave,
+  /** One frame: render pitch (pitchGain), camFollow with the trail-depth follow (z3 = truck z), heave,
    *  viewOrigin -> oblique camera; backdrop pass (2.5D sky / showroom) then the lit world. */
   draw(frame) {
     const v0 = frame.vehicle, dt = clamp(frame.dt || 0, 0, 0.05), G = TUNING.render.gl;
@@ -1888,7 +1888,7 @@ export class RendererGL {
     this._mark('scene');
     const SR = this.showroom && frame.showroom;
     if (this._auto) { if (!SR && frame.dt > 0) this._autoTick(); else this._autoLast = 0; }   // AUTO: run frames only (a step re-tiers before this draw)
-    const v = v0 && !SR ? { ...v0, angle: camPitch(v0) } : v0;       // render-only body pitch (renderer.js draw: pitchGain on pitchDyn)
+    const v = v0 && !SR ? { ...v0, angle: camPitch(v0) } : v0;       // render-only body pitch (pitchGain on pitchDyn)
     this._v = v;
     this.world.visible = !SR; this.dust.obj.visible = this.smoke.obj.visible = this.flame.obj.visible = !SR;
     let ox, oy;
@@ -2013,7 +2013,7 @@ export class RendererGL {
   /** Stutter columns: ms since the last mark -> section k (only while the stutter overlay is on). */
   _mark(k) { const P = this._P; if (!P) return; const n = performance.now(); P[k] += n - this._pt; this._pt = n; }
 
-  /** 2.5D oblique parallel projection (renderer.js): device px = (ox + (x + z·C30)·ppm, oy − (y − z·S30)·ppm). View space =
+  /** 2.5D oblique parallel projection: device px = (ox + (x + z·C30)·ppm, oy − (y − z·S30)·ppm). View space =
    *  world shifted to an eye at z = zRef + 40 looking down −z, so depth (= nearer along the projection ray) is −z_view. */
   _placeCamera(ox, oy, zRef) {
     const { w, h, ppm } = this, cam = this.camera, Zc = zRef + 40, n = 1, f = 100, sx = 2 * ppm / w, sy = 2 * ppm / h;
@@ -2688,7 +2688,7 @@ export class RendererGL {
         this.dust.spawn(o.x + back * 0.15, y + 0.04, o.z + (rnd() - 0.5) * 2 * hw, (v.vx || 0) * 0.4 + back * s, s * (0.3 + 0.5 * rnd()), (rnd() - 0.5) * 0.9, c, 0.95, 0.3 + 0.4 * rnd(), 0.02 + 0.035 * rnd(), 0, true);
       }
     }
-    // level water (2.5D parity, renderer.js WATER_FX): an entry SPLASH per tyre going in (sized by speed) + a BOW WAVE off the
+    // level water : an entry SPLASH per tyre going in (sized by speed) + a BOW WAVE off the
     // leading tyres pushing through faster than bowV; muddy drops (ballistic clumps) + a little spray haze
     const wd = v.wade, wet = this._wetW || (this._wetW = [0, 0, 0, 0]);
     if (wd || wet[0] || wet[1] || wet[2] || wet[3]) {

@@ -44,7 +44,6 @@
     import { TUNING } from './engine/tuning.js';
     import { Vehicle } from './engine/vehicle.js';
     import { resolveRig } from './engine/rig.js';
-    import { Renderer } from './engine/renderer.js';
     import { createHud, createMenu, overallDamage } from './engine/hud.js';
     import { createAudio } from './engine/audio.js';
     import { mergeManifest, withDevLevels } from './engine/manifest.js';
@@ -52,7 +51,7 @@
     import { createImpactFx } from './engine/fx.js';
     import { createStutter } from './engine/stutter.js';
     import { Save } from './engine/save.js';
-    import { RunRules, parOf, fuelTarget, runGoals, goalBits } from './engine/runrules.js';
+    import { RunRules, parOf, fuelTarget, runGoals, goalBits, finishControls } from './engine/runrules.js';
     import { ControlLocks, allowedRigs, pickRig, startSelection, fuelRef } from './engine/levelx.js';
 
     const impactFx = createImpactFx();
@@ -81,14 +80,11 @@
       throw err;
     };
 
-    // renderer: WebGL (engine/renderer-gl.js, three.js, lazy import) by default; ?r=canvas or any GL failure = the 2D canvas renderer
-    const R_DEFAULT = 'gl';
+    // renderer: WebGL (engine/renderer-gl.js, three.js, lazy import), the only renderer. No WebGL = the load screen shows
+    // DEVICE NOT SUPPORTED (engine/loading.js) and the game stops here.
     let renderer = null;
-    if ((q.get('r') || R_DEFAULT) === 'gl') {
-      try { renderer = new (await import('./engine/renderer-gl.js')).RendererGL($('game')); }
-      catch (e) { console.warn('[gl] WebGL renderer failed, 2D fallback', e); const c = $('game'), n = c.cloneNode(false); c.replaceWith(n); }   // a half-made GL context blocks 2D
-    }
-    if (!renderer) renderer = new Renderer($('game'));
+    try { renderer = new (await import('./engine/renderer-gl.js')).RendererGL($('game')); }
+    catch (e) { console.warn('[gl] WebGL renderer failed: device not supported', e); window.o2dLoad.unsupported(); await new Promise(() => {}); }
     // FPS overlay (debug setting: pause-panel DEBUG tile / G, or ?fps=1 forces it): only the fps number + a small copy-log icon, on the
     // same line as the top-centre run info, left of it. Frame ms, renderer, draw calls, triangles go to the stutter log (perf samples)
     const fpsBar = Object.assign(document.body.appendChild(document.createElement('div')), { id: 'fpsBar' });
@@ -155,7 +151,6 @@
       onPlayAgain: () => start(),
       onNext: () => { const id = nextLevel(); if (id) launch({ level: id, vehicle: cur.vehicle }); },
       onMenu: () => openMenu(),
-      cam: (q.get('cam') || store.get('o2d.cam') || '2.5D').toUpperCase(), onCam: m => store.set('o2d.cam', m), camToggle: renderer.kind !== 'gl',
       onShift: (kind, info) => audio.shift(kind, info),
       onTactile: (kind, k, lvl) => audio.steerClick(kind, k, lvl),   // steering notch / lock click (Silent-ringer fallback)            // shifter notch / range commit / 4WD + locker clicks / ignition key
       onHorn: (on, cut) => { if (on) audio.unlock(); audio.horn(on, cut); },  // TILT wheel centre cap / H: held twin-tone horn
@@ -167,7 +162,7 @@
       onGfx: m => {                                                 // MENU -> GRAPHICS: auto (default) | low | med | high
         renderer.setQuality(m);                                     // resizing the canvas clears it: paused, nothing redrew it until RESUME (black)
         srStill = 0;                                                // a still LOW showroom redraws after the resize (else black)
-        if (paused && running && car) { const s = hud.state; renderer.draw({ vehicle: car.getState(), dyn: phys.getDynamic(dyn), debug: s.debug, cam: s.cam, dt: 0, spot: finished ? null : hud.spot, info: { fps, steps: 0, time: phys.time, dodge: hud.dodge } }); }
+        if (paused && running && car) { const s = hud.state; renderer.draw({ vehicle: car.getState(), dyn: phys.getDynamic(dyn), debug: s.debug, dt: 0, spot: finished ? null : hud.spot, info: { fps, steps: 0, time: phys.time, dodge: hud.dodge } }); }
       },
       gfxInfo: () => renderer.quality,                               // renderer quality readout (debug)
     });
@@ -203,10 +198,10 @@
       renderer.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });   // optional JSON paint {body, bed, frame, trim, accent} + render-only look {}
       L.m('rig');
       // pre-warm: every material / shader / texture / mesh buffer drawn once offscreen (GL), every one-shot sample played once silent
-      const sd = renderer.kind === 'gl' ? settledDyn(level, cur.level) : phys.getDynamic(); L.m('settle');
+      const sd = settledDyn(level, cur.level); L.m('settle');
       const pw = renderer.prewarm ? renderer.prewarm(sd) : 0; L.m('prewarm');
       const pa = audio.prewarm ? audio.prewarm() : 0; L.m('audio');
-      { stut.note(`level load + prewarm (${pw} gl, ${pa} snd)`); Object.assign(stut.info, { renderer: renderer.kind || '2d', dpr: renderer.dpr, level: cur.level, truck: cur.vehicle, atmo: renderer.atmoName }); }
+      { stut.note(`level load + prewarm (${pw} gl, ${pa} snd)`); Object.assign(stut.info, { renderer: renderer.kind, dpr: renderer.dpr, level: cur.level, truck: cur.vehicle, atmo: renderer.atmoName }); }
     }
     // RESET tap = FIELD REPAIR kit: recover (flipped / stuck / off the edge) + heal TUNING.run.heal of body / shock / axle-stress damage
     // (a snapped shaft stays: respawn mends it). TUNING.run.kitMax (2) uses per run, kept across respawns; at 0 the tap does nothing.
@@ -253,7 +248,7 @@
       renderer.setCheckpoints?.(rules.cps);
       hud.setKits(rules.kitLeft, rules.kitMax); hud.setTow(rules.canTow());
       const kept = renderer.loadMs && renderer.loadMs.level && renderer.loadMs.level.reuse;
-      renderer.warmFrames?.({ vehicle: car.getState(), dyn: phys.getDynamic(dyn), cam: hud.state.cam, spot: hud.spot, info: {} }, kept ? 1 : 2);   // full-size hidden frames (GL): first-frame uploads / env / shadow pass + spotter here
+      renderer.warmFrames?.({ vehicle: car.getState(), dyn: phys.getDynamic(dyn), spot: hud.spot, info: {} }, kept ? 1 : 2);   // full-size hidden frames (GL): first-frame uploads / env / shadow pass + spotter here
       L.m('warm');
       stut.pin(); stut.info.gfx = renderer.quality.mode;            // stutter log: this run's first slow frames are kept apart
       save.bump('runs');
@@ -555,19 +550,18 @@
         const sm = u * u * (3 - 2 * u);                               // r14: never near-silent; at the swap the old engine's loops
         audio.stageFade(parade.phase === 'park' ? 1 : parade.phase === 'out' ? 1 - 0.6 * sm : 1 - 0.7 * sm, 0.12);   // carry on as a fading ghost (audio.handoff)
       }
-      renderer.draw({ vehicle: vs, dyn: phys.getDynamic(dyn), cam: '2.5D', dt, anchor: [(st.left + st.right) / 2 / W, (st.top + st.bottom) / 2 / H],
+      renderer.draw({ vehicle: vs, dyn: phys.getDynamic(dyn), dt, anchor: [(st.left + st.right) / 2 / W, (st.top + st.bottom) / 2 / H],
         showroom: { x: frameBox.x, y: frameBox.y, ppm }, info: {} });
       if (parade) audio.update(vs, dt, cfg.engine);
     }
     const SR_STILL = 1.2;                                           // s still before a LOW showroom stops redrawing
-    const FINISH_BRAKE = 0.22;                                      // gentle brake after the finish line (share of full brake)
     function tick(dt) {
       const s = hud.state, c = car.controls;
       throttle = s.gas;                                            // raw pedal: the vehicle ramps it per gear (TUNING.gears ramp)
       c.throttle = throttle; c.brake = s.brake; c.winch = s.winch; c.steer = s.steer;
       c.fourWD = s.fourWD; c.lockF = s.lockF; c.lockR = s.lockR; c.air = s.air | 0; c.gate = s.gate;   // H-gate slot (H L+ L L- N R): the vehicle commits it at a stop
       c.keyHeld = !!s.keyHeld; c.ignition = s.ignition | 0;                                 // key-turn counter: each change cranks / shuts off (engine OFF on every spawn)
-      if (finished) { c.throttle = 0; c.steer = 0; c.brake = Math.max(c.brake, FINISH_BRAKE); }   // line crossed: no gas / steering, the truck rolls to a gentle stop
+      if (finished) finishControls(c);                             // line crossed: driving input cut, a gentle brake rolls it to a stop (runrules)
       locks.enforce(c);                                            // level control locks: a locked control never reaches the truck
 
       const pt0 = performance.now();
@@ -597,7 +591,7 @@
       if (failed) {                                                 // no stages / tips / respawn / finish while failing
         if (dt > 0) fps += (1 / dt - fps) * 0.05;
         tAdd('logic', tq);
-        renderer.draw({ vehicle: v, dyn: dynNow, debug: s.debug, cam: s.cam, dt: failed.shown ? 0 : dt, spot: failed.shown ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge } });
+        renderer.draw({ vehicle: v, dyn: dynNow, debug: s.debug, dt: failed.shown ? 0 : dt, spot: failed.shown ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge } });
         tq = tNow(); hud.update(v, cfg.engine.redlineRpm); tAdd('hud', tq);
         tq = tNow(); audio.setMuted(s.mute || failed.shown);
         audio.update(v, dt, cfg.engine); tAdd('audio', tq);
@@ -649,7 +643,7 @@
       }
       if (dt > 0) fps += (1 / dt - fps) * 0.05;
       tAdd('logic', tq);                                           // HUD setters above (kits, tow, run info, hints) count as logic
-      renderer.draw({ vehicle: v, dyn: dynNow, debug: s.debug, cam: s.cam, dt, spot: finished ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge, physMs: pm.ema, physPeak: pm.peak } });
+      renderer.draw({ vehicle: v, dyn: dynNow, debug: s.debug, dt, spot: finished ? null : hud.spot, info: { fps, steps, time: phys.time, dodge: hud.dodge, physMs: pm.ema, physPeak: pm.peak } });
       tq = tNow(); hud.update(v, cfg.engine.redlineRpm); tAdd('hud', tq);
       tq = tNow(); audio.setMuted(s.mute);
       audio.update(v, dt, cfg.engine); tAdd('audio', tq);

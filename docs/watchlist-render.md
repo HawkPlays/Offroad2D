@@ -1,0 +1,15 @@
+# Watchlist: Render / perf
+
+Risks found but NOT changed. One line each: **system**: what | why it could get expensive later.
+Rule: found-not-changed goes here; fix only if urgent. Fixed or proven wrong = delete the line (no history). Index: WATCHLIST.md.
+
+- **End-of-L01 hitch (A07)**: 115 + 248 ms at ~123 s on L01, low CPU, no upload events; not reproduced on the S23U | cause unknown; waits for the next A07 log (`first draw` / `reupload` notes).
+- **First-launch length**: the loading screen builds the selected level + every rig + the GPU bench; Goat geometry ~0.5 s of phone CPU; no measured A07 total | every new code-built body and denser level mesh lengthens it.
+- **Level switch**: PLAY another level = full build 1.0–1.35 s on the S23U (est. 3–4 s on an A07), boulder / log meshes 375–500 ms of it | irregular boulder meshes land in exactly that part.
+- **A07 thermal drift**: `late` 2 → 19 ms over 25 s at the same tier | AUTO caps to 30 fps; long levels (step 9) run mostly throttled.
+- **Tier switch hitch**: shadows on / off recompiles every lit program | AUTO stepping mid-run shows as a one-off stall.
+- **Relief meshes are static**: built once per level on the rut-free lane surface | a rut dug beside a root / ledge leaves the patch foot hanging a few cm; rocks do not dig, so rows / fields are safe.
+- **Relief triangle count**: 20–37 k triangles per shipped level (rock rows), 72 k in dev_rocks, the same on every tier | long fields (step 9) on an A07-class GPU: add a far-distance mesh if the LOW tier needs it (collider stays as is).
+- **Spotter**: draws bedded rocks (rows / fields) as a height plan; ledges and roots are not drawn | fine while they stay under 8 cm.
+- **Canvas-only visuals now drawn nowhere**: level `props` (+ `propFill`), generated flora (`scenery` plant mix; `scenery.pal` still drives audio), refuel pump, rock paint `marks`, showroom glass reflection, the per-wheel DEBUG overlay, antenna / cargo secondary motion | levels still author them (lint + tests pass) but the player never sees them; L01 teaching cues (marks, pump) are gone until GL draws them.
+- **Level teaser thumbs have no generator** (`tools/level-thumbs.mjs` was canvas-only, deleted) | a new or reshaped level ships a stale / missing teaser; GL cannot draw headless here (SwiftShader segfault), so a new tool needs the phone.

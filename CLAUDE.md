@@ -6,7 +6,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 
 ## Run
 - Serve: `python3 tools/serve.py` (no-cache), open `index.html`.
-- URL: `?level=<id>&vehicle=<id>&cam=2d|2.5d&atmo=day|dusk|overcast|night&r=canvas&fps=1`.
+- URL: `?level=<id>&vehicle=<id>&atmo=day|dusk|overcast|night&fps=1`. WebGL only (no WebGL = DEVICE NOT SUPPORTED).
 - Units: m, kg, s, rad. +x forward, +y up, +z = truck right (near side in 2.5D).
 
 ## Core rules
@@ -50,19 +50,17 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for cross-trail collisions.
 - `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before level edits.
 - `vehicles.md`: trucks, truck JSON + `tuning` block, showroom.
-- `renderer-painter.md`: 2.5D depth-sorted painter and draw order. Read for draw order / occlusion.
-- `renderer-gl.md`: WebGL renderer (default; `?r=canvas` fallback, FPS overlay), shared render-math, camera match, pose, squash, wheels. Read for any GL work.
-- `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet look, signs, flags, spotter, shake, falls.
+- `renderer-gl.md`: the WebGL renderer, FPS overlay, render-math, camera, pose, wheels. Read for any GL work.
+- `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet, signs, flags, spotter, shake, falls.
 - `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
-- `renderer-gl-detail.md`: GL meshes: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-goat.md`: Goat body.
+- `renderer-gl-detail.md`: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-goat.md`: Goat.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows.
-- `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay.
+- `renderer.md`: overview, overlay2d.js (spotter data, showroom paint, ATMOS), camera framing, shared fx, spotter.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.
 - `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics.
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns.
-- `tests-render.md`: render-angle harness.
 - `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules.
 - `tyres.md`: grip model, tyre set, surfaces, air. `tests-x1.md`: X1 drives, hard limits.
 - `relief.md`, `tests-relief.md`: level `seed`, bedded rocks, `fields`, relief, dev levels.
 - `level-lint.md`: rules + named limits, `sections`, strings. Read before editing a level or a rule.
-- `WATCHLIST.md`: risks found, not changed: add new ones, fix only if urgent.
+- `WATCHLIST.md` + `watchlist-<physics|tests|render|content>.md`: risks found, not changed: add new ones, fix only if urgent.

@@ -1,5 +1,5 @@
 // engine/trail.js — lateral trail geometry for the 2.5D layer. Pure math (no planck, no DOM): shared by
-// physics.js (per-wheel lane colliders, rut grid) and renderer.js (terrain slabs), so both see the same surface.
+// physics.js (per-wheel lane colliders, rut grid) and the renderers (drawn terrain), so both see the same surface.
 // World z runs across the trail: +z = truck right = near side of the 2.5D camera, -z = far / left. Units m.
 //   half / soft   where the berm push on the nose is full / starts (vehicle.js; not a clamp: a held steer beats it)
 //   rim / dropW / dropH  wheel |z| where the trail top ends (renderer slab edge) / drop-off blend width / depth (edgeDrop)
