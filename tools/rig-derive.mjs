@@ -20,7 +20,7 @@ import { rigReport } from './rig-tuning.mjs';
 const ROOT = new URL('../', import.meta.url), G = 9.81, DEG = 180 / Math.PI, TAU = 2 * Math.PI, KMH = 3.6;
 const rd = rel => JSON.parse(readFileSync(new URL(rel, ROOT), 'utf8'));
 const f = (v, d = 2) => Number.isFinite(+v) ? (+v).toFixed(d) : '–';
-export const LOWS = ['L-', 'L', 'L+'], EFF_LOW = 0.94;   // transfer-case low stage on top of the rig's driveline efficiency
+export const LOWS = ['L-', 'L', 'L+'], EFF_LOW = 0.94, SKIN = 0.01;   // SKIN: planck's contact skin on ground edges (2 x linearSlop): a tyre rides that much higher than R - squat   // transfer-case low stage on top of the rig's driveline efficiency
 
 /** Tyre vertical rate N/m from size + pressure (Rhyne 2005 fit; rim = 47 % of the diameter): the real-tyre reference. */
 export function rhyne(R, W, kPa, rim = 0.47) {
@@ -98,7 +98,7 @@ const tangent = (p, cx, R, oy, dir) => { const dx = dir * (p[0] - cx), dy = oy +
 /** Every number of the report for a raw truck JSON with tuning block `blk` (derived or current). */
 export function describe(raw, blk, cfg0, legacy = false) {
   const cfg = resolveRig({ ...JSON.parse(JSON.stringify(raw)), tuning: { ...cfg0.tuning, chassis: { ...blk.chassis }, tyre: blk.tyre, axles: blk.axles, engine: { inertia: blk.engine.inertia } }, _rig: undefined });
-  const r = rigReport(cfg), R = cfg.wheels.radius, e = cfg0.engine, W = r.M * G, xs = cfg.axles.map(a => a.mount[0]), b = r.comX - xs[1], h = r.comY;
+  const r = rigReport(cfg), R = cfg.wheels.radius, e = cfg0.engine, W = r.M * G, xs = cfg.axles.map(a => a.mount[0]), b = r.comX - xs[1], h = r.comY + SKIN;
   const ax = blk.axles.map((s, i) => {
     const A = r.axles[i], T = s.travel, m = A.mC, F = x => s.preload + s.stiffness * (x + s.progression / 3 * x * x * x / (T * T)) + s.bumpStopStiffness * Math.max(0, x - (T - s.bumpStopLength));
     const xs0 = A.sag * T, ks = s.stiffness * (1 + s.progression * A.sag * A.sag), om = Math.sqrt(ks / m), cc = 2 * Math.sqrt(ks * m), zb = s.damping / cc, zr = s.reboundDamping / cc, z = (zb + zr) / 2;
@@ -109,7 +109,7 @@ export function describe(raw, blk, cfg0, legacy = false) {
       rhyne: rhyne(R, cfg.wheels.width, TUNING.air.psi[0] * 6.895), kt: s.tyreStiffness, dropStop: E(T - s.bumpStopLength), dropFull: E(T), stopF: s.bumpStopStiffness * s.bumpStopLength / (m * G), arb: s.arb || 0 };
   });
   // ride pose (chassis origin height), body geometry against the ground
-  const oy = ax.reduce((a, A, i) => a + (R - A.squat / 1000 - (cfg.axles[i].mount[1] + A.sag * blk.axles[i].travel)) / 2, 0), P = boxPts(cfg);
+  const oy = ax.reduce((a, A, i) => a + (R + SKIN - A.squat / 1000 - (cfg.axles[i].mount[1] + A.sag * blk.axles[i].travel)) / 2, 0), P = boxPts(cfg);
   const fr = P.filter(p => p[0] > xs[0]), re = P.filter(p => p[0] < xs[1]), mid = P.filter(p => p[0] < xs[0] - R && p[0] > xs[1] + R);
   const geo = { clear: oy + Math.min(...P.map(p => p[1])), approach: Math.min(...fr.map(p => tangent(p, xs[0], R, oy, 1))), depart: Math.min(...re.map(p => tangent(p, xs[1], R, oy, -1))),
     breakover: Math.min(...mid.map(p => tangent(p, xs[0], R, oy, -1) + tangent(p, xs[1], R, oy, 1))), roof: oy + Math.max(...P.map(p => p[1])), wade: blk.chassis.intakeY != null ? oy + blk.chassis.intakeY : null, oy };
@@ -149,7 +149,7 @@ export function artGaps(cfg, id, D) {
 }
 
 /** Deep equality, numbers within 1e-9 relative (a block read back and derived again differs in the last bits). */
-function same(a, b) {
+export function same(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
   const ka = Object.keys(a), kb = Object.keys(b);
@@ -162,6 +162,16 @@ function pretty(o) {
   const one = m => { const x = m.replace(/\s*\n\s*/g, ' '); return x.length <= 170 ? x.replace(/\[ /g, '[').replace(/ \]/g, ']') : m; };
   for (let i = 0; i < 3 && t !== prev; i++) { prev = t; t = t.replace(/\{[^{}\[\]]*\}|\[[^{}\[\]]*\]/g, one); t = i ? t.replace(/\[(?:[^{}\[\]]|\[[^{}\[\]]*\]|\{[^{}\[\]]*\})*\]|\{(?:[^{}\[\]]|\[[^{}\[\]]*\])*\}/g, one) : t; }
   return t;
+}
+
+/** Model-7 trucks whose tuning block is not what their identity derives (data drift): ids, [] = clean. */
+export function drift() {
+  return rd('content.json').vehicles.filter(v => { const raw = rd(v.file); return (raw.model | 0) >= 7 && !same(JSON.parse(JSON.stringify(deriveBlock(resolveRig(rd(v.file)), raw.identity || {}))), raw.tuning); }).map(v => v.id);
+}
+/** The report numbers of a truck id as it is in its JSON (describe). */
+export function reportOf(id) {
+  const v = rd('content.json').vehicles.find(q => q.id === id), raw = rd(v.file), cfg = resolveRig(rd(v.file)), m7 = (raw.model | 0) >= 7;
+  return describe(raw, m7 ? raw.tuning : deriveBlock(cfg), cfg, !m7);
 }
 
 function print(name, D, tag) {

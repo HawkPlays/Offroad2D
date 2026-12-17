@@ -17,6 +17,7 @@ const clamp01 = v => Math.max(0, Math.min(1, v));
 const { Vehicle, DEFAULT_HARDCORE, SHIFT_SPEED, gearsFor, freeRev, DEFAULT_STEER: DEFAULT_STEER_T } = await import('../engine/vehicle.js');
 
 const RIGM = await import('../engine/rig.js'), { resolveRig } = RIGM;
+const RIGD = await import('../tools/rig-derive.mjs');   // step 7: identity -> tuning block + report (docs/rigs.md)
 const rigOf = j => (j && j.tuning && j.axles ? resolveRig(j) : j);   // truck JSON: tuning block -> the fields the engine reads
 async function loadJSON(rel) {
   const url = new URL(rel, import.meta.url);
@@ -2450,6 +2451,96 @@ test('x1 ramp angle vs theory (W2): on a tilt table the parked rig lifts its fro
   check.report('back-flip angle', rows.join(' | '));
 }));
 
+// ---- step 7 rig model (truck JSON `model: 7`, docs/rigs.md): tool = data = sim; lift-off / run-on; weight transfer; cross-axle; landing + hooks
+const M7R = () => Object.keys(VEHICLES).filter(id => isM7(VEHICLES[id]) && (!VEH_ONLY || VEH_ONLY.test(id)));
+test('lint: model-7 trucks: the tuning block = what tools/rig-derive.mjs derives from the truck\'s identity; sound profile + intake in the rig data', ['content', 'lint'], check => {
+  const d = RIGD.drift();
+  check('no drift (node tools/rig-derive.mjs --write <id> after an identity edit)', d.length === 0, d.join(', '));
+  for (const id of M7R()) { const c = VEHICLES[id]; check(`${id}: sound.profile + intake height set in the truck JSON`, !!(c.sound && c.sound.profile) && Number.isFinite(c.intakeY), `${c.sound && c.sound.profile}, intake ${c.intakeY}`); }
+});
+test('x1 rig7 lift-off: in L- at <= 3 km/h the rig stops within 0.3 m of lifting off; from the L- cap the engine winds down first (run-on <= 1.5 s)', ['drivetrain', 'smoke'], check => {
+  const rows = [];
+  for (const id of M7R()) {
+    const cfg = VEHICLES[id], cap = gearsFor(cfg.drivetrain)['L-'].vCapKmh;
+    const lift = at => { const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg), c = car.controls; shiftTo(car, 'L-'); Object.assign(c, { range: 'L-', fourWD: true });
+      run(phys, 1); let x0 = null, t0 = 0, v0 = 0, stop = null;
+      run(phys, 16, i => { const s = car.getState(), v = s.speed * 3.6, t = i * FIXED_DT;
+        if (x0 === null) { c.throttle = at ? (v < at ? 0.45 : 0.3) : 1; if (at ? v >= at && t > 2 : t > 5) { c.throttle = 0; x0 = s.x; t0 = t; v0 = v; } }
+        else if (Math.abs(s.speed) < 0.02) { stop = { d: s.x - x0, t: t - t0, v0 }; return false; } });
+      return stop || { d: Infinity, t: Infinity, v0 }; };
+    const a = lift(Math.min(3, 0.9 * cap)), b = lift(0);
+    check(`${id}: lift-off at <= 3 km/h in L-: stopped within 0.3 m`, a.v0 <= 3.05 && a.d < 0.3, `${n2(a.v0)} km/h -> ${n3(a.d)} m in ${n2(a.t)} s`);
+    check(`${id}: lift-off at the L- cap: runs on with the engine (further than the crawl stop), stopped within 1.5 s`, b.t <= 1.5 && b.d > a.d, `${n2(b.v0)} km/h -> ${n3(b.d)} m in ${n2(b.t)} s`);
+    rows.push(`${id}: 3 km/h ${n3(a.d)} m / cap ${n2(b.v0)} km/h ${n2(b.t)} s ${n2(b.d)} m`);
+  }
+  check.report('x1 rig7 lift-off', rows.join(' | '));
+});
+test('x1 rig7 tool = sim: static sag, ride height and tyre squat as tools/rig-derive.mjs says; steady 30° climb: front axle share = (b - h tan) / L (full drive reaction, W1)', ['suspension', 'full'], check => noJitter(() => {
+  const rows = [];
+  for (const id of M7R()) {
+    const cfg = VEHICLES[id], D = RIGD.reportOf(id), R = cfg.wheels.radius;
+    const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg); run(phys, 4);
+    const st = car.getState(), ax = i => { const w = st.wheels.filter(q => q.axle === i); return { comp: mean(w.map(q => q.comp)), hub: mean(w.map(q => q.y)) }; };
+    for (const i of [0, 1]) { const a = ax(i), T = cfg.axles[i].suspension.travel;
+      check(`${id} ${i ? 'rear' : 'front'}: static sag ${n2(D.ax[i].sagMm)} mm (tool) within 1 % of travel; tyre squat ${n2(D.ax[i].squat)} mm within 4 mm`, Math.abs(a.comp * 1000 - D.ax[i].sagMm) < 10 * T && Math.abs((R + RIGD.SKIN - a.hub) * 1000 - D.ax[i].squat) < 4, `sim sag ${n2(a.comp * 1000)} mm, squat ${n2((R + RIGD.SKIN - a.hub) * 1000)} mm (hub height + the 10 mm contact skin)`); }
+    check(`${id}: ride height (chassis origin) = tool within 8 mm`, Math.abs(st.y - D.geo.oy) < 0.008, `${n3(st.y)} vs ${n3(D.geo.oy)} m`);
+    // W1: steady crawl up 30° rock (L-, 4WD, lockers): mean normal-load share of the front axle
+    const deg = 30, s2 = make(slope(deg), onSlope(deg, SLOPE_X0 + 6), cfg), c = s2.car.controls; shiftTo(s2.car, 'L-'); Object.assign(c, { range: 'L-', fourWD: true, lockF: true, lockR: true, throttle: 0.4 });
+    run(s2.phys, 3); let f = 0, a = 0, n = 0, v = 0;
+    run(s2.phys, 4, () => { const q = s2.car.getState(); f += q.wheels[0].load + q.wheels[1].load; a += q.wheels[0].load + q.wheels[1].load + q.wheels[2].load + q.wheels[3].load; v += q.speed; n++; });
+    const xr = cfg.axles[1].mount[0], want = (D.comX - xr - D.h * Math.tan(deg * Math.PI / 180)) / D.L, got = f / a;
+    check(`${id}: 30° steady climb: front axle carries ${n2(want * 100)} % (theory, CoM h ${n2(D.h)} m) within 4 points`, Math.abs(got - want) < 0.04 && v / n > 0.2, `sim ${n2(got * 100)} % at ${n2(v / n * 3.6)} km/h`);
+    rows.push(`${id}: sag ${n2(ax(0).comp * 1000)} / ${n2(ax(1).comp * 1000)} mm, origin ${n3(st.y)} m, 30° front share ${n2(got * 100)} % (theory ${n2(want * 100)})`);
+  }
+  check.report('x1 rig7 tool = sim', rows.join(' | '));
+}));
+test('x1 rig7 cross-axle on target dirt (peak 0.68): open diffs strand, limited-slip and lockers pass; a disconnected sway bar keeps the light wheel loaded', ['drivetrain', 'full'], check => noJitter(() => {
+  const rows = []; let stranded = 0;
+  for (const id of M7R()) {
+    const cfg0 = VEHICLES[id], L = cfg0.axles[0].mount[0] - cfg0.axles[1].mount[0], lam = 2 * L, x0 = 12, n = 4, deg = 12, t = Math.tan(deg * Math.PI / 180), lo = [[0, 0], [x0 - 1, 0]];
+    for (let x = x0; x <= x0 + n * lam + 1e-6; x += lam / 8) lo.push([x, 0.35 * Math.sin(2 * Math.PI * (x - x0) / lam)]);   // near - far lane height: one diagonal pair high, the other in the holes
+    lo.push([x0 + n * lam + 1, 0], [200, 0]);
+    const lv = { ground: [{ surface: 'dirt7', points: [[-50, -50 * t], [200, 200 * t]] }], surfaces: { dirt7: { mu: 0.68, rr: 0.03 } }, laneOffset: lo }, xe = x0 + n * lam + 3, res = {};
+    for (const mode of ['open', 'lsd', 'lockR', 'lockFR']) {
+      const cfg = clone(cfg0); cfg.drivetrain.diff = mode === 'lsd' ? { front: 'lsd', rear: 'lsd', lsd: 0.45, lsdPre: 120 } : { front: 'open', rear: 'open' };
+      const { phys, car } = make(lv, { x: 4, y: 4 * t, angle: Math.atan(t) }, cfg), c = car.controls; shiftTo(car, 'L-'); Object.assign(c, { range: 'L-', fourWD: true, lockR: mode.startsWith('lock'), lockF: mode === 'lockFR' });
+      run(phys, 1); c.throttle = 0.45; let roll = 0, lift = 0, tt = null, xm = 0;
+      capGuard(200);
+      run(phys, 60, i => { const s = car.getState(); xm = Math.max(xm, s.x); if (s.x > x0 && s.x < xe - 3) { roll = Math.max(roll, Math.abs(s.bodyRoll || 0) * 57.3); if (Math.min(...s.wheels.map(w => w.load)) < 50) lift += FIXED_DT; } if (s.x > xe) { tt = i * FIXED_DT; return false; } });
+      res[mode] = { tt, xm, roll, lift };
+    }
+    if (res.open.tt === null) stranded++;
+    check(`${id}: both lockers cross the section`, res.lockFR.tt !== null, `${res.lockFR.tt === null ? 'stuck at x ' + n2(res.lockFR.xm) : n2(res.lockFR.tt) + ' s'}`);
+    check(`${id}: limited-slip (0.45 + preload) gets further than open diffs`, res.lsd.tt !== null || res.lsd.xm > res.open.xm + 1, `lsd ${res.lsd.tt === null ? 'x ' + n2(res.lsd.xm) : n2(res.lsd.tt) + ' s'}, open ${res.open.tt === null ? 'x ' + n2(res.open.xm) : n2(res.open.tt) + ' s'}`);
+    rows.push(`${id}: ` + Object.entries(res).map(([m, r]) => `${m} ${r.tt === null ? 'STUCK x ' + n2(r.xm) : n2(r.tt) + ' s'} roll ${n2(r.roll)}° lift ${n2(r.lift)} s`).join(', '));
+    // sway bar: parked with the near front wheel on a 0.25 m one-lane block; a bar that lets go in Low leaves the lightest wheel more load
+    if (cfg0.axles[0].suspension.arbDisc) {
+      const fx = cfg0.axles[0].mount[0], R = cfg0.wheels.radius, h = 0.25, perch = rg => { const lv2 = { ground: [{ surface: 'rock', points: [[-50, 0], [100, 0]] }], polygons: [{ surface: 'rock', lane: 'near', points: [[10 - h, 0], [10, h], [11.4, h], [11.4 + h, 0]] }] };
+        const { phys, car } = make(lv2, { x: 10 - h - fx - R - 0.4, y: 0 }, cfg0); run(phys, 0.8); shiftTo(car, 'L-'); Object.assign(car.controls, { range: 'L-', throttle: 0.35, fourWD: true, lockF: true, lockR: true });
+        run(phys, 14, () => car.getState().x + fx < 10.7); Object.assign(car.controls, { throttle: 0, brake: 1 }); run(phys, 1.5); if (rg === 'H') { car.controls.range = 'H'; car._shift(0); } run(phys, 2.5);
+        const s = car.getState(); return { min: Math.min(...s.wheels.map(w => w.load)) / car.weight, roll: Math.abs(s.bodyRoll || 0) * 57.3, rg: s.range }; };
+      const lowR = perch('L-'), hi = perch('H');
+      check(`${id}: front sway bar connected in H, let go in Low: the lightest wheel carries more with it off`, hi.rg === 'H' && lowR.min > hi.min + 0.005, `Low ${n2(lowR.min * 100)} % of the weight (roll ${n2(lowR.roll)}°), H ${n2(hi.min * 100)} % (roll ${n2(hi.roll)}°)`);
+    }
+  }
+  check('open diffs strand at least one rig (the section tests something)', stranded > 0 || !M7R().length, `${stranded} stranded`);
+  check.report('x1 rig7 cross-axle', rows.join(' | '));
+}));
+test('x1 rig7 landing + step 8 hooks: 0.6 m drop: peak bump-stop force per corner, upright, settled; wheel state carries stopF / stopPk / comp / rim / tMax; sagAdd lowers its corner', ['suspension', 'full'], check => {
+  const rows = [];
+  for (const id of M7R()) {
+    const cfg = VEHICLES[id], { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg); run(phys, 3);
+    const s0 = car.getState(), c0 = s0.wheels.map(w => w.comp);
+    check(`${id}: at rest: no bump-stop force, no rim contact, hooks present`, s0.wheels.every(w => w.stopF === 0 && w.stopPk === 0 && w.rim === false && w.tMax > 0 && Number.isFinite(w.comp) && w.sagAdd === 0), JSON.stringify(s0.wheels.map(w => [w.stopF, w.rim])));
+    car.wheels[0].sagAdd = 0.03; run(phys, 2); const s1 = car.getState();
+    check(`${id}: sagAdd 3 cm on one corner: it sits lower (more compression), the others barely move`, s1.wheels[0].comp > c0[0] + 0.012 && Math.abs(s1.wheels[3].comp - c0[3]) < 0.02, `${n3(c0[0])} -> ${n3(s1.wheels[0].comp)} m`);
+    const d = make(flat('rock'), { x: 0, y: 0.6 }, cfg); let pk = 0, up = true; run(d.phys, 4, () => { const q = d.car.getState(); for (const w of q.wheels) pk = Math.max(pk, w.stopPk); if (Math.abs(q.angle) > 0.5) up = false; });
+    const q = d.car.getState(), W4 = d.car.weight / 4;
+    check(`${id}: 0.6 m drop: the stops take the hit (peak force recorded), lands upright and comes to rest`, pk > 0 && up && Math.abs(q.vy) < 0.05, `peak stop ${n2(pk / W4)} x the corner load`);
+    rows.push(`${id}: 0.6 m drop peak stop force ${n2(pk / W4)} x corner load`);
+  }
+  check.report('x1 rig7 landing', rows.join(' | '));
+});
 test('x1 articulation + settle: one front wheel on a block, the other three stay loaded; a 0.5 m drop settles in one swing', ['suspension', 'full'], check => noJitter(() => {
   const rows = [];
   for (const id of X1R) {
