@@ -30,7 +30,7 @@ Content crawl, before → after (sim s; every run passes both ways; fuel within 
 | level03 | 226 → 228 | 189 → 178 | 182 → 183 | 188 → 189 | 202 → 203 |
 | level05 | 214 → 215 | 180 → 182 | 179 → 179 | 183 → 183 | 194 → 194 |
 
-- Columns = crawler01 .. crawler05. Winch use unchanged (level01: once per rig) except level03 + crawler02: 1 → 0.
+- Columns = crawler01 .. crawler05. Winch use unchanged (level01: once per rig) except level03 + crawler02: 1 → 0. Cause (real, kept): the rock rows at x 239.4 / 242.9 were a 30 cm full-width circle; under the Bogger's tyre lanes (z −0.6 / 1.5) the stones now stand 22–28 cm (72–100 % stones, the full-height one elsewhere), flanks no steeper, nothing above the old circle. Old: spun out at x 240.4 → stuck 12 s → winch; new: brief spin at 240.6, climbs on.
 - dev_rocks crawl: 142 / 115 / 119 / 122 / 127 s, all pass.
 
 Cross-axle section (dirt, locked | 7° mud: locked / open / open at crawl pressure):
@@ -46,4 +46,4 @@ Cross-axle section (dirt, locked | 7° mud: locked / open / open at crawl pressu
 - Line choice, even field (lines ±0.6): same time (≤ 0.1 s apart), front-wheel height histories 9.3–9.7 cm rms apart, roll 3.0–5.7° rms apart. Split field, tall / low line: peak roll 11.9–16.9° / 2.8–4.5°, front wheel climbs 2.0–2.3 m / 1.0–1.1 m, least wheel load 0 % / 9–13 %, time within 0.6 s.
 - Hold: 0.00 mm drift in 30 s, every rig, all 6 cases (dirt 20°, field 10°, rock row 10°; brake and L-).
 - Mesh = physics: mesh vs surface ≤ 2.78 mm (declared ≤ 3.00); tread sinks ≤ 2.68 mm; a 0.4 m wheel rests ≤ 2.5 mm off on shipped levels, 9.64 mm in the dev field; GL vertices ≤ 4.10 mm (4 mm = the ground-level sink). level02 GL drive: treads within 9 mm (470 samples on rock meshes).
-- Step cost, A/B in one process (bench3, 12 cases): mean 1.2006 → 1.2565 ms / step (+4.7 %); per case −5.6 .. +7.1 %, one outlier +28 % (level01 case 2, not repeated in the quick re-check).
+- Step cost, A/B in one process (bench3, 12 cases, best of 5 on the phone): mean 1.1714 → 1.2182 ms / step (+4.0 %); per case −1.0 .. +6.8 %, except level01 + crawler02 +21.6 % (real, every run). Cause: the bench parks the Bogger against the x 13 boulder with its rear tyres on the auto root at x 7.9–8.1 (columns 6 cm apart): each tyre touches 5 lane edges instead of 2 (7 → 10 contacts). Same code with roots off: −7.2 % vs with. Not fixed (mean < 10 %).
