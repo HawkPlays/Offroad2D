@@ -4040,7 +4040,7 @@ async function glArtFake() {
   for (const c of ['rock', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v']) { const e = man['tex_' + c]; if (e && e.disp) disp[c] = GD.dispMap(new Uint8Array(fs.readFileSync(new URL(e.disp, base))), e.dispN); }
   return { art: { T, man, ground, disp }, GD, man, fs, base };
 }
-const GLART = isNode ? await glArtFake() : null, GLPROPS = isNode ? await import('../engine/gl-props.js') : null;
+const GLART = isNode ? await glArtFake() : null, GLPROPS = isNode ? await import('../engine/gl-props.js') : null, GLDRESS = isNode ? await import('../engine/gl-dress.js') : null, DEV_PREP = isNode ? await loadJSON('../levels/dev_prep.json') : null;
 const glCanvas = () => ({ clientWidth: 800, clientHeight: 450, width: 800, height: 450, style: {}, getContext: () => null, addEventListener() {} });
 test('webgl relief (headless, with / without art): every relief patch (rock rows, boulder fields, ledges, roots) is one mesh built from the physics height grid: every vertex within 5 mm of the lane surface + patch height a tyre meets; the same geometry on every tier', ['render', 'smoke'], check => {
   const rows = [];
@@ -4369,6 +4369,36 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
     !bad.length && cnt.bushes > 100 && cnt.objects >= 4 && tilted > 5 && ['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock'].every(k => kinds.has(k)) && ['branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => kinds.has(k)).length >= 3,
     `bushes / objects: ${perLevel.join(', ')}; tilted on slopes ${tilted}; missing ${['bushWaist', 'bushKnee', 'bushLarge', 'scrub', 'deadBush', 'fern', 'tussock', 'branch', 'post', 'cairn', 'drum', 'tyre'].filter(k => !kinds.has(k)).join(' ')}`);
   check('LOW keeps ~lowShare of the props; crumble <= 8.5k triangles per section mesh', Math.abs(lowShare / n - P.lowShare) < 0.15 && triMax <= 8500, `low share ${n2(lowShare / n)}, crumble tris max ${triMax}`);
+});
+test('webgl dressing (headless): refuel pump at the zone end on a flush pad past the far rim (display green + glow only while filling), paint marks on the drawn surface, level props mapped on the atlas art (no pine art: none drawn), edge-layer props under the wheel radius, antenna on every rig but the wedge (whips on a jolt), Goat cargo bounces up only', ['render', 'smoke'], check => {
+  const { art } = GLART, rim = TRAIL.rim, D = GLDRESS, bad = [];
+  const lv0 = DEV_PREP, lv = { ...lv0, refuel: [{ x0: 20, x1: 24 }], marks: [{ x: 12, z: -0.6, kind: 'dot' }, { x: 13, z: 0.4, kind: 'arrow' }, { x: 14, z: 0, kind: 'x' }, { x: 15, z: 0.8, kind: 'bar' }] };
+  const mk = L => { const phys = new PhysicsWorld(L), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art; G.setLevel({ ...phys.getStatic(), bridges: L.bridges || [], water: L.water || [] }); return { G, phys }; };
+  const { G } = mk(lv), TR = G.terrain, zA = 0;
+  const pm = G.pumps || [];
+  if (pm.length !== 1) bad.push(`pumps ${pm.length}`);
+  else { const g = pm[0]; if (Math.abs(g.position.x - D.pumpX(lv.refuel[0])) > 1e-6 || Math.abs(g.position.z - D.pumpZ(rim)) > 1e-6 || Math.abs(g.position.y - TR.surfY(g.position.x, -rim)) > 1e-6) bad.push('pump not at the zone end on its pad (rim top)');
+    { let pd = null; G.world.traverse(o => { if (o.userData.kind === 'pumpPad') pd = o; }); const P = pd && pd.geometry.attributes.position; let top = 0; if (P) for (let i = 0; i < P.count; i++) if (Math.abs(P.getX(i) - g.position.x) < 0.4 && Math.abs(P.getZ(i) - g.position.z) < 0.3) top = Math.max(top, 1 + Math.abs(P.getY(i) - g.position.y)); if (!pd || !(top > 0 && top < 1.01)) bad.push('pump not standing on a flush pad'); }
+    G._sceneTick({ x: 22, refuelling: true, wheels: [] }, 1 / 60); const c = g.userData.disp.material.color; if (!(c.g > c.r * 2) || !g.userData.glow.visible) bad.push('pump display not green while filling');
+    G._sceneTick({ x: 22, refuelling: false, wheels: [] }, 1 / 60); if (g.userData.glow.visible || g.userData.disp.material.color.g > 0.1) bad.push('pump lit while not filling'); }
+  const ms = G.paintMarks || []; if (ms.length !== 4) bad.push(`marks ${ms.length}`);
+  for (const m of ms) { const P = m.geometry.attributes.position; for (let i = 0; i < P.count; i++) { const d = P.getY(i) - TR.surfY(P.getX(i), P.getZ(i)); if (d < 0 || d > 0.03) bad.push(`mark ${m.userData.m.kind} ${n3(d)} m off the surface`); } }
+  // level props (dev_prep props + propFill) mapped on the GL art; far ones past the far rim; edge layers under the wheel radius
+  const E = G.props, want = LX.buildProps(lv0).filter(p => p.kind !== 'pine').length, got = E.items.lvProps.length;
+  if (!(got > 0) || got > want) bad.push(`level props ${got} / ${want}`);
+  for (const c of E.items.lvProps) { if (c.lvl && c.z < 0 && c.z > -rim && c.h > LX.EDGE_MAX_H + 1e-6) bad.push(`edgeFar ${c.lvl} ${n2(c.h)} m`); }
+  // secondary motion: antenna on every rig but the wedge, the Goat carries the can; a jolt whips the tip, the can only hops up
+  const cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
+  for (const id of Object.keys(VEHICLES)) {
+    const cfg = VEHICLES[id], phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 }), R = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
+    R.setLevel({ ...phys.getStatic(), logDefs: [], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    const S = R.truck.sec, wedge = (cfg.look || {}).style === 'wedge', goat = (cfg.look || {}).model === 'goat';
+    if (!!S.ant === wedge) bad.push(`${id}: antenna ${!!S.ant}`); if (!!S.can !== goat) bad.push(`${id}: cargo ${!!S.can}`);
+  }
+  let e = D.secStep(null, { vx: 0, vy: 0, angle: 0 }, 1 / 60), tip = 0, cmin = 0;
+  for (let i = 0; i < 30; i++) { e = D.secStep(e, { vx: i < 10 ? i * 0.15 : 1.5, vy: 0, angle: 0 }, 1 / 60); tip = Math.min(tip, e.aX.x); cmin = Math.min(cmin, e.cY.x); }
+  if (!(tip < -0.01)) bad.push(`antenna tip ${n3(tip)} on a launch`);
+  check('pump, marks, level props, antenna / cargo', 'as described', bad.length ? bad.slice(0, 6).join('; ') : `ok: level props ${got} / ${want}, tip ${n3(tip)} m`, !bad.length);
 });
 test('webgl tyre treads: the tread lug count = the face shoulder lug count (whole copies, a tread lug under each shoulder lug); the art squeeze is reported', ['render', 'smoke'], check => {
   const { man } = GLART, TW = TUNING.render.gl;

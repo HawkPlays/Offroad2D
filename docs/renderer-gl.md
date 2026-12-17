@@ -11,7 +11,7 @@ The only game renderer. three.js r170 bundled at `engine/vendor/three.mjs` (mini
 
 ## Interface
 `setLevel`, `setVehicle`, `draw(frame)`, `setAtmosphere` (day / dusk / overcast / night, random if unknown), `setQuality` (tiers low / med / high + AUTO: renderer-gl-perf.md), `resize`, `clearFx`, `impact` (dust puff only), `setShowroom` (platform + backdrop, no swap dissolve), `quality`, `frameCap` (AUTO 30 fps last resort), `warmFrames`, `dpr`, `atmoName`, `kind = 'gl'`.
-No-ops: `showroomSwap`. Not drawn (they were canvas-only; WATCHLIST): per-wheel debug overlay, level `props` (hand-placed decor), generated flora, refuel pump, rock paint `marks`, showroom glass reflection. Water, signs, stage posts, finish + checkpoint flags, spotter, camera shake, wet look, fall clearance: renderer-gl-scene.md. Winch anchors + rope, rock polygons, bridges: renderer-gl-detail.md.
+No-ops: `showroomSwap`. Not drawn: per-wheel debug overlay, generated pines (WATCHLIST). Refuel pump, paint marks, level props, antenna / cargo, showroom glass reflection: renderer-gl-dress.md. Water, signs, stage posts, finish + checkpoint flags, spotter, camera shake, wet look, fall clearance: renderer-gl-scene.md. Winch anchors + rope, rock polygons, bridges: renderer-gl-detail.md.
 `static ATMOS` = the light presets (tool sweeps).
 `headless: true` (or no `document`): scene graph built + posed, no WebGLRenderer (node tests).
 

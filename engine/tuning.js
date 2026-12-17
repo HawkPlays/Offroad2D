@@ -92,6 +92,11 @@ export const TUNING = {
         // desat share toward the weathered grey-brown tint, like the stumps / logs); height m (stage / checkpoint), sink m; stage
         // number painted on (cream, worn: wear share of specks gone) at numY (share of the height from the top), size share of the width
         marker: { stageH: 1.5, cpH: 1.15, sink: 0.08, dark: 0.72, desat: 0.55, tint: '#76695a', paint: '#ddd3bd', numY: 0.27, numS: 0.72, wear: 0.1, scale: 4 } },
+      // gl-dress.js ports of the canvas-only dressing (renderer-gl-dress.md), weathered (no toy colours): pump, paint marks; lv = level props:
+      // far z past the drawn far rim, near z past the near rim, sink x height, rock radius x; reflect = showroom glass (alpha, RT scale, fade, dark, H m)
+      dress: { pump: { body: '#4f3d36', cap: '#7c776d', nozzle: '#5a4c34', off: '#1a1f1c', on: '#2c6e44', glow: '#3f9a5e', glowA: 0.1 }, pad: { w: 1.8, end: 1.0, d: 1.1 }, mark: { lift: 0.008, red: '#8c3a2e', white: '#bdb6a6' },
+        lv: { farZ: 0.3, nearZ: 0.08, sink: 0.08, stumpSink: 0.3, rockR: 0.6 },
+        reflect: { a: 0.3, res: 0.5, fade: 0.85, dark: 0.6, H: 3.2 } },
       water: { shallow: '#6e5a3a', deep: '#2c2216', foam: '#8a7a5c', deepD: 0.6, fadeD: 0.12, foamD: 0.07, shallowA: 0.5, deepA: 0.93, bank: 0.06, wetH: 0.12, wetA: 0.38, faceD: 0.35, faceTopA: 0.45, faceA: 0.94, nTile: 2.4, nStr: 0.06, swellL: 2.6, swellA: 0.16, rough: 0.55, env: 1.0, ford: 0.05, fordLook: 0.35, fordFade: 1.0, fordWet: 0.6, fordCol: '#5e4b32', dry: 25, splash: '#5e4c34',
         // gorge rivers (river pack): tile m of the primary / detail layers, flow m/s across the trail, sideways drift, normal strength,
         // detail share, crest / trough shade (+-), foam on the crests (height foam0..foam1, alpha), sky reflection, foam + body (murky
@@ -153,9 +158,9 @@ export const TUNING = {
       // (0: the lowShare core, still), dust = dust stirred by the truck's wake, mud = mud clump rate x, mudCap = no new clumps
       // while the dust pool holds this many particles (high = the pool size 600: unchanged). docs/renderer-gl.md "Graphics tiers".
       tiers: {
-        low: { dpr: 1, shadow: 0, env: 0, stoch: 0, detail: 0, wet: 0, river: 0, props: 0, dust: 0, mud: 0.4, mudCap: 90 },
-        med: { dpr: 1.5, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1, mud: 0.65, mudCap: 180 },
-        high: { dpr: 2, shadow: 1024, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1, mud: 1, mudCap: 600 },
+        low: { dpr: 1, shadow: 0, reflect: 0, env: 0, stoch: 0, detail: 0, wet: 0, river: 0, props: 0, dust: 0, mud: 0.4, mudCap: 90 },
+        med: { dpr: 1.5, shadow: 1024, reflect: 1, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1, mud: 0.65, mudCap: 180 },
+        high: { dpr: 2, shadow: 1024, reflect: 1, env: 1, stoch: 1, detail: 1, wet: 1, river: 1, props: 1, dust: 1, mud: 1, mudCap: 600 },
       },
       warmBatch: 4, warmSliceMs: 24,                    // loading-screen warm-up: objects per first-draw step; ms of CPU chunks before yielding a frame
       settle: { frames: 12, gapMs: 50, maxMs: 6000 },    // loading screen stays until this many showroom frames in a row came within gapMs

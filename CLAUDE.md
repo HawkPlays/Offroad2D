@@ -52,7 +52,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `vehicles.md`: trucks, truck JSON + `tuning` block, showroom.
 - `renderer-gl.md`: the WebGL renderer, FPS overlay, render-math, camera, pose, wheels. Read for any GL work.
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet, signs, flags, spotter, shake, falls.
-- `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
+- `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-dress.md`: pump, marks, level props, antenna, glass. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
 - `renderer-gl-detail.md`: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-goat.md`: Goat.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows.
 - `renderer.md`: overview, overlay2d.js (spotter data, showroom paint, ATMOS), camera framing, shared fx, spotter.
