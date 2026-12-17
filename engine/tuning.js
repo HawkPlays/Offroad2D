@@ -42,6 +42,9 @@ export const TUNING = {
       // rock strips (full-width rock logs): base lift over the rock tint, per-stone tone ± / warm-cool hue, contact AO (shade at the
       // drawn ground, fades within aoH m + 0.2 r), contact-shadow blob opacity + half width (x r)
       strip: { lift: 1.12, tone: 0.14, hue: 0.12, ao: 0.42, aoH: 0.12, blob: 0.5, blobW: 1.5 },
+      // step 6c relief patch meshes (renderer-gl _reliefMeshes): ground-level vertices sunk `sink` m, near-rim skirt depth, contact AO
+      // (ledges / roots; rocks use strip.ao) within aoH m + 0.2 x the patch height, ledge tone over the rock tint, root colour
+      relief: { sink: 0.004, skirt: 0.25, ao: 0.6, aoH: 0.05, ledgeLift: 1.06, rootCol: '#4a3626' },
       // level water (gl-scene waterMaterial): muddy brown, never blue / grey: shallow / deep albedo (darker with depth), full deep at
       // deepD m, shore foam band (m), alpha shallow (see-through: a submerged tyre shows) / deep, shallows fade to clear by fadeD m, far earth bank crest over the water (m),
       // wet ground band above the waterline (height m, alpha), near face: full dark by faceD m, alpha at its top / deep, fine ripples = normal map
@@ -508,6 +511,41 @@ export const TUNING = {
   //   rockV / rockCool  'impact' {kind 'rock'} when a tyre hits rock (surface / boulder) faster than rockV m/s (per wheel cooldown s)
   variance: { noiseAmp: 0.025, noiseWave: [1.6, 0.55], noiseZ: 0.8, noiseRes: 0.5, noiseFade: 0.4, muJitter: 0.05, muWave: 0.9,
     shakeRoll: 0, shakeFade: 0.8, bumpV: 1.0, bumpEvAt: 0.78, droopV: 0.25, rockV: 1.0, rockCool: 0.15 },
+
+  // -- step 6c relief (engine/relief.js; a level with a `seed`): bedded rocks + per-surface micro-relief, drawn = touched ----------
+  //   zMax      rock rows / boulder fields reach |z| <= zMax (past the rim: no way round on the berm)
+  //   zFade     ledges / roots fade out over ± zFade around the trail-top edge       tread   tyre shoulder left out of the tread lines (m)
+  //   surfMin   a tyre on a bedded rock higher than this grips as rock               minDx   closest two patch columns (m)
+  //   bellyMin  patches lower than this (ledges, roots) are not on the chassis belly lane (it never reaches them; their lane vertices are skipped there)
+  //   meshTol / meshMax  drawn mesh: a cell is split n x n (n <= meshMax) until its fan is within meshTol m of the bilinear surface
+  //   und       undulation: two octaves of value noise, wavelengths `wave` along x / `zWave` across (m), amplitudes per stock surface
+  //             [long, mid] (m, ±); eased to 0 between grades `grade`; tables every `step` m. Real unpaved roads (docs/relief.md):
+  //             washboard ~2 cm peak to peak at 0.3-1 m, IRI ~5 m/km fresh graded to > 20 worn; ours is the long-wave part only
+  //             (lane vertices are <= 0.5 m apart: washboard is too short for them)
+  //   micro     share of the 1-3 cm lane micro-noise (variance.noiseAmp) kept per surface (soft ground levels itself; default 1)
+  //   row       bedded rock row: columns every r / 5 clamped to dx, rows dz; stones `slot` m wide, `scale` x the old circle's height
+  //             (one keeps 1), shifted <= shift x r along x, width x `width`, crest leaning <= lean x r fore / aft, facets ± facet;
+  //             each stone is a dome across z, down to the ground at its sides, overlapping its neighbours by lap x its width
+  //   field     boulder field: grid dx (columns jittered ± jit) x dz; rock radius rad[0] + rad[1] x size, count from density /
+  //             (cover x area); rubble radius / height / count per m2; facet ± m x rough; faces <= slope[0] (slope[1] when size > tall:
+  //             the 45° rule) along x, zSlope across; fade m at the ends
+  //   ledge     rock: one per ~`per` m where |grade| <= grade: h high, face m long, back `run` m long (tail share tilted down), line
+  //             skewed <= skew (m per m of z) + jag; `down` share face the other way; lipShare are lips (lipH x lipW)
+  //   root      dirt: one per ~`per` m: ridge h high, half width w. skew / jag / wander are 0: a slanted line needs a lane vertex every
+  //             few cm over its whole band (15-24 columns: +30 % step cost while a rig stands on it); straight across = 4-6 columns,
+  //             the two lanes still meet different heights
+  relief: {
+    zMax: 2.95, zFade: 0.3, tread: 0.03, surfMin: 0.015, minDx: 0.035, bellyMin: 0.12, meshTol: 0.003, meshMax: 4,
+    und: { step: 0.5, wave: [4.6, 1.9], zWave: [2.6, 1.3], grade: [0.25, 0.55],
+      surf: { dirt: [0.022, 0.008], grassdirt: [0.024, 0.008], gravel: [0.014, 0.012], scree: [0.016, 0.014], rock: [0.008, 0.006], clay: [0.012, 0.003],
+        mud: [0.006, 0], sand: [0.016, 0.002], ford: [0.008, 0.004], ice: [0, 0], planks: [0, 0], logs: [0, 0], def: [0.01, 0.004] } },
+    micro: { mud: 0.5, sand: 0.4, clay: 0.7, ford: 0.6, ice: 0.3, planks: 0.3 },
+    row: { dx: [0.05, 0.08], dz: 0.1, slot: [0.45, 0.85], scale: [0.72, 1], shift: 0.25, width: [0.85, 1.15], lap: 1.05, lean: 0.22, facet: 0.08 },
+    field: { dx: 0.17, jit: 0.25, dz: 0.14, fade: 1.5, zFade: 0.3, rad: [0.25, 1.3], cover: 1.15, rubble: [0.1, 0.22], rubbleH: [0.04, 0.11], rubbleN: 1.2,
+      facet: 0.02, slope: [1.4, 0.95], tall: 0.34, zSlope: 1.4 },
+    ledge: { per: 7, grade: 0.35, h: [0.035, 0.08], run: [1.5, 4], tail: 0.7, face: 0.06, skew: 0, jag: 0, down: 0.3, lipShare: 0.3, lipH: [0.03, 0.05], lipW: [0.25, 0.5], dx: 0.09, dz: 0.3 },
+    root: { per: 16, grade: 0.35, h: [0.03, 0.055], w: [0.08, 0.14], skew: 0, wander: 0, dx: 0.06, dz: 0.3 },
+  },
 
   // -- level water (spec-00, level `water` [{x0, x1, y}]; vehicle.js _water) -------------------------------------------------
   //   grip      per-wheel grip x (1 − grip · d / 2r), d = immersion clamp(y − (hub − r), 0, 2r)

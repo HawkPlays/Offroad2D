@@ -61,4 +61,5 @@
 ## Builds
 - `playtest` branch = main + `tools/make-playtest.sh` (no DEBUG, no 2D camera, dev folders stripped).
 - Native wrapper hooks: `window.OffroadNativeHaptics`, `window.OffroadNativeAudio.createContext()`, `createAudio({context})` injection.
+- Dev levels: `engine/manifest.js` `DEV_BUILD` (true = debug / playtest build) + `DEV_LEVELS` (`dev_rocks`, `dev_prep`); glue `withDevLevels(manifest)` appends them to the level list; the HUD DEBUG option starts on from the same flag. Release: set `DEV_BUILD` false (`?level=<id>` still loads them).
 - Loading screen (every app start): `engine/loading.js` (classic script, canvas-painted, `window.o2dLoad` set / done) shows before the modules load; `index.html warmUp()` works behind it: art decoded + uploaded, the selected level (key = id: kept / parked for PLAY, renderer-gl-perf.md "Prewarm, warm frames, kept scenes, loads") + every rig built and drawn once offscreen, the AUTO GPU benchmark (first launch per device), samples decoded, showroom ready. Each part may fail or time out (art 12 s, samples 6 s) and the game still opens.

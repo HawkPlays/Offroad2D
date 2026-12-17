@@ -28,3 +28,17 @@ export function mergeManifest(primary) {
   };
   return { ...f, ...p, levels: list(p.levels, f.levels), vehicles: list(p.vehicles, f.vehicles) };
 }
+
+/** Playtest / debug build switch: true = the dev levels below are in the level list and the HUD DEBUG option starts on.
+ *  Set false for a release build (the dev levels still load by `?level=<id>`). */
+export const DEV_BUILD = true;
+/** Dev levels (not in content.json; shipped in levels/): appended to the level list in debug builds only (withDevLevels). */
+export const DEV_LEVELS = [
+  { id: 'dev_rocks', file: 'levels/dev_rocks.json', name: 'DEV Rocks', difficulty: 'Dev', blurb: 'Boulders + relief', dev: true },
+  { id: 'dev_prep', file: 'levels/dev_prep.json', name: 'DEV Prep', difficulty: 'Dev', blurb: 'Locks, ford, rough', dev: true },
+];
+/** Manifest + the dev levels (debug builds; `dev` = DEV_BUILD by default). The input is not changed. */
+export function withDevLevels(manifest, dev = DEV_BUILD) {
+  if (!dev) return manifest;
+  return { ...manifest, levels: [...manifest.levels, ...DEV_LEVELS.filter(d => !manifest.levels.some(l => l.id === d.id)).map(d => ({ ...d }))] };
+}

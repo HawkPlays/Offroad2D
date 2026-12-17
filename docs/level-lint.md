@@ -12,6 +12,7 @@ Every STATIC content rule lives here (no physics, no DOM, ~0.3 s for all levels)
 - `section-kit` (tutorial levels only): every section has ≥ 1 `checkpoints` entry and ≥ 1 `signs` entry inside it.
 - `flats`: a bare flat (slope < 3 %) longer than `flat.maxBareM` (6 m) past the spawn pad needs `rough`; refuel zones, checkpoints (± 3 m) and bridge spans are exempt.
 - `rough`: x0 < x1, amp 0.02–0.30, wave 0.4–3, style wave | lumps | roots | potholes.
+- `relief`: an integer `seed`; `relief` = false or stretches with amount 0–2, ledges / roots 0–3; `fields`: kind boulders, ≥ 3 m long, density 0–1, size 0.1–0.55, rough 0–1, z0 < z1, ≥ 2.5 m clear of a bridge, not over water or `rough` (relief.md).
 - `bridge-wood`: every bridge names its plank pack `wood: 'brown' | 'grey'` (GL deck + approach slabs, visual only).
 - `wood`: a log's `wood` (GL bark variant, visual only) is 'a' or 'b' and only on wood logs (not rock).
 - `kit`: split lanes (zones side L and R), ≥ 3 embedded rocks, ≥ 2 off-camber zones. `line-choice` (non-tutorial): ≥ 3 walls in both lanes, ≥ 3 kinds of line choice.

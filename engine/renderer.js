@@ -8,6 +8,7 @@ import { glowSprite, fanSprite, throwSprite } from './lights.js';
 import { TUNING } from './tuning.js';
 import { str } from './strings.js';
 import { roughAt } from './rough.js';
+import { reliefAt } from './relief.js';
 import { buildProps, PROP_KINDS } from './levelx.js';
 import { springStep, omegaForLag, squashTarget, createBodyFx, sootOf, lampLevel, lampRate } from './fx.js';
 import { Terrain, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, gorgeRivers } from './render-math.js';
@@ -338,6 +339,7 @@ export class Renderer {
     this.cps = [];
     const TR = this.terrain = new Terrain(level);                    // shared drawn-terrain math (render-math.js)
     this.rough = TR.rough;                                           // spec-00 rough zones (rough.js), built by physics
+    this.relief = TR.relief; TR.patchNode = true;                    // step 6c relief: this renderer draws the patches as part of its ground slabs (ground colour, its own depth rows)
     this.water = (level.water || []).map(q => ({ ...q }));          // spec-00 level water bands {x0, x1, y}
     this.props = buildProps(level);                                   // spec-00 decorative props (visual only), sorted by x
     for (const p of this.props) this._propInit(p);
@@ -1840,7 +1842,7 @@ export class Renderer {
     const T = this.trail, Z = this.dyZones, b = g.base, d = g.d, R = this.rough;
     for (let i = g.i0; i <= g.i1; i++) {
       const p = b[i];
-      out[i] = p[1] + laneOffset(T, Z, p[0], p[1], z) - (d ? rutAt(T, d, i, z) : 0) + (R ? roughAt(R, p[0], z) : 0);
+      out[i] = p[1] + laneOffset(T, Z, p[0], p[1], z) - (d ? rutAt(T, d, i, z) : 0) + (R ? roughAt(R, p[0], z) : 0) + (this.relief ? reliefAt(this.relief, p[0], z) : 0);
     }
     return out;
   }

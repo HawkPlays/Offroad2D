@@ -4,7 +4,7 @@
 import { TRAIL, zoneAtZ } from './trail.js';
 import { throwSprite, glowSprite } from './lights.js';
 
-export const SPOT = { span: 9.6, lead: 1.1, leadRate: 2.5, margin: 0.55, follow: 3, near: 4.5, past: 2.2, edge: 0.45, speed: 5, wall: 0.25, bigLog: 0.45, drop: 0.45, fadeIn: 4, fadeOut: 1.8 };
+export const SPOT = { span: 9.6, lead: 1.1, leadRate: 2.5, margin: 0.55, follow: 3, near: 4.5, past: 2.2, edge: 0.45, speed: 5, wall: 0.25, bigLog: 0.45, rocks: 0.2, drop: 0.45, fadeIn: 4, fadeOut: 1.8 };
 export const SPOT_MODES = ['auto', 'on', 'off'];
 
 /** Steering-critical hazards of a level, sorted by x: [{x0, x1, kind}]. Partial-width logs / boulders (side walls), big
@@ -21,6 +21,8 @@ export function spotHazards(level) {
     if (part && (z.dy || 0) >= SPOT.wall && Number.isFinite(z.x0) && Number.isFinite(z.x1)) out.push({ x0: z.x0, x1: z.x1, kind: 'shelf' });
   }
   for (const b of level.bridges || []) out.push({ x0: Math.min(b.from[0], b.to[0]) - 0.5, x1: Math.max(b.from[0], b.to[0]) + 0.5, kind: 'bridge' });
+  // boulder fields (step 6c relief patches with rocks >= SPOT.rocks m): the line through them is the driver's call
+  for (const P of (level.relief && level.relief.patches) || []) if (P.kind === 'field' && P.hmax >= SPOT.rocks) out.push({ x0: P.x0, x1: P.x1, kind: 'rocks' });
   for (const g of level.ground || []) {
     const p = g.points || g.base || [];
     for (let i = 0; i + 1 < p.length; i++) {
@@ -51,7 +53,7 @@ const isRock = n => /rock|stone|boulder/.test(n || ''), isWet = n => /mud|bog|cl
 export class Spotter {
   constructor() { this.a = 0; this.haz = []; this.level = null; }
 
-  setLevel(level) { this.level = level; this.haz = level ? spotHazards(level) : []; this.a = 0; this.zc = null; }
+  setLevel(level) { this.level = level; this.haz = level ? spotHazards(level) : []; this.a = 0; this.zc = null; this._relImg = null; }
 
   /** r = Renderer (ctx, dpr, ground, colors, box, shape, atmo, _lampK, puddles, rivers, _surfColor, groundY); box = CSS px
    *  {x, y, w, h}; mode auto | on | off. */
@@ -86,6 +88,7 @@ export class Spotter {
     this._zones(r, ctx, x0, x1, edge);
     this._puddles(r, ctx, x0, x1);
     this._bridges(r, ctx, dyn, x0, x1, zf);
+    this._relief(r, ctx, x0, x1, edge + T.bermW * 0.5);
     this._logs(r, ctx, dyn, x0, x1, edge + T.bermW * 0.5);
     this._truck(r, ctx, v, this._wedge(v, dt));
     // lighting: the scene's tint, then the truck's headlight cones (night) and a soft edge vignette
@@ -250,6 +253,29 @@ export class Spotter {
     for (const b of bs) { const a = Math.min(b.from[0], b.to[0]), c = Math.max(b.from[0], b.to[0]);
       if (c < x0 || a > x1) continue;
       for (const z of [-hw - 0.08, hw + 0.08]) { ctx.beginPath(); ctx.moveTo(a, z); ctx.quadraticCurveTo((a + c) / 2, z + 0.06 * Math.sign(z), c, z); ctx.stroke(); } }
+  }
+
+  /** Bedded rocks (step 6c relief patches: rock rows, boulder fields) as a height-shaded plan: one small image per patch (a pixel
+   *  per grid cell: brighter = taller, lit from the left, clear where there is no rock), built once and stretched over the patch. */
+  _relief(r, ctx, x0, x1, LW) {
+    const RL = r.level && r.level.relief; if (!RL || typeof document === 'undefined') return;
+    const C = this._relImg || (this._relImg = new Map());
+    for (const P of RL.patches) {
+      if (!P.surface || P.x1 < x0 - 0.5 || P.x0 > x1 + 0.5) continue;
+      let im = C.get(P);
+      if (!im) {
+        im = document.createElement('canvas'); im.width = P.nx; im.height = P.nz;
+        const g = im.getContext('2d'), D = g.createImageData(P.nx, P.nz), col = r._surfColor('rock'), cr = parseInt(col.slice(1, 3), 16), cg = parseInt(col.slice(3, 5), 16), cb = parseInt(col.slice(5, 7), 16);
+        for (let a = 0; a < P.nx; a++) for (let b = 0; b < P.nz; b++) {
+          const h = P.H[a * P.nz + b], hl = P.H[Math.max(0, a - 1) * P.nz + b], o = 4 * (b * P.nx + a);
+          const k = Math.min(1.45, Math.max(0.45, 0.7 + 0.5 * h / Math.max(0.1, P.hmax) + 1.6 * (h - hl)));
+          D.data[o] = Math.min(255, cr * k); D.data[o + 1] = Math.min(255, cg * k); D.data[o + 2] = Math.min(255, cb * k); D.data[o + 3] = 255 * Math.min(1, Math.max(0, (h - 0.02) / 0.04));
+        }
+        g.putImageData(D, 0, 0); C.set(P, im);
+      }
+      const ja = Math.max(0, (-LW - P.z0) / P.dz), jb = Math.min(P.nz, (LW - P.z0) / P.dz);
+      if (jb > ja) ctx.drawImage(im, 0, ja, P.nx, jb - ja, P.x0, P.z0 + ja * P.dz, P.x1 - P.x0, (jb - ja) * P.dz);
+    }
   }
 
   _logs(r, ctx, dyn, x0, x1, LW) {                                  // boulders (chunk clusters) and trunks, soft drop shadows

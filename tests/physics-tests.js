@@ -1393,6 +1393,7 @@ test('lint: every rule fires on a bad fixture (and the clean level passes)', ['c
   mut('section-len', lv => { lv.stages[2].x = lv.stages[1].x + 10; });
   mut('flats', lv => { lv.ground = [{ surface: 'rock', points: [[-200, 0], [lv.finish.x + 50, 0]] }]; lv.rough = []; lv.bridges = []; lv.checkpoints = []; });
   mut('rough', lv => { lv.rough = [{ x0: 20, x1: 30, amp: 0.9, style: 'lumps' }]; });
+  mut('relief', lv => { lv.fields = [{ x0: 20, x1: 30, size: 0.9 }]; });
   mut('kit', lv => { lv.zones = []; });
   mut('line-choice', lv => { lv.logs = []; lv.zones = []; });
   mut('faces', lv => { lv.zones.push({ x0: 120, x1: 130, dy: 1.0, surface: lv.zones[0].surface }); });
@@ -1419,13 +1420,14 @@ test('lint: every rule fires on a bad fixture (and the clean level passes)', ['c
 // A policy run RECORDS the controls every base step; two replays of that stream (same level, same rig) must end bit-identical
 // in position, fuel, damage, time and the whole body / rut hash. Math.random and Date.now throw while the sim steps.
 const DEV_DET = await loadJSON('../levels/dev_prep.json');
+const DEV_ROCKS_DET = await loadJSON('../levels/dev_rocks.json');
 test('determinism: a recorded input stream replayed twice ends in the identical state (position, fuel, damage, time) on a level with rough + water + ruts', ['determinism', 'smoke'], check => {
   const CK = ['throttle', 'brake', 'reverse', 'fourWD', 'lockF', 'lockR', 'low', 'range', 'winch', 'steer', 'ignition'];
   const scale = isNode && process.env.O2D_DET_SECS ? +process.env.O2D_DET_SECS / 10 : 1;   // dev: O2D_DET_SECS = seconds of the longer runs
   const fp = (phys, car) => { const s = car.getState(); return { hash: phys.hash(), t: phys.time, steps: phys.stepCount, x: s.x, y: s.y, z: s.z, angle: s.angle, fuel: s.fuel, hc: JSON.stringify(car.hc), shock: s.hardcore.shock.join() }; };
   const diff0 = (X, Y) => Object.keys(X).filter(k => X[k] !== Y[k]).join(','), diff = diff0;
   const trapped = fn => { const R = Math.random, D = Date.now; Math.random = () => { throw new Error('Math.random in the sim'); }; Date.now = () => { throw new Error('Date.now in the sim'); }; try { return fn(); } finally { Math.random = R; Date.now = D; } };
-  for (const [name, lv, cfg, x0, secs] of [['level02 spawn + Jeep', LEVELS.level02, VEHICLES.crawler01, null, 8], ['dev_prep ford x 51 + Buggy', DEV_DET, VEHICLES.crawler03, 51, 10], ['dev_prep rough x 122 + Hippo', DEV_DET, VEHICLES.crawler02, 122, 8]]) {
+  for (const [name, lv, cfg, x0, secs] of [['level02 spawn + Jeep', LEVELS.level02, VEHICLES.crawler01, null, 8], ['dev_prep ford x 51 + Buggy', DEV_DET, VEHICLES.crawler03, 51, 10], ['dev_prep rough x 122 + Hippo', DEV_DET, VEHICLES.crawler02, 122, 8], ['dev_rocks boulder field x 24 + Frog', DEV_ROCKS_DET, VEHICLES.crawler03, 23.5, 8]]) {
     const spawn = x0 == null ? lv.spawn : { x: x0, y: LX.groundYOf(lv, x0) + 0.6, angle: 0 }, n = Math.round(secs * scale * SPS), rec = [];
     // record: steering line planner, gas pulsed, gears cycling, 4WD + lockers on, winch pulses, a full-gas burst, a key re-crank
     const { phys, car } = make(lv, spawn, cfg), c = car.controls, line = linePlanner(lv, car);
@@ -2466,6 +2468,208 @@ test('gas-off holds: key start holds until the first gas (L- / L / L+, flat); fl
 });
 
 // ---- 13b. rough kind 'potholes' preset -------------------------------------------------------------------------------------
+// ---- step 6c: bedded rocks + terrain relief (engine/relief.js; docs/relief.md, docs/tests-x1.md) ---------------------------
+const DEV_ROCKS = await loadJSON('../levels/dev_rocks.json'), REL = await import('../engine/relief.js'), TR = TRAILMOD;
+const REST_R = 0.4;                                                             // resting-tyre measure: a wheel smaller than any rig's (0.46 m)
+const RELIEF_MM = 5, RELIEF_REST_MM = 10;                                      // hard limit: drawn mesh vs collider (was up to 60 mm: -7 % / +2 % of r)
+/** Height of a reliefMesh at (x, z) by its own triangles (bucketed by patch column); -1 = no triangle there (flat ground: 0). */
+function meshHeightFn(P, M) {
+  const B = Array.from({ length: P.nx }, () => []), col = x => { let i = 0, hi = P.nx - 1; while (hi - i > 1) { const m = (i + hi) >> 1; if (P.xs[m] <= x) i = m; else hi = m; } return i; };
+  for (let t = 0; t < M.idx.length; t += 3) { const a = M.idx[t], b = M.idx[t + 1], c = M.idx[t + 2]; B[col((M.x[a] + M.x[b] + M.x[c]) / 3)].push(t); }
+  return (x, z) => {
+    const c0 = col(x);                                                 // (the mesh is float32: a point on a column line may fall a hair into the next column)
+    for (let q = Math.max(0, c0 - 1); q <= Math.min(P.nx - 1, c0 + 1); q++) for (const t of B[q]) {
+      const a = M.idx[t], b = M.idx[t + 1], c = M.idx[t + 2], x1 = M.x[a], z1 = M.z[a], x2 = M.x[b], z2 = M.z[b], x3 = M.x[c], z3 = M.z[c];
+      const d = (z2 - z3) * (x1 - x3) + (x3 - x2) * (z1 - z3); if (Math.abs(d) < 1e-12) continue;
+      const u = ((z2 - z3) * (x - x3) + (x3 - x2) * (z - z3)) / d, v = ((z3 - z1) * (x - x3) + (x1 - x3) * (z - z3)) / d, w = 1 - u - v;
+      if (u >= -1e-3 && v >= -1e-3 && w >= -1e-3) return u * M.h[a] + v * M.h[b] + w * M.h[c];
+    }
+    return -1;
+  };
+}
+/** Drawn height of the GL relief meshes at (x, z): the highest triangle of RendererGL.reliefObjs over that point (world y, the
+ *  real vertex buffers; -Infinity = no relief mesh there). Triangles are bucketed on a 0.1 m (x, z) grid. */
+function drawnReliefFn(G) {
+  const cell = 0.1, B = new Map();
+  for (const o of G.reliefObjs || []) {
+    const P = o.geometry.attributes.position.array, I = o.geometry.index.array;
+    for (let t = 0; t < I.length; t += 3) {
+      const a = 3 * I[t], b = 3 * I[t + 1], c = 3 * I[t + 2], T = [P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2], P[c], P[c + 1], P[c + 2], 0];
+      T[9] = (T[5] - T[8]) * (T[0] - T[6]) + (T[6] - T[3]) * (T[2] - T[8]); if (Math.abs(T[9]) < 1e-9) continue;   // edge-on in plan
+      const r0 = Math.floor(Math.min(T[2], T[5], T[8]) / cell), r1 = Math.floor(Math.max(T[2], T[5], T[8]) / cell);
+      for (let q = Math.floor(Math.min(T[0], T[3], T[6]) / cell), q1 = Math.floor(Math.max(T[0], T[3], T[6]) / cell); q <= q1; q++) for (let r = r0; r <= r1; r++) { const k = q * 512 + r + 256; let L = B.get(k); if (!L) B.set(k, L = []); L.push(T); }
+    }
+  }
+  return (x, z) => {
+    const L = B.get(Math.floor(x / cell) * 512 + Math.floor(z / cell) + 256); let y = -Infinity; if (!L) return y;
+    for (const T of L) {
+      const u = ((T[5] - T[8]) * (x - T[6]) + (T[6] - T[3]) * (z - T[8])) / T[9], v = ((T[8] - T[2]) * (x - T[6]) + (T[0] - T[6]) * (z - T[8])) / T[9], w = 1 - u - v;
+      if (u >= -1e-3 && v >= -1e-3 && w >= -1e-3) y = Math.max(y, u * T[1] + v * T[4] + w * T[7]);   // (float32 mesh: loose edge tolerance)
+    }
+    return y;
+  };
+}
+test('relief: mesh = physics: every patch of every seeded level (rock rows, boulder fields, ledges, roots): the drawn mesh lies within 5 mm of the tyre lane collider under the tread; no seed = no relief', ['terrain', 'smoke'], check => {
+  const T = TR.TRAIL, rim = T.rim ?? 2.85, rows = [];
+  for (const [id, lv] of [...Object.entries(LEVELS), ['dev_rocks', DEV_ROCKS]]) {
+    const A = new PhysicsWorld(lv), B = new PhysicsWorld(lv), R = A.relief;
+    if (!check(`${id}: has a seed and relief patches; bedded rock rows have no body`, !!R && R.patches.length > 0 && A.logs.length === (lv.logs || []).filter(l => !REL.isBedded(l)).length, R ? `${R.patches.length} patches, ${A.logs.length} log bodies of ${(lv.logs || []).length}` : 'no relief')) continue;
+    for (const P of B.relief.patches) P.H.fill(0);                    // B: the same lane vertices, no patch height
+    let eMesh = 0, eLine = 0, sink = 0, float = 0, sumF = 0, nF = 0, n5 = 0, nS = 0, hTop = 0, tris = 0, eDecl = 0, restHi = 0, restLo = 0, nR = 0;
+    // lanes: a narrow tyre (its centre line alone: the shape itself) + a 0.3 m tyre (rides the highest of its tread lines), 4 depths each
+    const W = 0.3, e = W / 2 - TUNING.relief.tread, WN = 2 * TUNING.relief.tread, zs = [-2.3, -0.37, 0.21, 0.8], ws = [WN, WN, WN, WN, W, W, W, W];
+    const LA = ws.map((w, k) => A.addLane(zs[k % 4], w)), LB = ws.map((w, k) => B.addLane(zs[k % 4], w));
+    for (const P of R.patches) {
+      const M = REL.reliefMesh(P, rim), mh = meshHeightFn(P, M); tris += M.idx.length / 3; eDecl = Math.max(eDecl, P.err); hTop = Math.max(hTop, P.hmax);
+      // (1) mesh vs the bilinear surface, on a jittered lattice over the patch
+      for (let a = 0; a < P.nx - 1; a++) for (let k = 0; k < 6; k++) {
+        const x = P.xs[a] + (P.xs[a + 1] - P.xs[a]) * TR.valueNoise(a * 3.1 + k, 7.7) * 0.49 + (P.xs[a + 1] - P.xs[a]) * 0.5, z = (rim - 0.01) * TR.valueNoise(a * 1.7 + 3, k * 5.3 + 1);
+        const m = mh(x, z), h = REL.reliefAt(R, x, z); eMesh = Math.max(eMesh, Math.abs((m < 0 ? 0 : m) - h)); nS++;
+      }
+      // (2) the lane colliders (tyre 0.3 m wide at 7 depths) vs the mesh under the tread lines, along every lane edge in the patch
+      ws.forEach((w, zi) => {
+        const z = zs[zi % 4], lines = w === W ? [-e, -e / 2, 0, e / 2, e] : [0], pts = [];
+        for (let r = 0; r < LA[zi].chains.length; r++) {
+          const ca = LA[zi].chains[r], cb = LB[zi].chains[r]; if (!ca) continue;
+          const Va = ca.shape.m_vertices, Vb = cb.shape.m_vertices;
+          for (let i = 0; i < ca.x.length - 1; i++) {
+            if (ca.x[i + 1] <= P.x0 || ca.x[i] >= P.x1) continue;
+            if (w === W) pts.push([ca.x[i], Va[i].y - Vb[i].y, ca.x[i + 1], Va[i + 1].y - Vb[i + 1].y]);
+            for (let k = 0; k <= 4; k++) {
+              const t = k / 4, x = ca.x[i] + (ca.x[i + 1] - ca.x[i]) * t, ph = (Va[i].y - Vb[i].y) * (1 - t) + (Va[i + 1].y - Vb[i + 1].y) * t;
+              let m = 0; for (const d of lines) { const v = mh(Math.min(P.x1, Math.max(P.x0, x)), z + d); if (v > m) m = v; }
+              const d = ph - m; nS++;
+              if (w !== W) eLine = Math.max(eLine, Math.abs(d)); else { sink = Math.max(sink, -d); float = Math.max(float, d); sumF += Math.abs(d); nF++; if (Math.abs(d) > RELIEF_MM / 1000) n5++; }
+            }
+          }
+        }
+        // (3) where a tyre RESTS: a wheel of radius REST_R (smaller than any rig's) lowered onto the lane collider and onto the drawn
+        // mesh under its tread lines, every 2 cm along the patch: its hub height differs by what a player could see (a notch between
+        // two stones narrower than the tyre can reach is in neither)
+        if (w !== W || !pts.length) return;
+        const h = 0.005, xa = P.x0 - REST_R, n = Math.ceil((P.x1 - P.x0 + 2 * REST_R) / h) + 1, C = new Float64Array(n), Mh = new Float64Array(n);
+        for (const [x0, y0, x1, y1] of pts) for (let k = Math.max(0, Math.ceil((x0 - xa) / h)), k1 = Math.min(n - 1, Math.floor((x1 - xa) / h)); k <= k1; k++) { const x = xa + k * h; C[k] = y0 + (y1 - y0) * (x1 > x0 ? (x - x0) / (x1 - x0) : 0); }
+        for (let k = 0; k < n; k++) { const x = xa + k * h; if (x < P.x0 || x > P.x1) continue; let m = 0; for (const d of lines) { const v = mh(x, z + d); if (v > m) m = v; } Mh[k] = m; }
+        const kr = Math.floor(REST_R / h);
+        for (let k = kr; k < n - kr; k += 4) {
+          let hc = -Infinity, hm = -Infinity;
+          for (let q = -kr; q <= kr; q++) { const s = Math.sqrt(REST_R * REST_R - q * h * q * h), a = C[k + q] + s, b = Mh[k + q] + s; if (a > hc) hc = a; if (b > hm) hm = b; }
+          restHi = Math.max(restHi, hc - hm); restLo = Math.max(restLo, hm - hc); nR++;
+        }
+      });
+    }
+    rows.push(`${id}: ${R.patches.length} patches (${['row', 'field', 'ledge', 'lip', 'root'].map(k => `${R.patches.filter(P => P.kind === k).length} ${k}`).join(', ')}), tallest ${n2(hTop)} m, ${tris} triangles; mesh vs surface ${n2(eMesh * 1000)} mm (declared ${n2(eDecl * 1000)}); lane collider vs mesh: centre line ${n2(eLine * 1000)} mm; 0.3 m tread: sinks ${n2(sink * 1000)} mm, a ${REST_R} m wheel rests ${n2(restHi * 1000)} mm high / ${n2(restLo * 1000)} mm low at most, the collider spans notches up to ${n2(float * 1000)} mm above their floor (mean ${n2(sumF / Math.max(1, nF) * 1000)} mm, ${n2(100 * n5 / Math.max(1, nF))} % of samples past ${RELIEF_MM} mm), ${nS} samples`);
+    check(`${id}: drawn mesh within ${RELIEF_MM} mm of the patch surface everywhere (and within its declared error)`, eMesh <= RELIEF_MM / 1000 && eMesh <= eDecl + 1e-4 && eDecl <= RELIEF_MM / 1000, `${n2(eMesh * 1000)} mm, declared ${n2(eDecl * 1000)} mm`);
+    check(`${id}: lane collider on a tyre's centre line within ${RELIEF_MM} mm of the drawn mesh (4 depths, every lane edge)`, eLine <= RELIEF_MM / 1000, `${n2(eLine * 1000)} mm`);
+    // (between two lane vertices the collider is the straight line between two highest-of-5 heights: over a notch between two
+    // stones it can lie well above the notch floor -- a place no tyre reaches. What counts is where the tyre rests: (3))
+    check(`${id}: a 0.3 m tyre never sinks more than ${RELIEF_MM} mm into the drawn rock under its tread; a wheel of radius ${REST_R} m rests within ${RELIEF_REST_MM} mm of where the drawn rock holds it`, sink <= RELIEF_MM / 1000 && nR > 100 && restHi <= RELIEF_REST_MM / 1000 && restLo <= RELIEF_REST_MM / 1000, `sink ${n2(sink * 1000)} mm; rests up to ${n2(restHi * 1000)} mm high / ${n2(restLo * 1000)} mm low (${nR} hub positions); over a notch the collider is up to ${n2(float * 1000)} mm above its floor, mean ${n2(sumF / Math.max(1, nF) * 1000)} mm`);
+  }
+  // opt-in: a level without a seed has no relief and keeps every rock log as a body
+  const { seed, ...bare } = LEVELS.level03, U = new PhysicsWorld(bare);
+  check('no seed: no relief, every log is a body, lane noise = the plain micro-noise', U.relief === null && U.logs.length === (bare.logs || []).length && U._noiseAt(31.3, 0.4, 0.15) === TR.edgeNoise(TR.TRAIL, 31.3, 0.4), `${U.logs.length} bodies`);
+  // same seed = the same shapes; another seed = other shapes
+  const sig = lv => { const R = new PhysicsWorld(lv).relief; let h = 0; for (const P of R.patches) for (let k = 0; k < P.H.length; k++) h = (Math.imul(h, 31) + Math.round(P.H[k] * 1e6)) | 0; for (const v of R.und.a1) h = (Math.imul(h, 31) + Math.round(v * 1e7)) | 0; return h; };
+  check('same level + seed = identical relief tables; another seed = other shapes', sig(DEV_ROCKS) === sig(JSON.parse(JSON.stringify(DEV_ROCKS))) && sig(DEV_ROCKS) !== sig({ ...DEV_ROCKS, seed: DEV_ROCKS.seed + 1 }));
+  check.report('relief patches', rows.join(' | '));
+});
+
+/** Fixture: flat (or sloped) ground with relief + one or more boulder fields; spawn before the first field. */
+const reliefLevel = (fields, extra = {}, surface = 'dirt') => ({ ground: [{ surface, points: [[-40, 0], [160, 0]] }], seed: 6300, fields, spawn: { x: 2, y: 0 }, ...extra });
+/** Drive a rig through x0..x1 on a held line z (gas `gas`, speed cap v): -> { ok, t, roll, minLoad, liftT, art, trace } */
+function reliefDrive(lv, cfg, { z = 0, x1, gas = 0.6, v = 1.3, lock = true, range = 'L-', secs = 90, air = 0 } = {}) {
+  capGuard(secs + 60);                                               // a stuck run drives its whole time: the default 60 s of wall clock is too tight on a loaded phone (--jobs 3)
+  const { phys, car } = make(lv, lv.spawn, cfg), c = car.controls;
+  if (z) { car.z = z; car._lateralSync(); }
+  if (air) { car.setAir(air); c.air = air; }                          // tyre pressure preset (1 trail, 2 crawl), set at once
+  run(phys, 0.8); shiftTo(car, range); Object.assign(c, { range, fourWD: true, lockF: lock, lockR: lock });
+  const o = { ok: false, t: 0, roll: 0, minLoad: 9, liftT: 0, art: 0, trace: [], trace1: [], rollT: [], slip: 0, n: 0 }, T = cfg.axles[0].suspension.travel;
+  run(phys, secs, () => {
+    const s = car.getState(); c.throttle = s.speed > v ? 0 : gas;
+    if (s.x < lv.fields[0].x0 - 2) return;
+    o.n++; o.roll = Math.max(o.roll, Math.abs(s.bodyRoll || 0) * 180 / Math.PI);
+    const ld = s.wheels.map(w => w.load / car.weight), m = Math.min(...ld); o.minLoad = Math.min(o.minLoad, m); if (m < 0.01) o.liftT += FIXED_DT;
+    for (let a = 0; a < car.wheels.length; a += 2) o.art = Math.max(o.art, Math.abs(car.wheels[a].comp - car.wheels[a + 1].comp) / T);
+    for (const w of s.wheels) if (w.grounded && Math.abs(w.lam) > 0.3) { o.slip += FIXED_DT / 4; }
+    if (o.n % 6 === 0) { o.trace.push(s.wheels[0].y - LX.groundYOf(lv, s.wheels[0].x)); o.trace1.push(s.wheels[1].y - LX.groundYOf(lv, s.wheels[1].x)); o.rollT.push((s.bodyRoll || 0) * 180 / Math.PI); }
+    if (s.x > x1) { o.ok = true; o.t = o.n * FIXED_DT; o.z = s.z; return false; }
+  });
+  return o;
+}
+const CROSS = [{ x0: 12, x1: 21, kind: 'boulders', density: 0.7, size: 0.34, rough: 0.5, z1: -0.1 }, { x0: 17, x1: 26, kind: 'boulders', density: 0.7, size: 0.34, rough: 0.5, z0: 0.1 }];
+test('x1 relief articulation: a cross-axle boulder section (staggered half-width fields, rocks <= 0.34 m): every rig crawls it in L- with lockers; the body rolls, the axles cross up and a wheel unloads; on 7° mud the lockers decide it (open diffs spin and stop)', ['suspension', 'full'], check => {
+  const rows = [], all = [], t7 = Math.tan(7 * Math.PI / 180), mud = { ...reliefLevel(CROSS), ground: [{ surface: 'mud', points: [[-40, 0], [8, 0], [160, 152 * t7]] }] };
+  for (const id of X1R) {
+    const cfg = VEHICLES[id], lv = reliefLevel(CROSS), a = reliefDrive(lv, cfg, { x1: 30 }), M = { x1: 30, gas: 0.45, v: 1.0, secs: 80 };
+    const m1 = reliefDrive(mud, cfg, M), m0 = reliefDrive(mud, cfg, { ...M, lock: false }), mA = reliefDrive(mud, cfg, { ...M, lock: false, air: 2 }), f = r => (r.ok ? n2(r.t) + ' s' : 'stuck') + ` (spin ${n2(r.slip)} s)`;
+    rows.push(`${id}: dirt, locked ${a.ok ? n2(a.t) + ' s' : 'STUCK'}, roll ${n2(a.roll)}°, axle cross-up ${n2(a.art)} x travel, least wheel load ${n2(a.minLoad * 100)} % (lifted ${n2(a.liftT)} s); 7° mud: locked ${f(m1)}, open ${f(m0)}, open + crawl pressure ${f(mA)}`);
+    check(`${id}: crawls the cross-axle section (L-, 4WD, lockers, gas 0.6)`, a.ok, `${n2(a.t)} s`);
+    check(`${id}: the body rolls 5..30° (twist is visible, no rollover)`, a.roll >= 5 && a.roll <= 30, `${n2(a.roll)}°`);
+    check(`${id}: an axle crosses up >= 0.3 x its travel (left vs right wheel)`, a.art >= 0.3, `${n2(a.art)}`);
+    check(`${id}: a wheel unloads below 5 % of the rig's weight (wheel lift)`, a.minLoad < 0.05, `${n2(a.minLoad * 100)} %`);
+    check(`${id}: 7° mud: with lockers it crawls the section`, m1.ok, f(m1));
+    check(`${id}: 7° mud: open diffs are never the better choice (not faster by > 0.5 s, no less wheelspin)`, !m0.ok || (m0.t >= m1.t - 0.5 && m0.slip >= m1.slip - 0.05), `open ${f(m0)} vs locked ${f(m1)}`);
+    all.push({ m1, m0, mA });
+  }
+  if (all.length === RIGS_ALL.length) {                                // the whole fleet (no rig filter)
+    const stuck = all.filter(r => !r.m0.ok), freed = stuck.filter(r => r.mA.ok);
+    check('7° mud: lockers decide it for most rigs: >= 3 of 5 are stuck with open diffs; crawl pressure frees >= 2 of those', stuck.length >= 3 && freed.length >= 2, `${stuck.length} stuck with open diffs, ${freed.length} of them freed at crawl pressure`);
+  }
+  check.report('x1 relief articulation', rows.join(' | '));
+});
+
+const FIELD1 = [{ x0: 12, x1: 36, kind: 'boulders', density: 0.45, size: 0.28, rough: 0.5 }];
+// tall rocks on the far third, low rocks on the near third, a clear strip between: each line puts one side of the rig on its rocks
+const FIELD_SPLIT = [{ x0: 12, x1: 36, kind: 'boulders', density: 0.7, size: 0.4, rough: 0.6, z1: -0.75 }, { x0: 12, x1: 36, kind: 'boulders', density: 0.35, size: 0.14, rough: 0.3, z0: 0.75 }];
+test('x1 relief line choice: two lines 1.2 m apart over the same boulder field meet different rocks (wheel-height and roll histories differ); with tall rocks on one side and low rocks on the other the low line is the easy one; the same line twice is identical', ['terrain', 'full'], check => {
+  const rows = [], rms = (A, B) => { const n = Math.min(A.length, B.length); let d = 0; for (let i = 0; i < n; i++) d += (A[i] - B[i]) ** 2; return Math.sqrt(d / Math.max(1, n)); };
+  const cl = T => { let u = 0; for (let i = 1; i < T.length; i++) u += Math.max(0, T[i] - T[i - 1]); return u; }, up = r => Math.max(cl(r.trace), cl(r.trace1));   // metres the busier front wheel climbed over the rocks
+  for (const id of X1R) {
+    const cfg = VEHICLES[id], lv = reliefLevel(FIELD1), L = reliefDrive(lv, cfg, { z: -0.6, x1: 40 }), Rr = reliefDrive(lv, cfg, { z: 0.6, x1: 40 }), L2 = reliefDrive(lv, cfg, { z: -0.6, x1: 40 });
+    const dh = rms(L.trace, Rr.trace), dr = rms(L.rollT, Rr.rollT);
+    const sp = reliefLevel(FIELD_SPLIT), hard = reliefDrive(sp, cfg, { z: -0.7, x1: 40 }), easy = reliefDrive(sp, cfg, { z: 0.7, x1: 40 });
+    rows.push(`${id}: even field, lines -0.6 / +0.6: ${n2(L.t)} / ${n2(Rr.t)} s, peak roll ${n2(L.roll)} / ${n2(Rr.roll)}°, histories apart: front wheel height ${n2(dh * 100)} cm rms, roll ${n2(dr)}° rms; split field, tall line / low line: ${hard.ok ? n2(hard.t) + ' s' : 'stuck'} / ${n2(easy.t)} s, peak roll ${n2(hard.roll)} / ${n2(easy.roll)}°, front wheel climbs ${n2(up(hard))} / ${n2(up(easy))} m, least wheel load ${n2(hard.minLoad * 100)} / ${n2(easy.minLoad * 100)} %`);
+    check(`${id}: even field: both lines are passable`, L.ok && Rr.ok);
+    check(`${id}: even field: the two lines are different drives: front wheel height history >= 3 cm rms apart and roll history >= 1° rms apart`, dh >= 0.03 && dr >= 1, `${n2(dh * 100)} cm, ${n2(dr)}°`);
+    check(`${id}: split field: the low line is passable and easier: the front wheel climbs <= 0.6 x as much as on the tall line and the peak roll is lower`, easy.ok && up(easy) <= 0.6 * up(hard) && easy.roll < hard.roll, `climb ${n2(up(easy))} vs ${n2(up(hard))} m, roll ${n2(easy.roll)} vs ${n2(hard.roll)}°, ${n2(easy.t)} vs ${hard.ok ? n2(hard.t) : 'stuck'} s`);
+    check(`${id}: the same line driven twice = the identical run`, L.t === L2.t && L.roll === L2.roll && L.trace.every((v, i) => v === L2.trace[i]));
+  }
+  check.report('x1 relief line choice', rows.join(' | '));
+});
+
+test('x1 relief hold: relief never makes a parked rig creep or jitter: on undulating 20° dirt, inside a boulder field on 10° and with the front axle on a rock row, brake held or in gear with the engine off: drift < 1 cm in 30 s, at rest', ['braking', 'full'], check => {
+  const rows = [];
+  for (const id of X1R) {
+    const cfg = VEHICLES[id], out = [];
+    for (const [tag, deg, extra, x] of [['dirt 20°', 20, { seed: 6300 }, 20],
+      ['field 10°', 10, { seed: 6300, fields: [{ x0: SLOPE_X0 + 10, x1: SLOPE_X0 + 34, density: 0.6, size: 0.3 }] }, 21.3], ['rock row 10°', 10, { seed: 6300, logs: [{ x: SLOPE_X0 + 20 + cfg.axles[0].mount[0], y: 20 * Math.tan(10 * Math.PI / 180) + 0.4, r: 0.3, surface: 'rock', embed: 0.45 }] }, 20]]) {
+      for (const mode of ['brake', 'L-']) {
+        const t = Math.tan(deg * Math.PI / 180), X = SLOPE_X0 + x, lv = slope(deg, 'dirt', extra);
+        const { phys, car } = make(lv, { x: X, y: (X - SLOPE_X0) * t + 0.45, angle: deg * Math.PI / 180 }, cfg);
+        const rg = mode === 'brake' ? 'L' : mode; shiftTo(car, rg); Object.assign(car.controls, { brake: 1, throttle: 0, range: rg, fourWD: true });
+        run(phys, 3); if (mode !== 'brake') { car.ignition(); car.controls.brake = 0; } run(phys, 2);
+        const s0 = car.getState(); let vmax = 0, ymin = Infinity, ymax = -Infinity;
+        run(phys, 30, i => { if (i > 25 * SPS) { const s = car.getState(); vmax = Math.max(vmax, s.speed); ymin = Math.min(ymin, s.y); ymax = Math.max(ymax, s.y); } });
+        const s = car.getState(), d = Math.hypot(s.x - s0.x, s.z - s0.z);
+        out.push(`${tag} ${mode} ${n2(d * 1000)} mm`);
+        check(`${id} ${tag}, ${mode === 'brake' ? 'brake held' : 'in L-, engine off'}: drift < 1 cm in 30 s; at rest (speed < 2 mm/s, body height steady within 0.5 mm over the last 5 s)`, d < 0.01 && vmax < 0.002 && ymax - ymin < 0.0005, `${n2(d * 1000)} mm, ${n2(vmax * 1000)} mm/s, ${n2((ymax - ymin) * 1000)} mm`);
+      }
+    }
+    rows.push(`${id}: ${out.join(', ')}`);
+  }
+  check.report('x1 relief hold', rows.join(' | '));
+});
+
+test('x1 relief dev_rocks: every rig finishes the dev level (roots, field, slab ledges, cross-axle, tall field, rock rows) with the crawl bot; the winch is allowed (anchors along it), no flip', ['content', 'full'], check => {
+  const rows = [];
+  for (const id of X1R) {
+    const r = crawlBot(DEV_ROCKS, VEHICLES[id]);
+    rows.push(`${id}: ${r.res}${r.winched ? ', winch at x=' + n2(r.winchX) : ''} (sim ${n2(r.t)} s, fuel used ${n2(r.used)})`);
+    check(`${id}: finishes dev_rocks`, r.res === 'pass', `${r.res} at x ${n2(r.x)}`);
+  }
+  check.report('x1 relief dev_rocks crawl', rows.join(' | '));
+});
+
 test('rough potholes preset: kind potholes = half-sine dips (faces <= 45°); the Jeep in H takes no damage at <= 30 km/h, takes damage at >= 38 km/h', ['rough', 'smoke'], check => {
   const RM = ROUGHM;
   const Z = RM.buildRough([{ x0: 0, x1: 100, kind: 'potholes', seed: 3 }])[0], Z2 = RM.buildRough([{ x0: 0, x1: 100, kind: 'potholes', amp: 0.1 }])[0];
@@ -3602,7 +3806,7 @@ test('webgl rig (headless): tipping / falling over the edge the wheels and sprin
   const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop }, bad = [];
   for (const [id, cfg] of Object.entries(VEHICLES)) {
     const phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, lv.spawn), G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
-    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look }); run(phys, 1);
+    G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look }); run(phys, 1);
     const v0 = car.getState(), K = G.truck, V = G.camera.position.clone(); G._poseTruck(v0); const y0 = K.wheels.map(w => w.position.y);
     G._poseTruck({ ...v0, roll: 0.8, rollDy: -0.2, falling: true }); const d = Math.max(...K.wheels.map((w, i) => Math.abs(w.position.y - y0[i]))); if (d > 0.01) bad.push(`${id}: hub moves ${n2(d)} m against the rolled body`);
     for (const r of [-0.2, 0, 0.2]) { G._poseTruck({ ...v0, bodyRoll: r }); K.body.updateMatrixWorld(true); const inv = K.body.matrixWorld.clone().invert(); let w = -9;
@@ -3640,7 +3844,7 @@ test('webgl scene parity (headless): dev_prep water (murky surface + near face, 
   const lv = DEV_DET, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   const phys = new PhysicsWorld(lv), cfg = VEHICLES.crawler03, x0 = 49, car = new Vehicle(phys, cfg, { x: x0, y: phys.groundAt(x0) });
   const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
-  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
   G.setCheckpoints([{ x: 40 }, { x: 80 }]);
   const W = G.waterObjs || [], top = W.find(o => !o.material.userData.water.uFace.value);
   const col = TUNING.render.gl.water, hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
@@ -3745,7 +3949,7 @@ test('webgl particles (headless): sizes are metres (point size = m x px per m, n
   const lv = LEVELS.level02, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {
     const cfg = VEHICLES[id], phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, lv.spawn), G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' });
-    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look }); run(phys, 0.5);
+    G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look }); run(phys, 0.5);
     const draw = () => G.draw({ vehicle: car.getState(), dyn: phys.getDynamic(), dt: 1 / 60, cam: '2.5D' }); draw(); G.clearFx();
     G.pop(0.1); draw(); const t = G.flame.n, ts = G.smoke.n; G.pop(0.9); draw();
     const m = G.smoke.obj.material, sh = { vertexShader: 'void main() { gl_PointSize = size; }', fragmentShader: '#include <map_particle_fragment>' }; m.onBeforeCompile(sh);
@@ -3758,13 +3962,15 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
   const lv = LEVELS.level02, cfg = VEHICLES.crawler01, cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   const phys = new PhysicsWorld(lv), car = new Vehicle(phys, cfg, lv.spawn);
   car.startEngine();
-  const st = { ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }, sh = { ...car.getShape(), paint: cfg.paint, look: cfg.look };
+  const st = { ...phys.getStatic(), bridges: lv.bridges || [] }, sh = { ...car.getShape(), paint: cfg.paint, look: cfg.look };
   const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }), R2 = new (P3R.constructor)(cv, { shake: 0 });
   G.setLevel(st); G.setVehicle(sh); R2.setAtmosphere('day'); R2.setLevel(st); R2.setVehicle(sh);
   R2._draw3d = R2._atmoPost = R2._feelDraw = P3.noop; R2.spotter = { draw: P3.noop };   // 2.5D path: real framing (zoom, follow, heave, origin), no painting (node time)
   shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', throttle: 0.75, fourWD: true });
   const V3 = new G.camera.position.constructor(), P = [0, 0, 0], H = [0, 0];
-  let physErr = 0, penMax = 0, gapMax = 0, gapN = 0, poseErr = 0, hubErr = 0, pxErr = 0, frames = 0, worst = '', yawMax = 0, zMax = 0;
+  const relY = drawnReliefFn(G);   // the drawn ground: terrain mesh + bedded rock / relief meshes (step 6c: they are ground)
+  let physErr = 0, penMax = 0, gapMax = 0, gapN = 0, gapRel = 0, poseErr = 0, hubErr = 0, pxErr = 0, frames = 0, worst = '', yawMax = 0, zMax = 0;
+  capGuard(180);   // 960 frames drawn twice + the mesh scans inside the world's run: ~40 s alone, past the default 60 s of wall clock on a loaded phone (--jobs 3)
   run(phys, 16, i => {
     const t = i / SPS;
     car.controls.steer = t < 3 ? 0 : t < 4.5 ? 0.5 : t < 7.5 ? -0.5 : t < 9 ? 0.5 : 0;
@@ -3787,8 +3993,12 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
       // tread vs the drawn mesh: distance from the drawn hub to the mesh profile at the hub's depth, minus the radius
       let d = Infinity;
       const hw = sh.tyreWidth / 2 - TRAIL.treadIn, zs = [-1, -0.5, 0, 0.5, 1].map(f => V3.z + f * hw);   // the flat tread (shoulders rounded) rests on the highest mesh line under it
-      for (let x = V3.x - o.radius * 1.3; x <= V3.x + o.radius * 1.3; x += 0.004) d = Math.min(d, Math.hypot(x - V3.x, Math.max(...zs.map(z => G.meshY(x, z))) - V3.y));
-      const gap = d - (o.radius - W.userData.pen); gapN++; penMax = Math.max(penMax, W.userData.pen);   // drawn tread: radius - squash
+      const eR = sh.tyreWidth / 2 - TUNING.relief.tread, zr = [-1, -0.5, 0, 0.5, 1].map(f => V3.z + f * eR);   // rock / relief: the highest of the 5 tread lines physics samples (relief.js reliefTyre)
+      for (let x = V3.x - o.radius * 1.3; x <= V3.x + o.radius * 1.3; x += 0.004) {
+        let y = -Infinity; for (let q = 0; q < 5; q++) { const a = G.meshY(x, zs[q]), b = relY(x, zr[q]); if (a > y) y = a; if (b > y) y = b; }
+        d = Math.min(d, Math.hypot(x - V3.x, y - V3.y));
+      }
+      const gap = d - (o.radius - W.userData.pen); gapN++; if (relY(V3.x, V3.z) > G.meshY(V3.x, V3.z) + 0.05) gapRel++; penMax = Math.max(penMax, W.userData.pen);   // drawn tread: radius - squash
       if (Math.abs(gap) > gapMax) { gapMax = Math.abs(gap); worst = `${o.name} x ${n2(V3.x)} z ${n2(V3.z)} gap ${n3(gap)} ${o.surface}`; }
     });
     // framing: world points at any depth land on the same device px as the 2.5D view (oblique: x + z·cos30, y − z·sin30)
@@ -3799,7 +4009,7 @@ test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 
   });
   const s = car.getState();
   check('drove: level02 rock section reached with yaw + lateral moves', s.x > 14 && yawMax > 0.05 && frames > 100, `x ${n2(s.x)}, yaw max ${n3(yawMax)}, |z| max ${n2(zMax)}, ${frames} frames`);
-  check('grounded tyres (terrain contacts): drawn tread within 2 cm of the drawn terrain mesh', gapN > 100 && gapMax <= 0.02, `${gapN} samples, max |gap| ${n3(gapMax)} m (${worst}); drawn squash max ${n3(penMax)} m`);
+  check('grounded tyres (terrain contacts): drawn tread within 2 cm of the drawn terrain mesh', gapN > 100 && gapMax <= 0.02 && gapRel > 20, `${gapN} samples (${gapRel} on a bedded rock mesh), max |gap| ${n3(gapMax)} m (${worst}); drawn squash max ${n3(penMax)} m`);
   check('chassis frame = physics pose (render-math bodyPoint), wheel hubs = the physics wheel bodies (< 1 mm)', poseErr < 1e-3 && hubErr < 1e-3, `pose ${poseErr.toExponential(1)}, hubs ${hubErr.toExponential(1)} m (rigid-chassis stop-clamped hub differs by up to ${n3(physErr)} m: yaw shift on a pitch + body roll)`);
   check('camera: world points (truck plane + both trail sides) frame like the 2.5D view (< 0.5 px)', pxErr < 0.5, `max ${n3(pxErr)} px`);
 });
@@ -3810,12 +4020,12 @@ test('webgl boulders (headless): every boulder (partial rock log) of every level
   for (const id of Object.keys(LEVELS)) {
     const isB = d => /rock|stone|boulder/.test(d.surface || '') && (d.z0 != null || d.z1 != null);   // partial rock log = boulder (strips: 2.5D lumps)
     const lv = LEVELS[id]; if (!(lv.logs || []).some(isB)) continue;
-    const phys = new PhysicsWorld(lv), st = { ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] };
+    const phys = new PhysicsWorld(lv), st = { ...phys.getStatic(), bridges: lv.bridges || [] };
     const G = new GLMOD.RendererGL(cv, { headless: true, atmo: 'day' }); G.setLevel(st);
     run(phys, 1, () => {});                                           // settle 1 s
     const logs = phys.getDynamic().logs; G._logs(logs);
     logs.forEach((l, i) => {
-      const d = lv.logs[i] || {}, o = G.logObjs[i];
+      const d = phys.logDefs[i] || {}, o = G.logObjs[i];
       if (!isB(d)) return;
       n++;
       poseErr = Math.max(poseErr, Math.hypot(o.position.x - l.x, o.position.y - l.y), Math.abs(o.rotation.z - l.a));
@@ -3852,21 +4062,47 @@ async function glArtFake() {
 }
 const GLART = isNode ? await glArtFake() : null, GLPROPS = isNode ? await import('../engine/gl-props.js') : null;
 const glCanvas = () => ({ clientWidth: 800, clientHeight: 450, width: 800, height: 450, style: {}, getContext: () => null, addEventListener() {} });
+test('webgl relief (headless, with / without art): every relief patch (rock rows, boulder fields, ledges, roots) is one mesh built from the physics height grid: every vertex within 5 mm of the lane surface + patch height a tyre meets; the same geometry on every tier', ['render', 'smoke'], check => {
+  const rows = [];
+  for (const [id, lv, withArt] of [['level03', LEVELS.level03, true], ['dev_rocks', DEV_ROCKS, true], ['level01', LEVELS.level01, false]]) {   // (the node test 'relief: mesh = physics' covers every level)
+    const phys = new PhysicsWorld(lv), st = { ...phys.getStatic(), bridges: lv.bridges || [] }, G = new GLMOD.RendererGL(glCanvas(), { headless: true, atmo: 'day' });
+    if (withArt) G.art = GLART.art;
+    G.setLevel(st);
+    const TRN = G.terrain, R = phys.relief, objs = G.reliefObjs || [];
+    let e = 0, nv = 0, tris = 0, under = 0;
+    for (const o of objs) {
+      const P = o.geometry.attributes.position.array, n0 = o.userData.n0; tris += o.geometry.index.count / 3;
+      for (let k = 0; k < n0; k++) {
+        const x = P[3 * k], y = P[3 * k + 1], z = P[3 * k + 2], h = REL.reliefAt(R, x, z), want = TRN.surfY0(x, z) + h;
+        e = Math.max(e, Math.abs(y - want)); nv++; if (y < want - 1e-4 && h > 1e-3) under++;
+      }
+    }
+    check(`${id} ${withArt ? 'art' : 'plain'}: one mesh per patch (${R.patches.length}); every vertex within ${RELIEF_MM} mm of lane surface + patch height; no rock vertex under it`, objs.length === R.patches.length && e <= RELIEF_MM / 1000 && under === 0 && objs.every(o => o.material && o.castShadow), `${objs.length} meshes, ${nv} vertices, max ${n2(e * 1000)} mm, ${under} under`);
+    // tiers change materials / shadows only: rebuilt on LOW the geometry is the same
+    rows.push(`${id}: ${objs.length} meshes, ${tris} triangles, max ${n2(e * 1000)} mm`);
+    if (id === 'dev_rocks') { const G2 = new GLMOD.RendererGL(glCanvas(), { headless: true, atmo: 'day' }); G2.art = GLART.art; G2.setQuality && G2.setQuality('low'); G2.setLevel(st);
+      const same = (G2.reliefObjs || []).length === objs.length && objs.every((o, i) => { const a = o.geometry.attributes.position.array, b = G2.reliefObjs[i].geometry.attributes.position.array; if (a.length !== b.length) return false; for (let k = 0; k < a.length; k += 97) if (a[k] !== b[k]) return false; return true; });
+      check(`${id}: the relief geometry is the same on the low tier`, same); }
+  }
+  check.report('webgl relief', rows.join(' | '));
+});
+
 test('webgl detail (headless, art + displacement): boulders, wood logs, rock-strip stones, bridge deck and tyre treads stay within -7 % / +2 % of the physics shape where a tyre or the chassis touches; trail top + the rim strip of the rock face are never displaced; displacement maps small', ['render', 'smoke'], check => {
   const { art, GD, man, fs, base } = GLART, TOL = GD.TOL, jit = TUNING.render.gl.boulderJit;
   for (const c of ['rock', 'boulder', 'log1', 'log2', 'plank_h', 'plank_v']) {
     const e = man['tex_' + c]; check(`displacement map ${c}: present, ${e && e.dispN}² bytes, ≤ 32 KB`, !!(e && e.disp && art.disp[c]) && fs.statSync(new URL(e.disp, base)).size <= 32768);
   }
   const W = { b: [0, 0, 0], l: [0, Infinity, -Infinity, 0], s: [0, -Infinity, 0], f: [0, 0], t: [0, 0], d: [0, -Infinity, Infinity], ty: [0, -Infinity, Infinity] };
-  let zOut = 0, why = '';
+  let zOut = 0, why = '', rowMeshes = 0;
   for (const id of Object.keys(LEVELS)) {
-    const lv = LEVELS[id], phys = new PhysicsWorld(lv), st = { ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] };
+    const lv = LEVELS[id], phys = new PhysicsWorld(lv), st = { ...phys.getStatic(), bridges: lv.bridges || [] };
     const G = new GLMOD.RendererGL(glCanvas(), { headless: true, atmo: 'night' }); G.art = art; G.setLevel(st);
+    rowMeshes += (G.reliefObjs || []).filter(o => phys.relief && phys.relief.patches[o.userData.patch].kind === 'row').length;
     run(phys, 1, () => {});
     const dyn = phys.getDynamic(); G._logs(dyn.logs); G._planks(dyn.planks);
     const T = G.terrain.trail, rim = T.rim ?? 2.85;
     dyn.logs.forEach((l, i) => {
-      const d = lv.logs[i] || {}, o = G.logObjs[i], rock = /rock|stone|boulder/.test(d.surface || ''), strip = rock && d.z0 == null && d.z1 == null;
+      const d = phys.logDefs[i] || {}, o = G.logObjs[i], rock = /rock|stone|boulder/.test(d.surface || ''), strip = rock && d.z0 == null && d.z1 == null;
       const P = o.geometry.attributes.position.array;
       if (rock && !strip) {                                             // boulder (disp): the existing fit rule (−2 jit .. +0.6 jit)
         const f = GLG.boulderFit(o.geometry, l.r, o.userData.rest); W.b[0]++; W.b[1] = Math.max(W.b[1], f.out / l.r); W.b[2] = Math.min(W.b[2], f.inn / l.r);
@@ -3919,7 +4155,9 @@ test('webgl detail (headless, art + displacement): boulders, wood logs, rock-str
   console.log(`      boulders ${W.b[0]} (+${pc(W.b[1])} / ${pc(W.b[2])} %), wood logs ${W.l[0]} (${W.l[3]} contact vertices ${pc(W.l[1])} .. +${pc(W.l[2])} %), stones strips ${W.s[0]} (top max +${pc(W.s[1])} %, crown min ${pc(W.s[2])} %), top ${W.t[0]} samples max ${W.t[1].toExponential(1)} m, rock-face rim strip ${W.f[0]} (${W.f[1]} off), deck ${W.d[0]} (${(W.d[2] * 100).toFixed(2)} .. +${(W.d[1] * 100).toFixed(2)} cm), tyre crown ${W.ty[0]} (${pc(W.ty[2])} .. +${pc(W.ty[1])} %)`);
   check('boulders (displaced): contact zone within +0.6 / −2 jit r', W.b[0] > 5 && W.b[1] <= jit * 0.6 + 1e-6 && W.b[2] >= -2 * jit - 1e-6);
   check('wood logs: contact-zone bark within −7 / +2 % r, nothing past the physics span', W.l[0] > 5 && W.l[3] > 1000 && W.l[1] >= TOL.lo - 1e-6 && W.l[2] <= TOL.hi + 1e-6 && zOut === 0, why);
-  check('rock-strip stones: top never above the circle + 2 %, the crown reaches it within −7 %', W.s[0] > 5 && W.s[1] <= TOL.hi + 1e-6 && W.s[2] >= TOL.lo - 1e-6);
+  // step 6c: bedded rock rows are ground (relief meshes built from the physics heights: 'webgl relief' holds them to 5 mm); a
+  // rock strip that is still a log body keeps the old fit rule
+  check('rock-strip stones: bedded rows are drawn as relief meshes (exact: webgl relief); a strip still drawn as a log: top never above the circle + 2 %, the crown reaches it within −7 %', W.s[0] + rowMeshes > 5 && (W.s[0] === 0 || (W.s[1] <= TOL.hi + 1e-6 && W.s[2] >= TOL.lo - 1e-6)), `${rowMeshes} relief row meshes, ${W.s[0]} log strips`);
   check('trail top = the shared surface (never displaced; 1 mm: Float32 z through the edge-line warp)', W.t[0] > 1000 && W.t[1] < 1e-3);
   check('dense rock faces exist; their rim strip (faceTop) is undisplaced', W.f[0] > 50 && W.f[1] === 0);
   check('bridge deck boards: never above the physics plank top, board tops sunk ≤ 1.2 cm', W.d[0] > 100 && W.d[1] <= 1e-6 && W.d[2] >= -0.012 - 1e-6);
@@ -3933,7 +4171,7 @@ test('webgl ruts re-shape (headless, art): draw re-shapes the chunks near the tr
   for (const id of Object.keys(LEVELS)) {
     const lv = LEVELS[id], phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
     const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
-    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     dense += G.chunks.filter(c => c.dense).length;
     let err = null;
     try {
@@ -3951,7 +4189,7 @@ test('webgl ruts re-shape (headless, art): draw re-shapes the chunks near the tr
   { // partial re-shape (only the dug columns, row normals, ≤ rutChunks per frame) = a full re-shape of the same chunks
     const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
     const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
-    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     run(phys, 0.2, () => {});
     const dyn = phys.getDynamic(), v0 = car.getState(), R = dyn.ruts, g0 = G.terrain.ground, nz = G.terrain.trail.nz;
     const v = { ...v0, x: G.chunks.find(c => !c.dense && c.x1 > v0.x + 3).x1 };   // truck at a chunk joint (two chunks share that column)
@@ -3975,7 +4213,7 @@ test('webgl ruts re-shape (headless, art): draw re-shapes the chunks near the tr
 test('webgl mud fx tiers + marker post (headless): spinning in mud HIGH throws the same clumps as before (rate x1, cap = the pool), MED / LOW fewer and capped; the trail marker post is never a random edge prop (it is the stage / checkpoint post)', ['render', 'smoke'], check => {
   const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
   const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
-  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
   const v0 = car.getState(), v = { ...v0, speed: 0.4, vx: 0.4, wheels: v0.wheels.map(w => ({ ...w, grounded: true, surface: 'mud', slip: 4 })) }, TT = TUNING.render.gl.tiers, n = {};
   for (const t of ['high', 'med', 'low']) {
     G.q.T = TT[t]; G.dust.n = 0; let spawned = 0; const sp = G.dust.spawn.bind(G.dust); G.dust.spawn = (...a) => { spawned++; return sp(...a); };
@@ -3986,7 +4224,7 @@ test('webgl mud fx tiers + marker post (headless): spinning in mud HIGH throws t
   check('MED / LOW throw fewer mud clumps', n.med < n.high * 0.75 && n.low < n.med, JSON.stringify(n));
   let posts = 0, objs = 0;
   for (const id of Object.keys(LEVELS)) { const L = LEVELS[id], P = new PhysicsWorld(L), R = new GLMOD.RendererGL(glCanvas(), { headless: true }); R.art = GLART.art;
-    R.setLevel({ ...P.getStatic(), logDefs: L.logs || [], bridges: L.bridges || [] }); if (!R.props) continue; for (const o of R.props.items.objects) { objs++; if (o.bk === 'post') posts++; } }
+    R.setLevel({ ...P.getStatic(), bridges: L.bridges || [] }); if (!R.props) continue; for (const o of R.props.items.objects) { objs++; if (o.bk === 'post') posts++; } }
   check('no marker post among the random edge objects', objs > 0 && posts === 0 && !('post' in TUNING.render.gl.props.obj.mix), `${posts} of ${objs}`);
 });
 test('webgl winch rope (headless): the drawn rope never passes through the drawn ground (taut: bends over crests / the trail edge; slack: sags and lies on the ground), ends at the drum + the anchor ring', ['render', 'smoke'], check => {
@@ -3994,7 +4232,7 @@ test('webgl winch rope (headless): the drawn rope never passes through the drawn
   for (const id of Object.keys(LEVELS)) {
     const lv = LEVELS[id]; if (!(lv.anchors || []).length) continue;
     const phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true });
-    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] });
+    G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] });
     for (const a of lv.anchors) for (const back of [6, 14]) for (const extra of [0, 3]) {
       const mx = a.x - back, my = phys.groundAt(mx) + 0.6, chord = Math.hypot(a.x - mx, a.y - my);
       const W = { attached: true, mx, my, ax: a.x, ay: a.y, length: chord + extra, tension: extra ? 0 : 1, maxPull: 1 };
@@ -4015,10 +4253,10 @@ test('webgl winch rope (headless): the drawn rope never passes through the drawn
   let crossed = 0, worst = 0, at = '';
   for (const id of Object.keys(LEVELS)) {
     const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true });
-    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); run(phys, 0.5, () => {});
+    G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); run(phys, 0.5, () => {});
     const logs = phys.getDynamic().logs; G._logs(logs);
     logs.forEach((l, i) => {
-      const d = lv.logs[i] || {}, zc = d.z0 != null || d.z1 != null ? ((d.z0 ?? -2.8) + (d.z1 ?? 2.8)) / 2 : 0;
+      const d = phys.logDefs[i] || {}, zc = d.z0 != null || d.z1 != null ? ((d.z0 ?? -2.8) + (d.z1 ?? 2.8)) / 2 : 0;
       G.rope.userData.zA = zc;                                         // rope along the log's own z (crosses its span)
       for (const extra of [0, 2]) {
         const mx = l.x - 4, ax = l.x + 4, my = phys.groundAt(mx) + 0.6, ay = phys.groundAt(ax) + 0.4;
@@ -4053,7 +4291,7 @@ test('winch rope bends: over a ledge crest and over an obstacle (wood log, bould
     if (!wn.attached) continue;
     // drawn rope (GL headless, live logs) vs the physics path: the same hull (bend points) and the pull along its first segment
     const G = new GLMOD.RendererGL(glCanvas(), { headless: true });
-    G.setLevel({ ...phys.getStatic(), logDefs: cs.lvl.logs || [], bridges: [] }); G._logs(phys.getDynamic().logs);
+    G.setLevel({ ...phys.getStatic(), bridges: [] }); G._logs(phys.getDynamic().logs);
     const st = car.getState(); G.ropePath(st.winch, car.z);
     const gh = G._rhu, P = wn.path(wn.mountWorld(), wn.anchorWorld()), ph = wn._hu, dx = st.winch.ax - st.winch.mx;
     let dMax = 0; const nb = Math.min(gh.n, ph.n);
@@ -4076,7 +4314,7 @@ test('webgl edge props (headless): seeded per level (same twice, bushes + object
   const overlap = rects.some((a, i) => rects.some((b, j) => j > i && a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]));
   check('props atlas: 10 debris, stump, 2 roots, >= 8 separate twigs, 10 bushes, 2 branches, 4 objects, no overlapping rects', ['debris', 10, 'stump', 1, 'rootHang', 1, 'rootSide', 1, 'bushWaist', 2, 'bushKnee', 2, 'bushLarge', 1, 'scrub', 1, 'deadBush', 1, 'fern', 1, 'tussock', 2, 'branch', 2, 'post', 1, 'cairn', 1, 'drum', 1, 'tyre', 1].every((k, i, A) => i % 2 || its.filter(t => t.kind === k).length === A[i + 1]) && its.filter(t => t.kind === 'twig').length >= 8 && !overlap,
     `${its.length} items, twigs ${its.filter(t => t.kind === 'twig').length}, overlap ${overlap}`);
-  const build = id => { const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art; G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [], water: lv.water || [] }); return { G, phys, lv }; };
+  const build = id => { const lv = LEVELS[id], phys = new PhysicsWorld(lv), G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = art; G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [], water: lv.water || [] }); return { G, phys, lv }; };
   const sig = G => { let h = 0; G.props.group.traverse(o => { if (!o.geometry) return; const a = o.isInstancedMesh ? o.instanceMatrix.array : o.geometry.attributes.position.array; for (let i = 0; i < a.length; i += 7) h = (h * 31 + Math.round(a[i] * 1000)) | 0; }); return h; };
   const bad = [], cnt = { grass: 0, roots: 0, debris: 0, stones: 0, stumps: 0, twigs: 0, bushes: 0, objects: 0 }, kinds = new Set(), perLevel = []; let tilted = 0;
   let edgeLo = Infinity, edgeHi = -Infinity, inMax = 0, triMax = 0, lowShare = 0, n = 0;
@@ -4168,7 +4406,7 @@ test('webgl tyre treads: the tread lug count = the face shoulder lug count (whol
 test('webgl shadow box snapped to shadow-map texels (headless): while the camera creeps, a fixed world point keeps its sub-texel spot in the shadow map (no shimmer / flicker of shadow edges)', ['render', 'smoke'], check => {
   const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
   const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
-  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
   car.reset(50.4, phys.groundAt(50.4) + 0.6, 0, 0); run(phys, 0.5, () => {});
   const v0 = car.getState(), dyn = phys.getDynamic(), sc = G.sun.shadow.camera, P = new G.camera.position.constructor(50, 4.5, 0), fr = [];
   let moved = 0;
@@ -4184,7 +4422,7 @@ test('webgl shadow box snapped to shadow-map texels (headless): while the camera
 test('webgl contact-shadow blobs world-anchored (headless): crawling over the L01 stage-2 step + bump, a blob vertex at a world spot keeps its height (no swimming grid) and never dips under the drawn ground of its cell', ['render', 'smoke'], check => {
   const lv = LEVELS.level01, phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
   const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); G.art = GLART.art;
-  G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+  G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
   car.reset(48.0, phys.groundAt(48.0) + 0.6, 0, 0); run(phys, 0.5, () => {});
   const v0 = car.getState(), dyn = phys.getDynamic(), seen = new Map(); let moved = 0, under = 0, n = 0, verts = 0;
   for (let f = 0; f < 120; f++) {
@@ -4202,7 +4440,7 @@ test('webgl physics coverage (headless): every physics body and every fixture of
   for (const withArt of [false, true]) for (const id of Object.keys(LEVELS)) {
     const lv = LEVELS[id], phys = new PhysicsWorld(lv), cfg = VEH_P2.crawler01, car = new Vehicle(phys, cfg, lv.spawn);
     const G = new GLMOD.RendererGL(glCanvas(), { headless: true }); if (withArt) G.art = GLART.art;
-    G.setLevel({ ...phys.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    G.setLevel({ ...phys.getStatic(), bridges: lv.bridges || [] }); G.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     run(phys, 0.2, () => {});
     const v = car.getState(), dyn = phys.getDynamic(); G.draw({ vehicle: v, dyn, dt: 1 / 60, cam: '2.5D' });
     const miss = [], bbox = new G.camera.position.constructor(), ok = (o, x, y, tol = 0.6) => {
@@ -4239,7 +4477,7 @@ test('part 3 renderer smoke: 2D + 2.5D frames with squash / antenna / impact dus
   const R = P3R, lv = LEVELS_P2.level01;
   for (const id of ['crawler02', 'crawler05']) {
     const cfg = VEH_P2[id], ph = new PhysicsWorld(lv), car = new Vehicle(ph, cfg, lv.spawn);
-    R.setAtmosphere('day'); R.setLevel({ ...ph.getStatic(), logDefs: lv.logs || [], bridges: lv.bridges || [] }); R.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
+    R.setAtmosphere('day'); R.setLevel({ ...ph.getStatic(), bridges: lv.bridges || [] }); R.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     car.startEngine(); Object.assign(car.controls, { throttle: 0.6, range: 'L', fourWD: true });
     let err = null, dyn;
     for (let f = 0; f < 40 && !err; f++) {
@@ -4760,7 +4998,7 @@ test('spec-00 props + signs: visual only (zero physics bodies), deterministic fi
   const R = P3R; let err = null, fade = null, drawn = 0;
   for (const x of [47, 58, 92, 118, 150, 195, 255]) {
     const ph = new PhysicsWorld(DEV), car = new Vehicle(ph, CFG, { x, y: groundY(DEV, x) });
-    R.setAtmosphere('day'); R.setLevel({ ...ph.getStatic(), logDefs: DEV.logs || [], bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look }); R.setCheckpoints(DEV.checkpoints);
+    R.setAtmosphere('day'); R.setLevel({ ...ph.getStatic(), bridges: [] }); R.setVehicle({ ...car.getShape(), paint: CFG.paint, look: CFG.look }); R.setCheckpoints(DEV.checkpoints);
     let dyn; car.startEngine();
     for (let f = 0; f < 24 && !err; f++) {
       ph.step(1 / 60); dyn = ph.getDynamic(dyn);

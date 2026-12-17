@@ -6,6 +6,7 @@
 // lx(cos yaw - 1) - lz sin yaw (left side leads when turning right), and each wheel's lane follows its own z.
 import { planck, CAT, LANES, TRAIL, LOG, FIXED_DT } from './physics.js';
 import { laneOffset, isWall, valueNoise, edgeEnv, edgeEnvSlope, ropeEndZ } from './trail.js';
+import { reliefAt } from './relief.js';
 import { TUNING, kmh, hardGround } from './tuning.js';
 import { resolveRig, tyreSet, TYRE_KEYS, blendTyre, airedTyre, airK } from './rig.js';
 
@@ -1078,7 +1079,7 @@ export class Vehicle {
    *  z span covers z, and an intact bridge deck. */
   _topAt(x, z) {
     const P = this.phys, g = P.groundAt(x);
-    let y = g > -INF / 2 ? g + laneOffset(TRAIL, P.dyZones, x, g, z) : -INF;
+    let y = g > -INF / 2 ? g + laneOffset(TRAIL, P.dyZones, x, g, z) + (P.relief ? reliefAt(P.relief, x, z) : 0) : -INF;   // + bedded rocks (relief patches)
     for (const pg of P.level.polygons || []) {
       if (pg.lane === 'near' && z < 0 || pg.lane === 'far' && z > 0) continue;
       const q = pg.points;

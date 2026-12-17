@@ -17,6 +17,7 @@ Fixed crawler drives, re-run after every tyre or rig tuning change: `node tests/
 - `x1 ramp angle vs theory` (full): tilt table (gravity swung nose-up at 0.5°/s, brakes locked, mu 6). Front tyres go light within 5 % of `rigReport(cfg).flipBack` (W2 with the lift-off suspension pose, `tools/rig-tuning.mjs`). Few % = solver; ~20 % = a CoM / inertia bug. A rig spawned straight onto a ramp flips ~8° earlier (dynamic pitch overshoot), so ramps are not used.
 - `x1 articulation + settle` (full): near front wheel crawled onto a one-lane block; tallest block with all four wheels loaded (> 2 % of the weight) ≥ 0.4 × travel. 0.5 m drop: settled within 1.5 s of the bottom, ≤ 2 swings past 1 cm.
 - Lifted-wheel open-diff stall = `part 2 slip + mud` (per rig) and `differentials: open diff stalls`.
+- Step 6c drives (`x1 relief …`: cross-axle articulation, line choice, hold on relief, dev_rocks crawl): tests-relief.md.
 
 ## Tyre air (step 6b; `O2D_ONLY="x1 air" node tests/physics-tests.js --verbose`, ~7 min single process)
 Hard limits: road → crawl 4 s, crawl → road 8 s (± 0.05); stopped only; air-up only with the engine running; rolling radius 2–4 % smaller at crawl; road pressure = the base tyre set, key for key.

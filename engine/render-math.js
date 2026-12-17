@@ -2,6 +2,7 @@
 // node tests: the DRAWN terrain surface (_surfY), the ground height index, rock lump meshes and the camera framing.
 // No DOM, no physics calls: plain data from PhysicsWorld.getStatic()/getDynamic() + Vehicle.getState().
 import { TRAIL, laneOffset, rutAt, edgeNoise } from './trail.js';
+import { reliefNoise, reliefAt } from './relief.js';
 import { roughAt } from './rough.js';
 import { TUNING } from './tuning.js';
 import { springStep, omegaForLag, lookAhead, anchorLook, winchAnchor } from './fx.js';
@@ -18,6 +19,8 @@ export class Terrain {
     this.level = level;
     this.trail = level.trail || TRAIL;
     this.rough = level.rough || null;                                // spec-00 rough zones (rough.js), built by physics
+    this.relief = level.relief || null;                              // step 6c relief (relief.js): undulation in the lane noise, patches on top (surfY)
+    this.patchNode = false;                                          // canvas renderer: nodeY carries the patch heights too (its slabs are the only rock it draws)
     this.dyZones = (level.zones || []).filter(z => z.dy);
     this.dyZones.camber = level.camber || null;                       // Part 2 per-level cross height (trail.js camberAt)
     this.dyZones.edges = level.edges || null;                         // trail edge types (trail.js edgeOffset)
@@ -77,14 +80,17 @@ export class Terrain {
   /** Surface height of base vertex i of run g at depth z (berms / zone dy / camber / edges − ruts + rough + lane micro-noise). */
   nodeY(g, i, z) {
     const b = g.base[i];
-    return b[1] + laneOffset(this.trail, this.dyZones, b[0], b[1], z) - (g.d ? rutAt(this.trail, g.d, i, z) : 0) + (this.rough ? roughAt(this.rough, b[0], z) : 0) + edgeNoise(this.trail, b[0], z);
+    return b[1] + laneOffset(this.trail, this.dyZones, b[0], b[1], z) - (g.d ? rutAt(this.trail, g.d, i, z) : 0) + (this.rough ? roughAt(this.rough, b[0], z) : 0) + this.noise(b[0], z) + (this.patchNode && this.relief ? reliefAt(this.relief, b[0], z) : 0);
   }
+
+  /** Lane noise at (x, z): the micro-noise (+ the level relief's per-surface share and undulation), as the physics lanes carry it. */
+  noise(x, z) { return this.relief ? reliefNoise(this.relief, this.trail, x, z) : edgeNoise(this.trail, x, z); }
 
   /** 2D side view: points = the surface under the near (left in 2D) tyres, at trail depth z, for base x in [xl - 2, xr + 2]. */
   profile2d(z, xl, xr) {
     for (const g of this.ground) {
       const b = g.base, p = g.points;
-      for (let i = 0; i < b.length; i++) if (b[i][0] >= xl - 2 && b[i][0] <= xr + 2) p[i][1] = this.nodeY(g, i, z);
+      for (let i = 0; i < b.length; i++) if (b[i][0] >= xl - 2 && b[i][0] <= xr + 2) p[i][1] = this.nodeY(g, i, z) + (this.relief && !this.patchNode ? reliefAt(this.relief, b[i][0], z) : 0);
     }
   }
 
@@ -95,12 +101,17 @@ export class Terrain {
     if (C[1] !== z) { C[1] = z; C[0] = C[3] = NaN; }
     if (C[0] === x) return C[2];
     if (C[3] === x) return C[4];
-    const v = edgeNoise(T, x, z); C[3] = C[0]; C[4] = C[2]; C[0] = x; C[2] = v; return v;
+    const v = this.noise(x, z); C[3] = C[0]; C[4] = C[2]; C[0] = x; C[2] = v; return v;
   }
 
   /** Drawn terrain top at (x, z): max over ground runs. z == null → the 2D side-view profile (points), else the
    *  3D surface (base + berms / zone dy − ruts + rough at z). */
   surfY(x, z) {
+    const y = this.surfY0(x, z);
+    return z != null && this.relief && y > -Infinity ? y + reliefAt(this.relief, x, z) : y;
+  }
+  /** surfY without the relief patches: the lane surface the bedded rocks / ledges / roots stand on. */
+  surfY0(x, z) {
     const T = this.trail;
     let y = -Infinity;
     for (const g of this.ground) {

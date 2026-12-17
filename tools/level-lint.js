@@ -20,6 +20,7 @@ export const LIMITS = {
   anchor: { max: 3, ahead: 14, crest: [0, 14], hangUpWindow: 14, climbDeg: 20, stage1Exempt: ['level01'] }, // anchor: <= count, within `ahead` m of the tagged obstacle and `crest` m past the face crest
   gap: { depthWheelFrac: 0.5, maxWidth: 3, wallDeg: 45 },                     // unbridged ditch deeper than 0.5 x smallest wheel radius, <= 3 m wide, both walls steeper than wallDeg (smooth dips are not gaps) = a gap (bridges exempt)
   rough: { amp: [0.02, 0.30], wave: [0.4, 3], styles: ['wave', 'lumps', 'roots', 'potholes'] },
+  relief: { amount: [0, 2], share: [0, 3], field: { kinds: ['boulders'], minLen: 3, density: [0, 1], size: [0.1, 0.55], rough: [0, 1], bridgeClear: 2.5 } },   // step 6c: `seed`, `relief` stretches, boulder `fields`
   fuel: { per100m: [1.5, 14], plan: 9, endReserve: 0.1 },                     // per100m = measured crawl burn band (stock-tank %, physics test); plan = design burn used by the static leg check; endReserve = tank left at the finish
   stuck: { max: 70 },                                                         // stage `stuck` tip length (non-tutorial levels)
   slope: { minLen: 1.0, minRise: 0.25, tolDeg: 0.5 },                         // slope-grip (warn): a stretch steeper than atan(surface mu) + tolDeg that is >= minLen m along the ground or rises / drops >= minRise m
@@ -143,6 +144,17 @@ export function lintLevel(id, lv, ctx) {
   add('flats', max <= F.maxBareM, `bare flat ${n2(max)} m${max > F.maxBareM ? ' from x ' + n2(at) : ''} (max ${F.maxBareM})`);
   const rb = (lv.rough || []).filter(q => !(q.x1 > q.x0) || (q.amp != null && (q.amp < L.rough.amp[0] || q.amp > L.rough.amp[1])) || (q.wave != null && (q.wave < L.rough.wave[0] || q.wave > L.rough.wave[1])) || (q.style != null && !L.rough.styles.includes(q.style)));
   add('rough', !rb.length, rb.map(q => `${q.x0}-${q.x1}`).join(', ') || `${(lv.rough || []).length} zones`);
+  // step 6c relief (engine/relief.js): an integer `seed` (shapes are generated from it), valid `relief` stretches and boulder `fields`
+  { const RL = L.relief, FL = RL.field, inR = (v, r) => v == null || (Number.isFinite(v) && v >= r[0] && v <= r[1]), why = [];
+    if (!Number.isInteger(lv.seed)) why.push('no integer seed');
+    if (lv.relief != null && lv.relief !== false && !Array.isArray(lv.relief)) why.push('relief is not a list / false');
+    for (const q of Array.isArray(lv.relief) ? lv.relief : []) if (!(q.x1 > q.x0) || !inR(q.amount, RL.amount) || !inR(q.ledges, RL.share) || !inR(q.roots, RL.share)) why.push(`relief ${q.x0}-${q.x1}`);
+    for (const q of lv.fields || []) {
+      const bad = !(q.x1 - q.x0 >= FL.minLen) || !FL.kinds.includes(q.kind || 'boulders') || !inR(q.density, FL.density) || !inR(q.size, FL.size) || !inR(q.rough, FL.rough) || (q.z0 != null && q.z1 != null && !(q.z1 > q.z0))
+        || (lv.bridges || []).some(b => b.from && b.to && q.x1 > b.from[0] - FL.bridgeClear && q.x0 < b.to[0] + FL.bridgeClear) || (lv.water || []).some(w => q.x1 > w.x0 && q.x0 < w.x1) || (lv.rough || []).some(w => q.x1 > w.x0 && q.x0 < w.x1);
+      if (bad) why.push(`field ${q.x0}-${q.x1}`);
+    }
+    add('relief', !why.length, why.join(', ') || `seed ${lv.seed}, ${(lv.fields || []).length} fields, ${Array.isArray(lv.relief) ? lv.relief.length : 0} relief stretches`); }
   // wood bark variant (visual only): `wood` is 'a' | 'b' and only on wood logs
   const wb = (lv.logs || []).map((l, i) => [l, i]).filter(([l]) => l.wood != null && (!['a', 'b'].includes(l.wood) || /rock|stone|boulder/.test(l.surface || '')));
   add('wood', !wb.length, wb.map(([l, i]) => `log ${i}: wood ${JSON.stringify(l.wood)}`).join(', ') || `${(lv.logs || []).filter(l => l.wood).length} set`);

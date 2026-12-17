@@ -28,7 +28,7 @@ async function build() {
   const phys = new PhysicsWorld(level), car = new Vehicle(phys, cfg, sr ? { x: 0, y: 0.5 } : level.spawn);
   for (const r of R) {
     r.setQuality(get('q', 'high')); r.setAtmosphere(atmo);
-    r.setLevel({ ...phys.getStatic(), logDefs: level.logs || [], bridges: level.bridges || [] });
+    r.setLevel({ ...phys.getStatic(), bridges: level.bridges || [] });
     r.setVehicle({ ...car.getShape(), paint: cfg.paint, look: cfg.look });
     if (sr) r.setShowroom(true);
   }

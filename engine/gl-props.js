@@ -56,7 +56,7 @@ export class EdgeLine {
     if (!(x1 > x0)) { x0 = 0; x1 = 1; }
     // no-inward intervals
     const iv = [], add = (a, b, pad) => iv.push([a - pad, b + pad]);
-    for (const l of [...(level.logDefs || []), ...(level.logs || [])]) if (l && l.x != null) add(l.x, l.x, (l.r || 0.3) + L.clear);
+    for (const l of level.logSpans || [...(level.logDefs || []), ...(level.logs || [])]) if (l && l.x != null) add(l.x, l.x, (l.r || 0.3) + L.clear);
     for (const b of level.bridges || []) if (b.from && b.to) add(Math.min(b.from[0], b.to[0]), Math.max(b.from[0], b.to[0]), 2.5);
     for (const q of level.water || []) add(q.x0, q.x1, 0.5);
     for (const g of runs) if (isWater(g.surface)) add(g.base[0][0], g.base[g.base.length - 1][0], 0.6);
@@ -143,7 +143,7 @@ export class EdgeProps {
     // bushes + objects: their own stream (the older dressing keeps its placement); keep-outs: logs / rocks, bridges, water,
     // signs, anchors, posts, pumps (pad = clear m round each)
     const rndB = prng((this.seed ^ 0x5bd1e995) >>> 0), rndO = prng((this.seed ^ 0x9e3779b9) >>> 0), things = []; this._nb = 0;
-    for (const l of [...(level.logDefs || []), ...(level.logs || [])]) if (l && l.x != null) things.push([l.x - (l.r || 0.3), l.x + (l.r || 0.3)]);
+    for (const l of level.logSpans || [...(level.logDefs || []), ...(level.logs || [])]) if (l && l.x != null) things.push([l.x - (l.r || 0.3), l.x + (l.r || 0.3)]);
     for (const b of level.bridges || []) if (b.from && b.to) things.push([Math.min(b.from[0], b.to[0]) - 2.5, Math.max(b.from[0], b.to[0]) + 2.5]);
     for (const q of level.water || []) things.push([q.x0 - 0.5, q.x1 + 0.5]);
     for (const g of runs) if (isWater(g.surface)) things.push([g.base[0][0] - 0.6, g.base[g.base.length - 1][0] + 0.6]);

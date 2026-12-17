@@ -9,6 +9,7 @@ import { wheelSvg } from './wheels.js';
 import { TILT, TiltFilter, upFromEuler, tiltSteer } from './tilt.js';
 import { TUNING } from './tuning.js';
 import { createActions } from './actions.js';
+import { DEV_BUILD } from './manifest.js';
 export { tiltRoll, screenRoll, tiltSteer } from './tilt.js';
 
 const MOMENTARY = [
@@ -32,7 +33,7 @@ const TOGGLES = [                                    // reset to off on every ru
   { id: 'fourWD',  label: '4WD', cls: 'btn tog',  key: 'Digit1' },
 ];
 const OPTIONS = [                                    // pause-panel switches; persist across runs
-  { id: 'debug', label: 'DEBUG', key: 'KeyG', on: true },   // on by default (playtest): FPS row + the copyable stutter log
+  { id: 'debug', label: 'DEBUG', key: 'KeyG', on: DEV_BUILD },   // on by default in debug builds (manifest.js DEV_BUILD): FPS row + the copyable stutter log
   { id: 'mute',  label: 'MUTE',  key: 'KeyM' },
 ];
 /** Saved HUD prefs (o2d.ui): steer mode + tilt range (MENU -> STEERING), control size scales (MENU -> RESIZE HUD), graphics quality

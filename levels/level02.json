@@ -1,5 +1,6 @@
 {
   "name": "Level 02 — Razorback Gorge",
+  "seed": 6102,
   "gravity": [0,-9.81],
   "bottom": -6,
   "spawn": {"x":2,"y":0,"angle":0},

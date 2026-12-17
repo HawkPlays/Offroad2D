@@ -27,10 +27,10 @@ const expr = `(async () => {
     const L = await get('/levels/' + lid + '.json'), C = await get('/vehicles/' + vid + '.json');
     const p = PICK[lid] || {}, R = new Renderer(cv, { viewHeight: p.vh || 7.5, minViewWidth: 8, shake: 0 });
     R.setAtmosphere(p.atmo || 'day');
-    const phys0 = new PhysicsWorld(L); R.setLevel({ ...phys0.getStatic(), logDefs: L.logs || [], bridges: L.bridges || [] });
+    const phys0 = new PhysicsWorld(L); R.setLevel({ ...phys0.getStatic(), bridges: L.bridges || [] });
     const x = p.x ?? (L.stages && L.stages[1] ? L.stages[1].x + 3 : 20), y = p.y ?? R.groundY(x) + 0.05;
     const phys = new PhysicsWorld(L), car = new Vehicle(phys, C, { x, y, angle: p.angle || 0 });
-    R.setLevel({ ...phys.getStatic(), logDefs: L.logs || [], bridges: L.bridges || [] });
+    R.setLevel({ ...phys.getStatic(), bridges: L.bridges || [] });
     R.setVehicle({ ...car.getShape(), paint: C.paint, look: C.look });
     const it3 = R._items3d; R._items3d = function (...a) { return it3.apply(this, a).filter(it => it.ord == null); };   // scenery only: drop truck parts
     car.controls.brake = 1;

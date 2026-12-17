@@ -118,6 +118,7 @@ export function checkCheckpoints(level, { maxDeg = 8, clear = 3 } = {}) {
     const near = (a, b) => b >= x - clear && a <= x + clear;
     for (const l of level.logs || []) if (near(l.x - (l.r || 0), l.x + (l.r || 0))) why.push(`log x ${l.x}`);
     for (const q of level.rough || []) if (near(q.x0, q.x1)) why.push(`rough ${q.x0}-${q.x1}`);
+    for (const q of level.fields || []) if (near(q.x0, q.x1)) why.push(`field ${q.x0}-${q.x1}`);
     for (const q of level.water || []) if (near(q.x0, q.x1)) why.push(`water ${q.x0}-${q.x1}`);
     for (const r of level.ground || []) if (digName(level, r.surface) && r.points && near(r.points[0][0], r.points.at(-1)[0])) why.push(`dig ground ${r.surface}`);
     for (const q of level.zones || []) if (digName(level, q.surface) && near(q.x0 ?? -1e9, q.x1 ?? 1e9)) why.push(`dig zone ${q.surface}`);

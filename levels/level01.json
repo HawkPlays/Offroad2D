@@ -1,5 +1,6 @@
 {
   "name": "Level 01 — Timber Gulch (Tutorial)",
+  "seed": 6101,
   "gravity": [0,-9.81],
   "bottom": -6.01,
   "spawn": {"x":2,"y":0,"angle":0},

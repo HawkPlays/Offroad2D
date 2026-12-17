@@ -47,7 +47,7 @@
     import { Renderer } from './engine/renderer.js';
     import { createHud, createMenu, overallDamage } from './engine/hud.js';
     import { createAudio } from './engine/audio.js';
-    import { mergeManifest } from './engine/manifest.js';
+    import { mergeManifest, withDevLevels } from './engine/manifest.js';
     import { setStrings } from './engine/strings.js';
     import { createImpactFx } from './engine/fx.js';
     import { createStutter } from './engine/stutter.js';
@@ -71,6 +71,7 @@
     // explicit static manifest (static hosts have no directory listing): content.json, merged over engine/manifest.js FALLBACK_MANIFEST
     let manifest;
     try { manifest = mergeManifest(await json('./content.json')); } catch (_) { manifest = mergeManifest(null); }
+    manifest = withDevLevels(manifest);                                // debug builds: dev levels (DEV Rocks, DEV Prep) in the level list
     try { setStrings(await json('./strings/en.json')); } catch (_) { setStrings(null); }   // world text (sign keys); missing = icon only
     // relative paths (GitHub Pages sub-path safe); listed file first, then the conventional <dir>/<id>.json
     const loadEntry = async (list, id, dir) => {
@@ -195,7 +196,7 @@
       runAtmo = renderer.setAtmosphere(q.get('atmo') || runAtmo);    // day / dusk / overcast / night: random each playthrough (?atmo= pins), kept by a restart
       L.m('atmo');
       // key = level id: the GL renderer keeps a built scene for the same key (REPLAY / restart reset it; the menu parks it)
-      renderer.setLevel({ ...phys.getStatic(), key: cur.level, logDefs: level.logs || [], bridges: level.bridges || [] });   // logDefs: boulder vs log; bridges: posts, ropes, rivers
+      renderer.setLevel({ ...phys.getStatic(), key: cur.level, bridges: level.bridges || [] });   // logDefs: boulder vs log; bridges: posts, ropes, rivers
       L.m('level');
       audio.setAmbient(level, renderer.atmoName);                    // wind bed + birds by biome (scenery.pal), no birds at night
       hud.setRig(cfg);                                              // per-rig steering wheel art (look.style) + badge tint
@@ -442,7 +443,7 @@
         await part(async () => {
           const lv = await loadEntry(manifest.levels, sel.level, 'levels'), c = await V(sel.vehicle), ph = new PhysicsWorld(lv), tmp = new Vehicle(ph, c, lv.spawn);
           const tl = performance.now();
-          await drain(renderer.levelSteps({ ...ph.getStatic(), key: sel.level, logDefs: lv.logs || [], bridges: lv.bridges || [] }));   // kept (parked by the showroom) for PLAY
+          await drain(renderer.levelSteps({ ...ph.getStatic(), key: sel.level, bridges: lv.bridges || [] }));   // kept (parked by the showroom) for PLAY
           await frameGap();
           const shp = { ...tmp.getShape(), paint: c.paint, look: c.look };
           if (renderer.rigSteps) await drain(renderer.rigSteps(shp, true));   // code-built body (Goat): atlas + geometry in slices, both tiers

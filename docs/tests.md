@@ -59,4 +59,4 @@
 ## Low-memory device
 - Termux kills big jobs (signal 9); see the work rules in CLAUDE.md.
 - Headless browser checks: chromium + CDP, timeout + kill chromium afterwards.
-- Tyre / rig tuning drives (X1 set) and the tyre-core test changes: `tests-x1.md`.
+- Tyre / rig tuning drives (X1 set) and the tyre-core test changes: `tests-x1.md`. Relief (bedded rocks, mesh = physics): `tests-relief.md`.

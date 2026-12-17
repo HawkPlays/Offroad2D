@@ -1,5 +1,6 @@
 {
   "name": "Level 03 — Shattered Ridge",
+  "seed": 6103,
   "gravity": [0,-9.81],
   "bottom": -10.063,
   "spawn": {"x":2,"y":0,"angle":0},

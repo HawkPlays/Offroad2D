@@ -2,6 +2,7 @@
 // Units: metres, kilograms, seconds, radians. +x = forward (right), +y = up.
 import * as planck from './vendor/planck.mjs';   // vendored esm.sh build of planck@1.5.1 (works offline)
 import { buildRough, roughFitAt, roughBreaks } from './rough.js';
+import { buildRelief, reliefNoise, reliefTyre, reliefAt, reliefSpan, reliefSurface } from './relief.js';
 import { TRAIL, zoneAtZ, laneOffset, laneZ, rutAt, rutUnder, edgeDrop, isWall, edgeNoise, buildEdges, edgeTypeAt, edgeOffset, edgeEnv, ropeHull, ropeEndZ } from './trail.js';
 import { TUNING, slipCurve } from './tuning.js';
 export { planck, TRAIL, TUNING };
@@ -20,7 +21,7 @@ export const POS_ITERS = 4;
 // TERRAIN = rock polygons, GROUND = shared ground chains (chassis, logs), LANE << k = per-wheel lane colliders (8 bits)
 export const CAT = { TERRAIN: 1, VEHICLE: 2, PLANK: 4, LOG: 8, GROUND: 16, LANE: 32 };
 const BELLY_RS = 0.02, BELLY_EPS = 2e-4, ENV0 = { u: 0 }, ENV1 = { u: 0 };   // body underside corner radius / vertex move threshold (m); edgeEnv arg scratch
-const _bV = new Float64Array(24), _bU = new Float64Array(24);   // _bellyAt sample scratch (height, lateral offset)
+const _bV = new Float64Array(24), _bU = new Float64Array(24), RSPAN = { u: 0 };   // _bellyAt sample scratch (height, lateral offset)
 export const LANES = 0x7ff * CAT.LANE;   // 11 lane bits (32 .. 32768): 4 tyres + 1 belly per truck
 
 // mu = grip multiplier (x tyre mu), rr = rolling-resistance coefficient (share of wheel load): TUNING.surfaces + a colour.
@@ -343,9 +344,13 @@ export class PhysicsWorld {
     this._digOf = {};      // surface name -> dig factor
     this._touched = []; this._cp = Vec2(0, 0); this._zero = Vec2(0, 0);
     this._ground = abutGround(level.ground || [], level.bridges);   // bridge abutments: deck ends blend into the bank
+    // step 6c relief (relief.js; null without a level `seed`): bedded rock rows / boulder fields / ledges / roots as height
+    // patches on the tyre + belly lanes, + the per-surface undulation. Bedded rock logs get no body (logDefs = the logs that do)
+    this.relief = buildRelief(level, { runs: this._ground, surfaceAt: (base, x, y) => this.surfaceAt(base, x, y, 0), embed: LOG.embed, hover: LOG.hover });
+    this.logDefs = (level.logs || []).filter((l, i) => !(this.relief && this.relief.bedded.has(i)));
     this._buildGround(this._ground);
     this._buildPolygons(level.polygons || []);
-    for (const l of (level.logs || [])) this.addLog(l);
+    for (const l of this.logDefs) this.addLog(l);
     for (const b of (level.bridges || [])) this.addBridge(b);
     this.world.on('pre-solve', c => this._preSolve(c));
     this.world.on('post-solve', (c, imp) => this._postSolve(c, imp));
@@ -385,13 +390,17 @@ export class PhysicsWorld {
     }
     // wall shelves (isWall): lane vertices just either side of each x face, so it is a real near-vertical face
     const cut = []; for (const q of this.dyZones) if (isWall(T, q)) cut.push(q.x0 - T.wallCh, q.x0 - 0.005, q.x0 + 0.005, q.x1 - 0.005, q.x1 + 0.005, q.x1 + T.wallCh);
+    // relief patches: a lane vertex on every patch column (the surface is linear along x between them: the lane is exact)
+    // (columns of LOW patches, ledges / roots under relief.bellyMin, are tagged: the belly lane never reaches them and skips their vertices)
+    const cutLow = new Set();
+    if (this.relief) for (const P of this.relief.patches) for (let k = 0; k < P.nx; k++) { cut.push(P.xs[k]); if (P.hmax < TUNING.relief.bellyMin) cutLow.add(P.xs[k]); }
     if (this.camber) for (const p of this.camber) cut.push(p[0]);     // cross-height knots: the lanes follow it exactly (linear between)
     if (cut.length) for (const pts of lay) for (const x of cut) {
       if (pts.length < 2 || x <= pts[0][0] || x >= pts[pts.length - 1][0]) continue;
       let i = 1; while (pts[i][0] < x) i++;
       const a = pts[i - 1], b = pts[i];
       if (Math.abs(b[0] - x) < 1e-3 || Math.abs(a[0] - x) < 1e-3 || b[0] - a[0] < 1e-6) continue;
-      pts.splice(i, 0, [x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])]);
+      pts.splice(i, 0, cutLow.has(x) ? [x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]), 1] : [x, a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])]);
     }
     this._patchOf = [];
     for (let i = 0; i < runs.length; i++) {
@@ -470,7 +479,7 @@ export class PhysicsWorld {
         const fixture = this.groundBody.createFixture({ shape, friction: 0.8, restitution: 0, filterCategoryBits: lane.bit,
           filterMaskBits: CAT.VEHICLE, userData: { surface, terrain: true, lane, patch } });
         fixture.o2dNoToi = true;                                       // no TOI sweeps vs tyre lanes (vendor patch; see LANE_AABB)
-        lane.chains[i] = { fixture, shape, x: pts.map(p => p[0]), y0: pts.map(p => p[1]), patch };
+        lane.chains[i] = { fixture, shape, x: pts.map(p => p[0]), y0: pts.map(p => p[1]), patch, minor: pts.some(p => p[2]) ? Uint8Array.from(pts, p => (p[2] ? 1 : 0)) : null };
       }
       planck.Settings.aabbExtension = ext;
       // ghost vertices reference the neighbouring chain's live vertices, so smoothing across run joints follows the lane
@@ -501,7 +510,7 @@ export class PhysicsWorld {
    *  lane span -- the GL renderer's drawn rope reads the same surfaces (_groundAt / _obstTop), so both bend at the same points. */
   ropeTop(x, z) {
     const T = TRAIL, rim = T.rim ?? 2.85, az = Math.abs(z), zc = az > rim ? Math.sign(z) * rim : z, g = this.groundAt(x);
-    let y = g + laneOffset(T, this.dyZones, x, g, zc) + (this.rough ? roughFitAt(this.rough, x, zc) : 0) - (az > rim ? edgeDrop(T, z) : 0);
+    let y = g + laneOffset(T, this.dyZones, x, g, zc) + (this.rough ? roughFitAt(this.rough, x, zc) : 0) + (this.relief ? reliefAt(this.relief, x, zc) : 0) - (az > rim ? edgeDrop(T, z) : 0);
     for (let i = 0; i < this.logs.length; i++) {
       const b = this.logs[i], u = b.getUserData(), p = b.getPosition(), R = u.r * 1.03, dx = x - p.x;
       if (Math.abs(dx) >= R) continue;
@@ -541,6 +550,14 @@ export class PhysicsWorld {
     // steps. The berm + lip are lateral (sampled about the hub z: along the heading the berm's side slope became a fore-aft ramp that
     // rolled a parked truck in neutral); the drop past the rim is sampled along the tread line (zq), so a hanging tyre coming back
     // meets the rim face as a real step in x (climbs it or is stopped by it, never rises through it)
+    // exact skip (tyre lanes, heading 0): every vertex height is a pure function of (x, lane z, tyre section, ruts), so while the
+    // lane's z / width / side height and the rut grid are what they were when [fx0, fx1] was last filled, a window inside it has
+    // nothing to move (driving straight on hard ground = no lane work at all; dense relief columns cost nothing while parked)
+    const FK = !lane.belly && !th ? lane._fk || (lane._fk = { z: NaN, w: 0, rv: 0, ver: -1, x0: 0, x1: 0 }) : null, frv = lane.rv || rs;
+    if (FK) {
+      if (FK.z === z && FK.w === w && FK.rv === frv && FK.ver === this.rutVersion) { if (xl >= FK.x0 && xr <= FK.x1) return; if (xl <= FK.x1 && xr >= FK.x0) { FK.x0 = Math.min(FK.x0, xl); FK.x1 = Math.max(FK.x1, xr); } else { FK.x0 = xl; FK.x1 = xr; } }
+      else { FK.z = z; FK.w = w; FK.rv = frv; FK.ver = this.rutVersion; FK.x0 = xl; FK.x1 = xr; }
+    } else if (lane._fk) lane._fk.z = NaN;                             // steered / yawed: the footprint line moves with the hub, nothing is kept
     let ext = -1;                                                    // planck aabbExtension to restore (lane edges re-fatten by LANE_AABB only)
     for (let r = 0; r < lane.chains.length; r++) {
       const c = lane.chains[r];
@@ -552,20 +569,30 @@ export class PhysicsWorld {
       const V = c.shape.m_vertices, P = c.patch, NZ = c.nz || (c.nz = new Float64Array(n)), NZz = c.nzZ || (c.nzZ = new Float64Array(n).fill(NaN)), NZs = c.nzS || (c.nzS = new Float64Array(n));
       if (c.eKey !== w + '|' + (lane.rv || rs) + '|' + Z.length) { c.eKey = w + '|' + (lane.rv || rs) + '|' + Z.length; c.eZ = new Float64Array(n).fill(NaN); c.eQ = new Float64Array(n); c.eLO = new Float64Array(n); c.eEV = new Float64Array(n); }   // per-vertex zone / edge cache (see below)
       const EZ = c.eZ, EQ = c.eQ, ELO = c.eLO, EEV = c.eEV;
-      let lo = n, top = -1;
-      for (i = Math.max(0, i - 1); i < n; i++) {   // + the vertex on each side: a long edge through the window moves whole
+      let lo = n, top = -1, md = -1;
+      i = Math.max(0, i - 1); if (lane.belly && c.minor) while (i > 0 && c.minor[i]) i--;   // (belly: start on a sampled vertex)
+      for (; i < n; i++) {   // + the vertex on each side: a long edge through the window moves whole
         const zq = th ? z + Math.max(-lr, Math.min(lr, x[i] - lx)) * th : z;
         if (lane.belly) {                                            // chassis belly: see _bellyAt (no ruts / micro-noise)
+          // vertices added for LOW relief patches (c.minor: ledges / roots the belly never reaches) are not sampled: they sit on a
+          // straight piece of ground and take the line between their sampled neighbours (the belly lane as it was before them)
+          const MN = c.minor;
+          if (MN && MN[i] && i > 0 && i < n - 1) { if (md < 0) md = i; continue; }
           const y = c.y0[i] + this._bellyAt(lane, x[i], c.y0[i], zq);
           // (it tilts with the body roll: micro-moves would re-query every proxy each step)
           if (Math.abs(V[i].y - y) > BELLY_EPS) { V[i].y = y; if (i < lo) lo = i; top = i; }
+          if (md >= 0) {                                             // the skipped run md .. i - 1: on the line from vertex md - 1 to i
+            const a = md - 1, xa = x[a], ya = V[a].y, k = (V[i].y - ya) / (x[i] - xa);
+            for (let q = md; q < i; q++) { const yq = ya + k * (x[q] - xa); if (Math.abs(V[q].y - yq) > BELLY_EPS) { V[q].y = yq; if (q < lo) lo = q; if (q > top) top = q; } }
+            md = -1;
+          }
           if (x[i] > xr) break;
           continue;
         }
         // 1-3 cm micro-noise (TUNING.variance, trail top only) + level rough zones (rough.js): pure functions of (x, z), cached
         // per vertex (value + z slope, used to first order) while the lane z stays within LANE_DZ of where they were computed: no
         // flat-then-jump stair as the lane creeps sideways
-        if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = this._noiseAt(x[i], z); NZs[i] = (this._noiseAt(x[i], z + NOISE_DZ) - NZ[i]) / NOISE_DZ; NZz[i] = z; }
+        if (!(Math.abs(NZz[i] - z) <= LANE_DZ)) { NZ[i] = this._noiseAt(x[i], z, w / 2); NZs[i] = (this._noiseAt(x[i], z + NOISE_DZ, w / 2) - NZ[i]) / NOISE_DZ; NZz[i] = z; }
         // zone offset + edge envelope: pure functions of (x, z, zq, section): kept per vertex and reused while the lane's z / zq
         // are exactly the same as last time (parked, straight running): same numbers, no re-search of the edge envelope
         if (EZ[i] !== z || EQ[i] !== zq) { EZ[i] = z; EQ[i] = zq; ELO[i] = laneOffset(T, Z, x[i], c.y0[i], z, zq, hwT, false); EEV[i] = edgeEnv(T, Z.edges, x[i], z, zq, w / 2, rs, 0, ENV0, lane.rv || rs); }
@@ -586,9 +613,9 @@ export class PhysicsWorld {
   }
 
   /** Micro-noise (eased out at the trail edge) + rough-zone height (m) on a tyre lane at (x, z): _laneFill caches it per vertex. */
-  _noiseAt(x, z) {
-    const T = TRAIL, R = this.rough;
-    return edgeNoise(T, x, z) + (R ? roughFitAt(R, x, z) : 0);
+  _noiseAt(x, z, hw = 0) {
+    const T = TRAIL, R = this.rough, RL = this.relief;
+    return (RL ? reliefNoise(RL, T, x, z) + reliefTyre(RL, x, z, hw) : edgeNoise(T, x, z)) + (R ? roughFitAt(R, x, z) : 0);
   }
 
   /** Belly lane height (m above the ground run y0) at x, chassis centre line at zq: the highest of (1) zone steps / shelves +
@@ -630,6 +657,11 @@ export class PhysicsWorld {
       const a = Math.max(lo, zq - bw), b = Math.min(hi, zq + bw), zc = a <= b ? (a + b) / 2 : Math.max(zq - bw, Math.min(zq + bw, lo > zq ? lo : hi));
       const u = zc - zq, v = laneOffset(T, Z, x, y0, zc, zc, 0, false) + u * tl;
       V[n] = v; U[n] = u + du; n++; if (v > m) m = v;
+    }
+    // bedded rocks (relief patches): the highest point of the patch under the body section (the body high-centres on a rock in any lane)
+    if (this.relief && n < V.length) {
+      const rv = reliefSpan(this.relief, x, zq - bw, zq + bw, zq, tl, RSPAN);
+      if (rv - RSPAN.u * tl > 1e-6) { const u = RSPAN.u, v = laneOffset(T, Z, x, y0, zq + u, zq + u, 0, false) + rv; V[n] = v; U[n] = u + du; n++; if (v > m) m = v; }
     }
     // touching offset: the samples within TUNING.edges.bellySpread of the top share the contact (weight falls linearly to 0 there;
     // the shared ground counts as a centred one): a near-level belly landing on a ledge corner = a line contact, centred lever;
@@ -880,7 +912,7 @@ export class PhysicsWorld {
       }
     }
     const z = o.tire ? o.tire.z : null;
-    const name = s.terrain ? this.surfaceAt(s.surface, px, py, z, !!s.lane) : s.surface;
+    const name = s.terrain ? (s.lane && z != null && this.relief && reliefSurface(this.relief, px, z)) || this.surfaceAt(s.surface, px, py, z, !!s.lane) : s.surface;   // on a bedded rock: rock
     const sf = this.surface(s.rock && !s.terrain && name === 'rock' ? 'boulder' : name);   // loose rocks / rock logs: the boulder class
     let mu = sf.mu * (o.tire ? o.tire.grip : (o.bodyMu ?? 0.5));
     // surface `split` (deep mud): the near lane (+z) is softer than the far one, mu x (1 - split·z/laneZ) (clamped): an open diff
@@ -1164,6 +1196,8 @@ export class PhysicsWorld {
       finish: L.finish || null,
       bottom: L.bottom ?? -30,
       rough: this.rough,                                               // built rough zones (rough.js; shared read-only tables)
+      relief: this.relief, logDefs: this.logDefs.map(l => ({ ...l })),   // step 6c: relief tables (shared read-only) + the logs that are bodies (same order as getDynamic().logs)
+      logSpans: (L.logs || []).map(l => ({ x: l.x, r: l.r })),          // every level log, bodies + bedded rows (level order): where edge dressing keeps clear
       water: this.water.map(q => ({ ...q })),                          // level water bands (renderer)
       props: L.props || null, propFill: L.propFill || null, propClear: L.propClear || null, signs: L.signs || null,   // visual only (renderer)
     };

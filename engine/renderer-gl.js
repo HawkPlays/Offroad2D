@@ -19,6 +19,7 @@ import { fanSprite, glowSprite } from './lights.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
 import { waterGeometry, bankGeometry, wetBandGeometry, fordShore, fordWetGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
 import { Spotter } from './spotter.js';
+import { reliefMesh, reliefTyre, reliefAt, patchAt } from './relief.js';
 import { createGlAuto } from './gl-auto.js';
 import { EdgeProps, EdgeLine } from './gl-props.js';
 import { paintIcon } from './icons.js';
@@ -433,7 +434,7 @@ class Backdrop {
 }
 
 // renderer fields that belong to the built level (setLevel + helpers): parked together for the showroom (_park / _unpark)
-const LEVEL_FIELDS = ['level', 'terrain', 'surfaces', 'chunks', 'logObjs', '_stripBlobs', '_gmats', '_tints', 'topMat', 'faceMat', '_arc', 'rockMat', 'zs', 'zf',
+const LEVEL_FIELDS = ['level', 'terrain', 'surfaces', 'chunks', 'logObjs', 'reliefObjs', '_stripBlobs', '_gmats', '_tints', 'topMat', 'faceMat', '_arc', 'rockMat', 'zs', 'zf',
   'edgeL', 'props', 'logDefs', 'flags', 'rivers', 'waterObjs', '_cpObjs', 'bridgeObjs', 'anchorObjs', 'rope', 'polyObjs', '_dynWarm', 'cps'];
 
 export class RendererGL {
@@ -800,7 +801,7 @@ export class RendererGL {
     const TR = this.terrain = new Terrain(level);
     this.surfaces = level.surfaces || {}; this._scol = new Map();
     for (const c of [...this.world.children]) { this.world.remove(c); c.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
-    this.chunks = []; this.logObjs = []; this._stripBlobs = []; this._rutT = 0; this._gmats = new Map(); this._tints = new Map();
+    this.chunks = []; this.logObjs = []; this.reliefObjs = []; this._stripBlobs = []; this._rutT = 0; this._gmats = new Map(); this._tints = new Map();
     this.topMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: this.tex });   // untextured look (no art / headless)
     this.faceMat = this.topMat;
     this._arc = new Map();
@@ -848,6 +849,7 @@ export class RendererGL {
     this._bridges(level); yield;
     this._anchors(level);
     this._polygons(level);
+    this._reliefMeshes(level); yield;
     this._sceneLevel(level); this._riverQ();
     // trail-edge dressing (visual only) LAST of the ground steps: it measures the drawn far rim line from the final terrain meshes
     // (gl-props _silBuild): any step that reshapes the ground goes above this line
@@ -859,7 +861,7 @@ export class RendererGL {
     // cost one ~80 ms frame on the phone); unused classes (e.g. grassdirt) are never uploaded
     if (this.gl && this.art && !SRL) {
       if (this.logDefs.some(d => isRock(d.surface) && (d.z0 != null || d.z1 != null))) this._gmat('boulder', 'boulder', true);
-      if (this.logDefs.some(d => isRock(d.surface) && d.z0 == null && d.z1 == null)) this._gmat('boulder', 'rock', true);   // rock strips
+      if (this.logDefs.some(d => isRock(d.surface) && d.z0 == null && d.z1 == null)) this._gmat('boulder', 'rock', true);   // rock strips (bedded rock rows / fields: built in _reliefMeshes)
       for (const d of this.logDefs) if (!isRock(d.surface)) { const v = woodTex(d); this._gmat(v, v); }
       for (const m of this._gmats.values()) for (const k of ['gMapA', 'gNrmA', 'gMapB', 'gNrmB']) this.gl.initTexture(m.userData.ground[k].value);
       this.gl.compile(this.scene, this.camera);
@@ -1351,8 +1353,9 @@ export class RendererGL {
     for (const c of this.chunks) {
       if (x < c.x0 || x > c.x1) continue;
       const B = c.g.base, P = c.geo.attributes.position.array, nz = c.nz;
-      for (let i = c.i0; i < c.i1; i++) {
-        if (x < B[i][0] || x > B[i + 1][0]) continue;
+      let i = c.i0, hi = c.i1;                                         // first column whose right end reaches x (base x never decreases)
+      while (i < hi) { const m = (i + hi) >> 1; if (B[m + 1][0] < x) i = m + 1; else hi = m; }
+      for (; i < c.i1 && B[i][0] <= x; i++) {
         const dx = B[i + 1][0] - B[i][0], tx = dx > 1e-6 ? (x - B[i][0]) / dx : 1, a = (i - c.i0) * nz + j, b = a + nz;
         const Y = q => P[3 * q + 1];
         // triangles (a, b, a+1) / (b, b+1, a+1): split on the diagonal b..a+1
@@ -1843,10 +1846,14 @@ export class RendererGL {
         // probes with |dx| <= r can be inside the tyre (d >= |dx|): the others are skipped. Depth-outer order: surfY's edge-noise
         // vertex cache hits (same z, same base vertices) -- same numbers, ~4x fewer noise evaluations.
         const X = this._sqX || (this._sqX = new Float64Array(96)), Y = this._sqY || (this._sqY = new Float64Array(96));
+        const RL = Math.abs(P2) < (this.terrain.trail.rim ?? 2.85) ? this.terrain.relief : null, tw2 = (this.truck.tw || 0.4) / 2;
         let d = Infinity, bx = 0, by = -1;
         const pass = n => {
           for (let i = 0; i < n; i++) Y[i] = -Infinity;
           for (let k = -2; k <= 2; k++) { const z = P2 + k * hw / 2; for (let i = 0; i < n; i++) { const y = this._groundAt(X[i], z); if (y > Y[i]) Y[i] = y; } }
+          // bedded rocks / relief patches: physics rides the highest of 5 lines out to the tread edge (relief.js reliefTyre, wider than
+          // the flat tread above): the same lines here, so a tyre that meets a stone with its shoulder is squashed against it, not drawn through it
+          if (RL) for (let i = 0; i < n; i++) if (patchAt(RL, X[i])) { const y = this._groundAt(X[i], P2) + reliefTyre(RL, X[i], P2, tw2) - reliefAt(RL, X[i], P2); if (y > Y[i]) Y[i] = y; }
           for (let i = 0; i < n; i++) { const q = Math.hypot(X[i] - P0, Y[i] - P1); if (q < d) { d = q; bx = X[i] - P0; by = Y[i] - P1; } }
         };
         let n = 0;
@@ -2156,6 +2163,69 @@ export class RendererGL {
       A.gcA.setXYZ(k, r, gg, b); A.gcB.setXYZ(k, r * 0.96, gg * 0.96, b * 0.96); A.gw.setXY(k, mix, clamp(1 + 0.12 * cav[k], 0.85, 1.12));
     }
     const m = new THREE.Mesh(geo, this._gmat('boulder', 'rock', true)); m.castShadow = m.receiveShadow = true;
+    return m;
+  }
+  /** Step 6c relief patches (relief.js: bedded rock rows, boulder fields, rock ledges / lips, roots): one mesh per patch, built
+   *  from the physics height grid itself (reliefMesh: a fan per cell, sub-cells where the surface twists: within
+   *  TUNING.relief.meshTol of the collider) on the lane surface it stands on (Terrain.surfY0). What is drawn = what a tyre
+   *  touches; the same geometry on every graphics tier. Rows / fields: boulder art blended with rock, one tone per stone,
+   *  contact AO toward the ground; ledges: the rock class; roots: bark. Vertices at ground level sit `sink` under it (no
+   *  z-fight with the trail top); a front skirt closes rocks cut by the near rim. */
+  _reliefMeshes(level) {
+    this.reliefObjs = [];
+    const RL = level.relief; if (!RL || !RL.patches.length) return;
+    const TR = this.terrain, T = TR.trail, rim = T.rim ?? 2.85, G = TUNING.render.gl, S = G.relief, ST = G.strip;
+    const hh = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return v - Math.floor(v); };
+    const runAt = x => { for (const g of TR.ground) { const b = g.base; if (b.length > 1 && x >= b[0][0] && x <= b[b.length - 1][0]) return g.surface; } return 'rock'; };
+    RL.patches.forEach((P, pi) => {
+      const M = reliefMesh(P, rim), n0 = M.nv; if (!n0) return;
+      const rocky = !!P.surface, root = P.kind === 'root', name = runAt((P.x0 + P.x1) / 2);
+      // near-rim skirt: boundary-row vertices with height, joined along x down to the ground line
+      const edge = []; for (let k = 0; k < n0; k++) if (M.z[k] >= rim - 1e-5) edge.push(k);
+      edge.sort((a, b) => M.x[a] - M.x[b]);
+      const sk = []; for (let k = 0; k < edge.length - 1; k++) if (M.h[edge[k]] > 1e-4 || M.h[edge[k + 1]] > 1e-4) sk.push(edge[k], edge[k + 1]);
+      const nv = n0 + 2 * sk.length, pos = new Float32Array(3 * nv), hv = new Float32Array(nv), idv = new Uint16Array(nv), idx = Array.from(M.idx);
+      for (let k = 0; k < n0; k++) {
+        const x = M.x[k], z = M.z[k], h = M.h[k], y0 = TR.surfY0(x, z);
+        pos[3 * k] = x; pos[3 * k + 1] = y0 + (h > 1e-4 ? h : -S.sink); pos[3 * k + 2] = z; hv[k] = h; idv[k] = M.id[k];
+      }
+      for (let q = 0, k = n0; q < sk.length; q += 2, k += 4) {           // skirt quad: top a, b (copies: own normals) + feet
+        const a = sk[q], b = sk[q + 1];
+        for (let e = 0; e < 2; e++) {
+          const v = e ? b : a, o = 3 * (k + 2 * e);
+          pos[o] = M.x[v]; pos[o + 1] = pos[3 * v + 1]; pos[o + 2] = rim; hv[k + 2 * e] = M.h[v]; idv[k + 2 * e] = M.id[v];
+          pos[o + 3] = M.x[v]; pos[o + 4] = pos[3 * v + 1] - Math.max(M.h[v], 0) - S.skirt; pos[o + 5] = rim + 0.01; hv[k + 2 * e + 1] = 0; idv[k + 2 * e + 1] = M.id[v];
+        }
+        idx.push(k, k + 1, k + 2, k + 2, k + 1, k + 3);
+      }
+      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setIndex(idx); geo.computeVertexNormals(); geo.computeBoundingSphere();
+      const N = geo.attributes.normal.array, col = new Float32Array(3 * nv);
+      const cls = root ? 'log1' : 'rock', t = this.art ? this._tint(rocky ? 'rock' : name, root ? 'rock' : 'rock') : this._surfCol(rocky ? 'rock' : name);
+      if (this.art) groundAttrs(geo, nv);
+      const A = geo.attributes, rootC = lin(S.rootCol);
+      for (let k = 0; k < nv; k++) {
+        const key = pi * 131 + idv[k], h = hv[k], X = pos[3 * k], Y = pos[3 * k + 1], Z = pos[3 * k + 2];
+        const tone = rocky ? ST.lift * (1 + ST.tone * (hh(key, 21) * 2 - 1)) : root ? 1 : S.ledgeLift, warm = rocky ? (hh(key, 22) - 0.5) * ST.hue : 0;
+        const ao = lerp(rocky ? ST.ao : S.ao, 1, clamp(h / (S.aoH + 0.2 * P.hmax), 0, 1) ** 0.7);
+        const sh = tone * ao * (1 + 0.12 * fbm(X * 2, Y * 2, Z * 2, pi + 3, 2)) * (1 + 0.08 * Math.max(0, N[3 * k + 1]));
+        const r = (root ? rootC.r : t.r) * sh * (1 + warm), g = (root ? rootC.g : t.g) * sh, b = (root ? rootC.b : t.b) * sh * (1 - warm);
+        col[3 * k] = r; col[3 * k + 1] = g; col[3 * k + 2] = b;
+        if (this.art) { A.gcA.setXYZ(k, r, g, b); A.gcB.setXYZ(k, r * 0.96, g * 0.96, b * 0.96); A.gw.setXY(k, rocky ? clamp(0.25 + 0.6 * hh(key, 23), 0, 1) : 0, 1); A.guv.setXY(k, Z / G.texM.log1, X / G.texM.log1); }
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      const mat = !this.art ? this.rockMat : root ? this._gmat('log1', 'log1') : rocky ? this._reliefMat() : this._gmat('rock', 'rock', true);
+      const m = new THREE.Mesh(geo, mat); m.castShadow = m.receiveShadow = true;
+      m.userData = { kind: 'relief', patch: pi, n0, cls };
+      this.reliefObjs.push(m); this.world.add(m);
+    });
+  }
+  /** Bedded-rock material (rows / fields): boulder art over rock, triplanar, FLAT shaded: every cell of the physics grid reads
+   *  as a chipped facet (smooth normals turned a row of stones into one rounded tube). */
+  _reliefMat() {
+    let m = this._gmats.get('relief');
+    if (!m) { const G = TUNING.render.gl, M = G.texM, K = G.nrmK; m = groundMaterial(this.art.ground, 'boulder', 'rock', M.boulder, M.rock, { normal: G.nrm * ((K.boulder ?? 1) + (K.rock ?? 1)) / 2 * 1.2, tri: true, flat: true });
+      this._gmats.set('relief', m); this._stochSet(m); if (this.stutter) this.stutter.note('mat relief'); }
     return m;
   }
   /** Seat a boulder on the drawn ground: the physics circle rests on the 2D ground profile, the 3D lanes can dip a few cm below

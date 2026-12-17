@@ -11,7 +11,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 
 ## Core rules
 - `index.html` is glue only. Game logic lives in `engine/`.
-- `engine/physics.js`, `vehicle.js`, `rig.js`, `trail.js`, `fx.js`, `levelx.js`, `rough.js` have no DOM.
+- `engine/physics.js`, `vehicle.js`, `rig.js`, `trail.js`, `fx.js`, `levelx.js`, `rough.js`, `relief.js` have no DOM.
 - All tuning numbers go in `engine/tuning.js` `TUNING` (or the truck JSON).
 - Render code never changes physics. The sim must stay deterministic (future ghost replays): same level + same input stream = identical state. No Math.random / Date.now / frame-rate-dependent code in the sim (smoke test `determinism: a recorded input`).
 - World text (sign labels) = keys into `strings/en.json` (≤ 12 uppercase ch), never literals in a level.
@@ -42,15 +42,15 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `tools/make-playtest.sh` deletes tests/, tools/, refs/, docs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/, read only what the task needs)
-- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for glue / flow.
+- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for glue.
 - `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for driving / the engine.
 - `holds-braking.md`: engine braking (engDrag), gas-off start/flat/edge holds, stiction slope hold. Read for creep, holds, descents.
 - `physics-tuning.md`: TUNING keys, stepping, patched planck, suspension, weight transfer, ruts, logs, bridges, water. Read before physics numbers.
 - `steering-trail.md`: 2.5D lateral trail, steering + heading limit, edge lip and falls. Read for steering, z, falls.
 - `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for cross-trail collisions.
-- `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before editing / adding a level.
-- `vehicles.md`: trucks, truck JSON + `tuning` block, showroom. Read before truck edits.
-- `renderer-painter.md`: 2.5D depth-sorted painter and draw order. Read for draw-order / occlusion work.
+- `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before level edits.
+- `vehicles.md`: trucks, truck JSON + `tuning` block, showroom.
+- `renderer-painter.md`: 2.5D depth-sorted painter and draw order. Read for draw order / occlusion.
 - `renderer-gl.md`: WebGL renderer (default; `?r=canvas` fallback, FPS overlay), shared render-math, camera match, pose, squash, wheels. Read for any GL work.
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet look, signs, flags, spotter, shake, falls.
 - `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
@@ -58,10 +58,11 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows.
 - `renderer.md`: renderer API, quality/AUTO, camera, 2.5D draw order, terrain look, lights, FX, spotter, debug overlay.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.
-- `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics. Read for HUD / input.
+- `ui.md`: HUD, menus, panels, steering input, horn, controls layout, gauges, haptics.
 - `audio.md`: audio API, engine sound, world sounds, impacts, horns.
-- `tests-render.md`: render-angle harness (static + live checks).
-- `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules. Read before tests.
+- `tests-render.md`: render-angle harness.
+- `tests.md`: tiers, test commands, filters, helpers, coverage, bot rules.
 - `tyres.md`: grip model, tyre set, surfaces, air. `tests-x1.md`: X1 drives, hard limits.
+- `relief.md`, `tests-relief.md`: level `seed`, bedded rocks, `fields`, relief, dev levels.
 - `level-lint.md`: rules + named limits, `sections`, strings. Read before editing a level or a rule.
 - `WATCHLIST.md`: risks found, not changed: add new ones, fix only if urgent.
