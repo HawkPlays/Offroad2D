@@ -19,6 +19,9 @@ Fixed crawler drives, re-run after every tyre or rig tuning change: `node tests/
 - Lifted-wheel open-diff stall = `part 2 slip + mud` (per rig) and `differentials: open diff stalls`.
 - Step 6c drives (`x1 relief …`: cross-axle articulation, line choice, hold on relief, dev_rocks crawl): tests-relief.md.
 
+## Step 7 rig model
+- Model-7 drives (tool = sim, lift-off, cross-axle, landing, descents) and the step 7 re-bases: `tests-rigs.md`.
+
 ## Tyre air (step 6b; `O2D_ONLY="x1 air" node tests/physics-tests.js --verbose`, ~7 min single process)
 Hard limits: road → crawl 4 s, crawl → road 8 s (± 0.05); stopped only; air-up only with the engine running; rolling radius 2–4 % smaller at crawl; road pressure = the base tyre set, key for key.
 - `x1 air rules` (smoke): timing both ways + road → trail (2.55 s, k 0.405); driving or spinning tyres against a wall = no change (`wait` move), it runs at the next stop; engine off: down works, up refused (`wait` engine) until it runs; compressor idle fuel × 1.6; respawn + tow keep the pressure, `reset()` = road; replayed input = identical hash; `air` action (tap, key P); control lock `air`.

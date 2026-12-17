@@ -7,7 +7,7 @@ New truck = one JSON in `vehicles/` + a `content.json` `vehicles` entry mirrored
 - Display names are dumb/lovable and give a rough image of the truck: Grandpa's Goat, Mud Hippo, Cage Frog, Redline Rhino, Lost Italian.
 
 ## Trucks
-- `crawler01` olive Jeep (C01): strongest Low (L = 4.4× H), best lowBrake, H tops at 43 km/h, tank 1.1. Hardtop: the cab collision roof runs at 1.2 m to the tail (no bed shape); GL body = `look.model: "goat"` (renderer-gl-goat.md).
+- `crawler01` olive Jeep (C01): model 7 (rigs.md), deepest crawl gear (L- 184:1, 4.7 km/h), H tops at 43 km/h, tank 1.1. Hardtop: the cab collision roof runs at 1.2 m to the tail (no bed shape); GL body = `look.model: "goat"` (renderer-gl-goat.md).
 - `crawler02` orange Bogger: fastest trans, H 40 km/h.
 - `crawler03` blue Buggy: H tops at 55 km/h, taller L/L- rpm map, tank 0.6, most rev tilt.
 - `crawler04` red V8 Truggy (barracuda sound), 1.35 t, H 55 km/h, tuned only via its JSON, taller L/L- rpm map, tank 0.75.
@@ -28,6 +28,7 @@ New truck = one JSON in `vehicles/` + a `content.json` `vehicles` entry mirrored
 - `air {…}` (optional): overrides `TUNING.air` keys for this rig (presets `psi`, times, the crawl set `mul` / `add`; tyres.md "Air"). No rig sets it yet (step 7).
 - `axles [front, rear]` each `{travel, sag, stiffness k0 N/m, progression, preload N, damping, reboundDamping N·s/m, digressV, digress, bumpStopStiffness N/m, bumpStopLength m, unsprungMass kg, tyreStiffness N/m, tyreDamping N·s/m}`. Spring law F(x) = preload + k0 (x + progression·x³ / 3T²), stop engages `bumpStopLength` before full bump. `sag` = static compression share of travel (spawn pose only): keep it consistent with spring + preload (`node tools/rig-tuning.mjs --check`).
 - `engine {inertia}` (flywheel), `drivetrain {lowRatio, highRatio, highTorque?, lowMult, torqueScale?, lowSpeed, lowBrake, efficiency, ranges?}` (semantics: drivetrain.md).
+- Model 7 trucks (`model: 7`, rigs.md): the block is WRITTEN by `node tools/rig-derive.mjs --write <id>` from the truck's `identity` (lint test: no drift). Extra keys: `chassis.intakeY`, `tyre.mass`, `axles[].arb | arbDisc`, `drivetrain {highRatio, efficiency, lowEfficiency, caps {L-, L, L+ km/h}, diff}`, `air.mul {stiff, comp}`; `torqueScale`, `highTorque`, `ranges` are gone there.
 - `resolveRig(cfg)` mirrors the block onto the fields the engine / renderer / tests read (`cfg.chassis.mass`, `cfg.wheels.radius | width | inertia | grip`, `cfg.axles[i].suspension`, `cfg.engine.inertia`, `cfg.drivetrain`, `cfg.track`). Every loader calls it (index `loadEntry`, tests `loadJSON`, level-lint); the Vehicle constructor too (idempotent, `cfg._rig`).
 - The numbers were filled 2026-12-16 with exactly what the old in-code derivation produced (bit-identical sim): springs 0.95 Hz from the axle-load split, sag 27.5 %, ζ 0.45 / 0.75, unsprung 8 % of the corner, tyre spring 6·k0 ζ 0.3. `deriveRig(cfg)` / `node tools/rig-tuning.mjs --derive <id>` reproduces that baseline for a new or re-massed rig.
 - `node tools/rig-tuning.mjs [ids]` = report per rig (corner mass, ride Hz, ζ, sag, stop, tyre spring, CoM height, theoretical back-flip / side-tip angles).

@@ -83,7 +83,8 @@ export function deriveBlock(cfg, id = {}) {
     axles, engine: { inertia: id.engine?.inertia ?? e.inertia },
     drivetrain: { highRatio: d.highRatio, efficiency: d.efficiency, lowEfficiency: EFF_LOW, caps, diff: id.diff || { front: 'open', rear: 'open' } },
     // tyre spring by pressure: the crawl set's compliance = 1 / stiffness share at the crawl pressure (the blend runs on deflection)
-    air: { mul: { stiff: 1, comp: 1 / airStiff(A.psi[A.psi.length - 1]) } },
+    // (`roll` 1: the deeper footprint of the softer carcass IS the smaller rolling radius; no extra gearing term)
+    air: { mul: { stiff: 1, roll: 1, comp: 1 / airStiff(A.psi[A.psi.length - 1], A.psi[0], id.tyre?.carcass ?? 0.1) } },
   };
 }
 

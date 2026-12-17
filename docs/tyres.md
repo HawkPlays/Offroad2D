@@ -9,7 +9,7 @@
 - `_placeWheels` (spawn, respawn, recover) resets every tyre to hooked.
 - Rolling resistance = surface `rr` × tyre `crr` (hard ground) / `crrSoft` (soft) × load, as a friction torque on the wheel (joint motor toward zero spin): it slows a rolling tyre, can never push a stopped one, and holds a parked rig on a slight slope (user rule: neutral = still). `slip.rrFade` (m/s, default 0 = off) would fade it out below that tread speed: then a rig in neutral creeps on the lip (2 edge tests fail).
 - No load sensitivity, no combined slip (side view).
-- Tyre set (per rig `tuning.tyre`, defaults `TUNING.tyre`): `mu, peakSlip, spinFloor, crr, crrSoft, relax, inertia` + the air keys `airGain, roll, dig, stiff, deflMax` (0 / 1 at road pressure). Runtime: `car.tyre` (live object every wheel reads), `car.tyreBase` (the rig's own), `car.setTyre(set)`, `blendTyre(a, b, k)` in `engine/rig.js` (air-down = blend of two sets; wheel inertia follows).
+- Tyre set (per rig `tuning.tyre`, defaults `TUNING.tyre`): `mu, peakSlip, spinFloor, crr, crrSoft, relax, inertia` + the air keys `airGain, roll, dig, stiff, deflMax, comp` (0 / 1 at road pressure) + `loadSens` (T7: grip lost per 100 % load over the static corner load, 0 = off on every rig). Runtime: `car.tyre` (live object every wheel reads), `car.tyreBase` (the rig's own), `car.setTyre(set)`, `blendTyre(a, b, k)` in `engine/rig.js` (air-down = blend of two sets; wheel inertia follows).
 - 45° rock (tan 1.0): hooked 1.31 climbs on a feathered gas in L- 4WD; loose (≤ 1.05, 0.74 spinning) slides back. Flooring it spins out.
 - Tests: `tests-x1.md` (hard limits on rock: break-loose 1.25, peak slip 0.15, floor 0.70, relaxation 0.01 m).
 
@@ -55,6 +55,7 @@
 | `dig` | × 0.55 | × 0.82 | flotation: lower ground pressure, ruts dig slower |
 | `stiff`, `deflMax` | tyre spring × 0.8, soft range × 1.25 | 0.92, 1.10 | softer carcass: sits lower (a clearance cost), wraps further over an edge. Real is × ~0.4; the sim tyre spring is already soft (50 mm squat at road), more would sit on the rim |
 
+- Model 7 trucks carry their own crawl set (`tuning.air.mul`): `stiff` 1, `comp` 2.62 = carcass compliance: tyre spring × 1 / comp = × 0.38 at crawl, × 0.60 at trail (the pressure term scales, 10 % carcass stays). Jeep: 22 mm static squat at road, 35 mm trail, 58 mm crawl; the rim at 110 mm (`maxDefl` 0.24 R).
 - `roll` is gearing only (`gearScale`, `_ratio`): the physics tyre radius / width stay frozen.
 - Rolling resistance is a torque on the wheel, so on driven wheels it costs fuel and speed, not climb angle: the soft-ground climb gain is the grip gain.
 - Tests: `tests-x1.md` (air rules, soft ground, rock, hard pack).
@@ -63,6 +64,7 @@
 - Low / R above the idle speed the clutch is locked: the engine turns with the shaft, `engine.inertia` × ratio² at the wheels (Jeep L- ~8200 kg·m² against 10 for its two tyres).
 - A LOOSE driven tyre therefore cannot stop at once when the gas is eased or lifted. The shaft falls at (`flywheel.drag` 1.5 × crank drag(rpm) + tyre scrub / ratio) / (inertia × ratio): the revs wind down like the engine, the tyre hooks up only back at its peak slip. Bite climbs back along the curve on the way.
 - In the solver: a one-sided impulse holds the shaft at its start speed minus that fall; every N·m·s the tyres take out slows it further (implicit, no extra state but `flyOn`).
+- Model 7 trucks: the carry is two-sided and always on while the Low clutch is locked (hooked tyres too): rigs.md "Model 7". The limits below are the old model's.
 - Not carried: hooked tyres (engine braking `engDrag`, creep and holds as before), the brake pedal (clutch out: a spinning tyre stops at once), tread under the idle speed (clutch slipping), H (the converter slips on overrun).
 - The flat gas-off hold waits until the spin is down (`holds-braking.md`).
 - `drag` 1.5: with 1.0 the Jeep (heaviest flywheel for its drag) needs ~2.5 s from a redline spin, over the 2 s X1 limit; real closed-throttle motoring drag is above our free-rev numbers at low rpm.

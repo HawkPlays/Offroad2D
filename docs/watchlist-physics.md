@@ -3,7 +3,7 @@
 Risks found but NOT changed. One line each: **system**: what | why it could get expensive later.
 Rule: found-not-changed goes here; fix only if urgent. Fixed or proven wrong = delete the line (no history). Index: WATCHLIST.md.
 
-- **Wheel hub (2D)**: `hx/hy` hub is stop-clamped and can sit ~10 cm off the wheel body under body roll (GL draws hubs at the wheel body instead) | anything new that reads the hub (suspension art, damage, per-lane relief with more roll) inherits the offset.
+- **Wheel hub (2D)**: `hx/hy` leaves out the yaw anchor shift on purpose, so on a pitched, steered rig it sits up to 25 cm (Bogger) from the wheel body; the stop clamp itself was measured ≤ 4 mm at 14.5° roll (step 7), the "10 cm under roll" drift did not reproduce | anything new that reads the hub (suspension art, damage) must take the wheel body + `dx`, or it inherits the offset.
 - **Goat hardtop collision**: c01 cab roof runs at 1.2 m to the tail + rack strip; rollover / back-flip behaviour moved (R 4 stops at 117° on the roof tail corner) and was never retuned | rig identity (7) and damage (8) will tune flips on a shape that changed for art; each new code-built body repeats it.
 - **Boulder = circle**: physics boulder is a rock-log circle; `_seatBoulder` hides that the 3D lanes can sit ~6 cm below the 2D circle rest | any exact mesh = physics rule has to remove this seat fudge first.
 - **Boulder / bark mesh tolerance**: contact zone drawn within −7 % / +2 % of the physics radius (7 cm on a 1 m rock) | a tyre can visibly float or sink; tighter fit touches displacement bins + 3 detail tests.
@@ -30,3 +30,4 @@ Rule: found-not-changed goes here; fix only if urgent. Fixed or proven wrong = d
 - **Spec CoM heights**: four rigs carry a spec CoM 10–15 cm above the frame bottom; the Jeep's art mass budget puts it 0.43 m higher (`rigs.md`) | each new body model will raise its rig ~0.3 m: flips 6–9° earlier on 45° faces that were tuned on the low values.
 - **Low torque never limits**: redline-at-cap ratios are 104–251:1 (real crawl gears 40–100:1), so every rig has 3–11 g of thrust in L- | torque cannot be a rig trait in Low; only spin-up, grip and geometry are, until the caps or redlines change.
 - **Tyre set has one mu**: a mud tyre grips rock as well as mud (Bogger mu 1.1 everywhere) | tyre identity per ground type needs a hard / soft split key and moves every Bogger crawl.
+- **Recover drift (old model)**: `recover()` teleports the chassis ORIGIN to the CoM's x, so each RESET moves an old-model rig ahead by its CoM offset (5–10 cm); fixed for model 7 only (old path kept bit-identical) | gone once every rig is model 7 (step 7 C); until then RESET abuse creeps forward.

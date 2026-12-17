@@ -186,6 +186,7 @@ class DrivelineJoint extends planck.Joint {
     this.two = false;                 // model 7: the carry is two-sided (locked clutch: the engine's inertia turns WITH the shaft, hooked or loose)
     this.lsd = [0, 0];                // limited-slip share per axle (0 = open; D2), lsdPre = clutch preload N·m, lsdImp = lock impulse so far
     this.lsdPre = [0, 0]; this.lsdImp = [0, 0]; this.dw0 = [0, 0]; this.h = 1 / 240;
+    this.hold = 0; this.holdImp = 0;  // model 7 hill start: in-gear hold that only resists rolling BACK against the gear while the drive torque builds (N·m·s budget / used)
     this.drv = [];                    // indices of the wheels currently connected to the engine
     this._it = 0;
     this._K = 1;
@@ -261,7 +262,7 @@ class DrivelineJoint extends planck.Joint {
   initVelocityConstraints() {
     const w = this.wh, d = this.driven(), n = d.length;
     this._it = 0;
-    this.motorImp = 0; this.flyImp = 0;
+    this.motorImp = 0; this.flyImp = 0; this.holdImp = 0;
     this.imp[0] = this.imp[1] = this.imp[2] = this.imp[3] = 0;
     let s = 0;
     for (let k = 0; k < n; k++) s += w[d[k]].m_invI;
@@ -285,6 +286,10 @@ class DrivelineJoint extends planck.Joint {
       const acc = clamp(this.motorImp + l, this.minImp, this.maxImp);
       l = acc - this.motorImp;
       if (l !== 0) this._motor(l);
+      if (this.hold > 0) {            // one-sided: brings a shaft turning backwards up to standstill, never past it
+        const sg = this.sgn, a = clamp(this.holdImp - sg * this._shaft() / this._K, 0, this.hold);
+        if (a !== this.holdImp) { this._push(sg * (a - this.holdImp)); this.holdImp = a; }
+      }
       // flywheel carry: the engine is geared to the shaft, so the shaft falls no faster than the engine's own drag slows its
       // inertia (fly), and every N·m·s the tyres take out of it slows it further (flyImp / flyI): one-sided, implicit
       if (this.flyOn) {
@@ -413,10 +418,10 @@ export class Vehicle {
     this._bellyTau = 0; this.vSlide = 0;                              // belly contact roll torque (N·m) / edge-profile side slide (m/s)
     const bellyMask = (0xffff & ~LANES) | this.belly.bit;
     this._bellyMask = bellyMask;
-    const sp = this.spawn;
+    const sp = this.spawn, ps = this._pose(sp.angle);
     this.chassis = world.createBody({
-      type: 'dynamic', angle: sp.angle,
-      position: Vec2(sp.x - Math.sin(sp.angle) * this.rideOffset, sp.y + Math.cos(sp.angle) * this.rideOffset),
+      type: 'dynamic', angle: ps.ang,
+      position: Vec2(sp.x - Math.sin(sp.angle) * ps.off, sp.y + Math.cos(sp.angle) * ps.off),
       allowSleep: false, angularDamping: 0.05,
     });
     this.chassis.setUserData({ kind: 'chassis', contacts: [] });
@@ -531,10 +536,37 @@ export class Vehicle {
     this.setTyre(a.k > 0 ? blendTyre(this.tyreBase, this.tyreAired, a.k, this._tyreMix) : this.tyreBase);
   }
 
+  /** Placement pose on a ground slope `a` (rad): {off = chassis origin above the ground along its normal, ang = chassis angle};
+   *  sets _cPlace (compression per axle). Old model / flat ground: the flat static pose. Model 7 on a grade: the static pose ON
+   *  that grade (axle loads from the sprung CoM, each spring + tyre at its own compression, the body pitched by the difference):
+   *  a rig placed there with locked wheels does not pitch-settle, roll back with the pitch and break its tyres loose. */
+  _pose(a) {
+    const P = this._poseO || (this._poseO = { off: 0, ang: 0 }), cp = this._cPlace || (this._cPlace = [0, 0]), A = this.axleInfo;
+    cp[0] = A[0].cStatic; cp[1] = A[1].cStatic; P.off = this.rideOffset; P.ang = a;
+    if (!this.m7 || Math.abs(a) < 0.02) return P;
+    const c = this.cfg.chassis, ax = this.cfg.axles, xf = ax[0].mount[0], xr = ax[1].mount[0], L = xf - xr, g = Math.abs(this.phys.gravity.y), W = c.mass * g, R = this.cfg.wheels.radius;
+    let d = 0, hf = 0, hr = 0;
+    for (let it = 0; it < 4; it++) {
+      const t = a + d, hub = (ax[0].mount[1] + cp[0] + ax[1].mount[1] + cp[1]) / 2, Wn = W * Math.cos(t);
+      // (the along-slope pull is held at the tyre patches: brakes / gear react the wheel torque on the body, so its arm is the CoM height over the ground)
+      const Nf = clamp(W * (Math.cos(t) * (c.com[0] - xr) - Math.sin(t) * (c.com[1] - hub + R)) / L, 0, Wn) / 2, Nr = Wn / 2 - Nf;
+      for (let i = 0; i < 2; i++) {
+        const I = A[i], T = I.travel, xb = I.bAt * T, N = i ? Nr : Nf; let lo = 0, hi = T;
+        for (let k = 0; k < 30; k++) { const x = (lo + hi) / 2, q = x / T, F = I.F0 + I.k0 * (x + I.prog / 3 * x * q * q) + (x > xb ? I.kb * (x - xb) : 0); if (F < N) lo = x; else hi = x; }
+        cp[i] = lo;
+        const h = R - Math.min(I.tMax, (N + I.mu * g * Math.cos(t)) / I.kt) - (ax[i].mount[1] + lo);   // chassis origin line above the ground at this axle
+        if (i) hr = h; else hf = h;
+      }
+      d = Math.atan2(hf - hr, L);
+    }
+    P.ang = a + d; P.off = hr + (hf - hr) * (0 - xr) / L + 0.02;
+    return P;
+  }
+
   _placeWheels() {
     this._lateralSync();
     for (const w of this.wheels) {
-      const c = w.info.cStatic;
+      const c = this._cPlace[w.axle];
       w.body.setTransform(this.chassis.getWorldPoint(Vec2(w.mountL.x + w.shift + w.axisL.x * c, w.mountL.y + w.axisL.y * c)), 0);
       w.body.setLinearVelocity(this.chassis.getLinearVelocity());
       w.body.setAngularVelocity(0);
@@ -1046,7 +1078,8 @@ export class Vehicle {
 
   /** Teleport: (x, y) = ground point under the vehicle, angle = ground slope. Zeroes motion, releases the winch. */
   _teleport(x, y, angle) {
-    this.chassis.setTransform(Vec2(x - Math.sin(angle) * this.rideOffset, y + Math.cos(angle) * this.rideOffset), angle);
+    const ps = this._pose(angle);
+    this.chassis.setTransform(Vec2(x - Math.sin(angle) * ps.off, y + Math.cos(angle) * ps.off), ps.ang);
     this.chassis.setLinearVelocity(Vec2(0, 0));
     this.chassis.setAngularVelocity(0);
     this.yaw = 0; this.steerAngle = 0; this.vz = 0; this.yawRate = 0; this._diveV = null; this._diveA = 0; this._diveT = 0; this._gearT = 0; this._ebT = 0;
@@ -1439,7 +1472,8 @@ export class Vehicle {
     // pull: steeper = faster, taller gear = faster (H nearly free-wheels)
     const ED = T.engDrag, kG = G / (e.redlineRpm * Math.PI / 30 * this.cfg.wheels.radius / kmh(T.gears[ED.ref].vCapKmh));   // vs the STOCK L- ratio (a rig's range speed scales its own ratios, not the drag reference)
     const sIdle = e.idleRpm * Math.PI / 30 / G, sTop = e.redlineRpm * Math.PI / 30 / G;   // shaft speed at idle / redline
-    const Tb = this.neutral ? 0 : gear.brakeG * this.weight * cfg.wheels.radius * (on ? 1 : 3);
+    // (model 7: a taut winch rope with the gas off = clutch held, like the holds easing out: the rope does not drag the engine along)
+    const Tb = this.neutral ? 0 : gear.brakeG * this.weight * cfg.wheels.radius * (on ? 1 : 3) * (this.m7 && on && a <= 0.001 ? kW : 1);
     const D = this._drv;
     D.Tb = Tb;
     // idle governor (engDrag creepG, every gear): off the gas the engine fuels only below idle rpm: it drives the shaft up to the
@@ -1470,8 +1504,10 @@ export class Vehicle {
       // shaft (inertia x ratio² at the wheels) and, fuel cut, slows only with its own drag: dec = the shaft's fall rate from that
       // alone. H: the converter slips on overrun, the engine is not geared to the wheels (Ie 0 = no carry)
       D.Ie = low ? e.inertia * G * G : 0; D.sLock = sIdle;
-      D.lock = this.m7 && low;        // model 7, Low / R: clutch locked above the idle speed = engine inertia + crank drag on the shaft (_subStep)
-      D.sCap = Math.min(sTop, kmh(gear.vCapKmh) / cfg.wheels.radius);
+      // model 7, Low / R: clutch locked above the idle speed = engine inertia + crank drag on the shaft (_subStep). Not while the
+      // winch reels with the gas off: the driver holds the clutch, the rope does not have to turn the engine through its crawl gear
+      D.lock = this.m7 && low && !(a <= 0.001 && this.winch && this.winch.attached && this.winch.reel > 0);
+      D.sCap = Math.min(sTop, kmh(gear.vCapKmh) / cfg.wheels.radius); D.gas = a > 0.001;
       D.dec = T.flywheel.drag * crankDrag(e, Math.min(Math.abs(shaft) * G * 30 / Math.PI, e.redlineRpm), 0) / (e.inertia * G);
     }
     if (hc.crank > 0) this._rpmTarget = hc.crankKick > 0 ? e.idleRpm * 0.8 : e.idleRpm * 0.35 * (1 - 0.6 * Math.min(1, hc.crank / H.crankTime));   // starter spin-up
@@ -1710,9 +1746,9 @@ export class Vehicle {
       if (D.lock && we0 >= D.sLock) {
         const fade = clamp((D.sRed - Math.max(we0, this._capShaft())) / (0.06 * D.sRed), 0, 1);
         dl.fly = we0 > D.sRed ? Math.max(D.sRed, we0 - D.dec * h) : Math.min(Math.max(D.sRed, we0), we0 + D.Tw * fade / D.Ie * h);
-        dl.flyOn = dl.two = true; dl.flyI = D.Ie; dl.h = h;
+        dl.flyOn = dl.two = true; dl.flyI = D.Ie; dl.h = h; dl.hold = 0;
         dl.target = sg * 1e9; dl.capW = D.sCap; dl.sgn = sg; dl.initImp = 0;      // the governor keeps only the per-wheel cap (a flaring open-diff wheel)
-        const lim7 = D.dec * D.Ie * h; dl.minImp = sg > 0 ? -lim7 : 0; dl.maxImp = sg > 0 ? 0 : lim7;
+        const lim7 = (D.Tw + D.dec * D.Ie) * h; dl.minImp = sg > 0 ? -lim7 : 0; dl.maxImp = sg > 0 ? 0 : lim7;   // (cut the drive + the drag: what the governor may take away)
         this._demT = sg * D.Tw * fade;
         this._suspension(h);
         return;
@@ -1730,9 +1766,12 @@ export class Vehicle {
       // plus what the tyres scrub off (DrivelineJoint flywheel carry). Hooked tyres, the brake and a slipping clutch (below the
       // idle speed) are not carried: engine braking, holds and creep stay as they are
       if ((dl.flyOn = D.Ie > 0 && s > D.sLock && this._looseDriven())) { dl.fly = Math.max(D.sLock, s - D.dec * h); dl.flyI = D.Ie; }
+      // model 7 hill start: on the gas the in-gear static hold does not let go at once; until the drive torque carries the rig it
+      // still resists rolling back (up to the same staticG torque in total), and only that: it never drives forward
+      dl.hold = D.lock && D.gas && !this._looseDriven() ? Math.max(0, D.Ts - D.Tw * fade) * h : 0;   // (hooked tyres only: a spinning open-diff wheel stays under its cap)
     } else {
       dl.target = 0; dl.initImp = 0; dl.minImp = -D.Tb * h; dl.maxImp = D.Tb * h;   // off the gas: in-gear engine braking toward a stop
-      dl.capW = 0; dl.flyOn = false; dl.two = false; dl.h = h;
+      dl.capW = 0; dl.flyOn = false; dl.two = false; dl.h = h; dl.hold = 0;
     }
     this._suspension(h);
   }

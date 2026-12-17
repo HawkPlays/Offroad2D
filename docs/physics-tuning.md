@@ -2,7 +2,7 @@
 
 ## TUNING
 - `engine/tuning.js` `TUNING` is the single tuning object. Put new numbers there, not inline.
-- Keys: `sim render gears engDrag flywheel lug shift fourWD locks tyre slip surfaces dig whine softSurface terrain suspension weight variance water fx`.
+- Keys: `sim render gears engDrag flywheel lug shift fourWD locks tyre rig7 slip surfaces dig whine softSurface terrain suspension weight variance water fx`.
 - Per-truck overrides live in the truck JSON (vehicles.md). Drivetrain numbers: drivetrain.md.
 
 ## World and stepping
@@ -27,9 +27,11 @@
 - Progressive k(x) = k0(1 + prog(x/T)²), bump stop +`bumpStopStiffness` in the last `bumpStopLength`, rope stops at 0 / T.
 - Damping digressive `digress` 50 % above `digressV` 0.5 m/s.
 - planck WheelJoint spring carries F(x) via an anchor offset `oSp` + tangent rate.
+- Sway bars (model 7, `tuning.axles[].arb` N/m): each corner gets (x − x of the other side) × k from last sub-step's compressions (an exactly opposite pair); `arbDisc` bars let go in Low. Hooks: `w.sagAdd` (m), `w.stopF` / `w.stopPk` (N).
 - Body ROLL = vehicle DOF `sRoll` (anchors shifted lz·sin roll; −Σ(F+cẋ)lz + Mgh sin φ − M a_lat h) → `getState().bodyRoll`.
 
 ## Weight transfer
+- Model 7 trucks (rigs.md): the whole wheel torque reacts on the chassis and nothing else is added: no `gearMul` lift, no brake dive, no engine-brake dive. The rest of this section = the old model.
 - Drive reaction on the chassis = `driveReaction` 0.35 × wheel torque (DrivelineJoint `rho`).
 - Per gear extra chassis torque (`TUNING.weight.gearMul` L- 4.1 / L 1.3 / L+ 1.1 / H 1 / R 1.3, `_pitchTorque`): (gearMul − 1)·0.35·T, low-passed per gear (`pitchTau` L- 0.2 s … H 0.04).
 - Faded out as the nose is already up (`pitchFade` 4°→15°): unfaded L- stalled the Bogger on L01 x 244 and the Truggy on L02 x 22.

@@ -105,13 +105,14 @@
     1.05
    ],
    "zeta": [
-    0.4,
-    0.65
+    0.45,
+    0.75
    ]
   },
   "tyre": {
-   "squat": 0.022,
-   "range": 0.24
+   "squat": 0.026,
+   "range": 0.24,
+   "carcass": 0.3
   },
   "arb": [
    1.0,
@@ -158,7 +159,8 @@
   },
   "tyre": {
    "squat": 0.032,
-   "range": 0.24
+   "range": 0.24,
+   "carcass": 0.2
   },
   "arb": [
    0.8,
@@ -198,7 +200,8 @@
   },
   "tyre": {
    "squat": 0.02,
-   "range": 0.24
+   "range": 0.24,
+   "carcass": 0.2
   },
   "engine": {
    "inertia": 0.16
@@ -236,7 +239,8 @@
   },
   "tyre": {
    "squat": 0.022,
-   "range": 0.24
+   "range": 0.24,
+   "carcass": 0.2
   },
   "arb": [
    0,
@@ -278,7 +282,8 @@
   },
   "tyre": {
    "squat": 0.015,
-   "range": 0.2
+   "range": 0.2,
+   "carcass": 0.2
   },
   "arb": [
    1.2,

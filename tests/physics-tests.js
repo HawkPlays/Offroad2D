@@ -155,6 +155,18 @@ function descentKmh(cfg, g, deg) {
   const rpm = Math.max(e.idleRpm, (pull / TUNING.flywheel.drag - (e.friction ?? 25)) / (e.compression ?? 50) * e.redlineRpm);
   return rpm / e.redlineRpm * cap;
 }
+/** Model 7: Low-gear wheel torque per H wheel torque = ratio(gear) x lowEfficiency / ratio(H) (one ratio per gear). */
+function lowMult7(cfg, g) {
+  const c = resolveRig(cfg), e = c.engine, R = c.wheels.radius, w = e.redlineRpm * Math.PI / 30, G = gearsFor(c.drivetrain);
+  return w * R / (G[g].vCapKmh / 3.6) * (c.drivetrain.lowEfficiency ?? TUNING.rig7.effLow) / Math.max(c.drivetrain.highRatio, w * R / (G.H.vCapKmh / 3.6));
+}
+/** Model 7: deceleration (m/s²) the engine gives the rig right after lifting off at `rpm` in a Low gear: crank drag x ratio over
+ *  the engine's inertia at the wheels + the rig's own. (Builds over ~0.25 s as the nose dives; a short window reads 55-100 % of it.) */
+function liftDecel7(cfg, g, rpm) {
+  const c = resolveRig(cfg), e = c.engine, R = c.wheels.radius, ratio = e.redlineRpm * Math.PI / 30 * R / (gearsFor(c.drivetrain)[g].vCapKmh / 3.6);
+  const M = c.chassis.mass + 2 * (c.axles[0].suspension.unsprungMass + c.axles[1].suspension.unsprungMass);
+  return TUNING.flywheel.drag * ((e.friction ?? 25) + (e.compression ?? 50) * rpm / e.redlineRpm) * ratio * R / (e.inertia * ratio * ratio + M * R * R + 4 * c.wheels.inertia);
+}
 /** Shift like a driver: off the gas for the shift itself (TUNING.shift: H <-> L needs the gas off), so a scenario that sets
  *  range + throttle together starts in that range when stopped. Speed gates still apply (moving = pendingRange). */
 function shiftTo(car, range) { const t = car.controls.throttle; car.controls.range = range; car._shift(0); car.controls.throttle = t; }
@@ -489,7 +501,7 @@ test('rollover: roof/chassis collision, stuck on roof, recover', ['recover', 'fu
   }
   // (b) full throttle into a quarter-pipe: goes past vertical, falls over backwards onto its roof
   {
-    const R = 7.0, pts = [[-100, 0], [20, 0]];   /* tyre core (2026-12-16): 6.6 .. 7.4 end on the roof, 7.8 now lands back on its wheels */   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels; Goat hardtop (roof to the tail): R 4 stalls at 117° on the roof's tail corner and falls back; Goat 2b (rack strip 1.39 m + upright screen): R 4-7 stall at 114-143° on the rack's tail end (chaotic), R 7.8 flips onto the rack
+    const R = isM7(CFG) ? 5.5 : 7.0, pts = [[-100, 0], [20, 0]];   /* step 7 (model 7 Jeep: taller CoM, full drive reaction, H at 90 %): 6 .. 8 loop right round onto the wheels, 5.2 / 5.5 / 5.6 end upside down */   /* tyre core (2026-12-16): 6.6 .. 7.4 end on the roof, 7.8 now lands back on its wheels */   // Part 2 (corner suspension, lighter unsprung wheels): R 6 / highTorque 0.66 now fell back onto its wheels; Goat hardtop (roof to the tail): R 4 stalls at 117° on the roof's tail corner and falls back; Goat 2b (rack strip 1.39 m + upright screen): R 4-7 stall at 114-143° on the rack's tail end (chaotic), R 7.8 flips onto the rack
     for (let k = 1; k <= 12; k++) { const a = k * Math.PI / 24; pts.push([20 + R * Math.sin(a), R - R * Math.cos(a)]); }
     pts.push([20 + R, R + 6]);
     const cfg = clone(CFG); cfg.drivetrain.highTorque = 1;   // fixture: 4H pull + pipe radius picked so the flip ends on the roof (not a full loop)
@@ -502,13 +514,15 @@ test('rollover: roof/chassis collision, stuck on roof, recover', ['recover', 'fu
     run(phys, 8);
     const s = car.getState();
     check('quarter-pipe climb pitches past vertical (backflip)', maxPitch > 1.9 && finite, `max pitch ${n2(maxPitch)} rad (${(maxPitch * 57.3).toFixed(0)}°)`);
-    check('lands and stays on its roof, wheels in the air', s.upsideDown && s.wheels.every(w => !w.grounded) && Math.hypot(s.vx, s.vy) < 0.1,
+    // (model 7 Jeep: it comes to rest upside down on the rack's front edge with the front tyres touching: <= 2 tyres down, body on the ground)
+    check('lands and stays on its roof, wheels in the air', s.upsideDown && (isM7(CFG) ? s.wheels.filter(w => w.grounded).length <= 2 && s.chassisContacts.length > 0 : s.wheels.every(w => !w.grounded)) && Math.hypot(s.vx, s.vy) < 0.1,
       `pitch ${n2(wrap(s.angle))} rad, speed ${n3(Math.hypot(s.vx, s.vy))} m/s, grounded wheels ${s.wheels.filter(w => w.grounded).length}, ${s.chassisContacts.length} body contacts`);
   }
 });
 
 // ---- 8. fixed-timestep determinism -------------------------------------------------------------
 test('determinism: identical runs, frame-rate independence, dt clamp', ['determinism', 'full'], check => {
+  const DET_CFG = { ...CFG_STOCK, hardcore: { ...(CFG_STOCK.hardcore || {}), crashBody: Infinity, crashWheel: Infinity } };
   const course = () => ({
     ground: [
       { surface: 'dirt', points: [[-20, 0], [6, 0], [7, 0.35], [10, 0.35], [10.6, 0.8], [14, 0.8]] },
@@ -528,7 +542,9 @@ test('determinism: identical runs, frame-rate independence, dt clamp', ['determi
     c.winch = i > 500 && i < 620 ? 1 : 0;
   };
   const fixedRun = () => {
-    const { phys, car } = make(course(), { x: -15, y: 0 });   // run-up: H lugs (x 0.4) below 15 km/h, so the logs need momentum
+    // (step 7: no crash stall in this fixture. Both models hit the first log at ~25 km/h and stalled there; the old Jeep then coasted
+    //  to x 6.4 with a dead engine, the new one stops on the log. With the engine alive the script drives the whole course)
+    const { phys, car } = make(course(), { x: -15, y: 0 }, DET_CFG);   // run-up: H lugs (x 0.4) below 15 km/h, so the logs need momentum
     const trace = [];
     for (let i = 0; i < 900 * F60; i++) { script(car, Math.floor(i / F60)); phys.stepFixed(); if ((i + 1) % (150 * F60) === 0) trace.push(phys.hash()); }
     return { trace, x: car.getState().x, finite: allFinite(car.getState()) };
@@ -538,7 +554,7 @@ test('determinism: identical runs, frame-rate independence, dt clamp', ['determi
   check('the run actually exercised the course (logs, step)', a.finite && a.x > 6, `final x ${n2(a.x)} m`);
   // variable frame times must land on the same states (inputs keyed to the step counter)
   const frameRun = dts => {
-    const { phys, car } = make(course(), { x: -15, y: 0 });
+    const { phys, car } = make(course(), { x: -15, y: 0 }, DET_CFG);
     const pre = () => script(car, Math.floor(phys.stepCount / F60));
     phys.preStep.unshift(pre);
     let k = 0;
@@ -1715,15 +1731,16 @@ testNoFlatHold('archetypes: crawler Low torque + braking, bogger trans spike + h
   const f = o => ids.map(id => `${id} ${n2(o[id])}`).join(', ');
   // Part 1: Low torque = TUNING.gears x the truck's own `torqueScale` (per-truck multipliers lowMult/lowBrake are gone); engine braking = TUNING brakeG for every truck
   check('Low torque multipliers = TUNING.gears L+ x torqueScale; crawler > bogger > buggy',
-    ids.every(id => Math.abs(mult[id] - TUNING.gears['L+'].torque * (A[id].drivetrain.torqueScale ?? 1)) < 1e-6) && mult.crawler01 > mult.crawler02 && mult.crawler02 > mult.crawler03, f(mult));
+    ids.every(id => Math.abs(mult[id] - (isM7(A[id]) ? lowMult7(A[id], 'L+') : TUNING.gears['L+'].torque * (A[id].drivetrain.torqueScale ?? 1))) < 1e-6) && mult.crawler01 > mult.crawler02 && mult.crawler02 > mult.crawler03, f(mult));   // (model 7: ratio L+ / ratio H x the low-range efficiency)
   const bG = TUNING.gears['L+'].brakeG * 9.81;
   check('4L engine braking = brakeG for every truck (same gear table: L+ 0.10 g + rolling drag)',
-    ids.every(id => brake[id] > 0.8 * bG && brake[id] < 1.4 * bG), `${f(brake)} m/s² (brakeG ${n2(bG)})`);
+    ids.every(id => { if (!isM7(A[id])) return brake[id] > 0.8 * bG && brake[id] < 1.4 * bG; const w = liftDecel7(A[id], 'L+', A[id].engine.redlineRpm); return brake[id] > 0.55 * w && brake[id] < 1.2 * w; }),   // model 7: crank drag x ratio on the engine's inertia (first 0.15 s: still building)
+    `${f(brake)} m/s² (brakeG ${n2(bG)}${ids.filter(id => isM7(A[id])).map(id => `; ${id} physics ${n2(liftDecel7(A[id], 'L+', A[id].engine.redlineRpm))}`).join('')})`);
   check('Mega Bogger: fastest transTemp spike stopped dead on a 26° incline', spike.crawler02 > 0 && ids.every(id => id === 'crawler02' || (spike[id] > spike.crawler02 * 1.3)),
     `hot after ${f(spike)} s`);
   check('Mega Bogger: heaviest tyres (highest wheel inertia per radius²)',
     ids.every(id => id === 'crawler02' || A[id].wheels.inertia / A[id].wheels.radius ** 2 < A.crawler02.wheels.inertia / A.crawler02.wheels.radius ** 2));
-  check('Rock Buggy: highest 4H top speed', ids.every(id => id === 'crawler03' || top[id] < 0.8 * top.crawler03), `${f(top.crawler01 ? Object.fromEntries(ids.map(i => [i, top[i] * 3.6])) : top)} km/h`);
+  check('Rock Buggy: highest 4H top speed', ids.every(id => id === 'crawler03' || top[id] < (isM7(A[id]) !== isM7(A.crawler03) ? 0.82 : 0.8) * top.crawler03)   /* (phase B mix: the model-7 Jeep's stiffer tyres roll 3 % further per turn than the Buggy's old soft ones; same model = 0.8 again) */, `${f(top.crawler01 ? Object.fromEntries(ids.map(i => [i, top[i] * 3.6])) : top)} km/h`);
   const bm = runUp(35, A.crawler03);
   check('Rock Buggy: 4H momentum climb up a 35° rock ramp', bm.up > 20, `${n2(bm.vIn * 3.6)} km/h in, ${n2(bm.up)} m up`);
   const bb = hillStart(18, false, A.crawler03), cc = hillStart(18, false, A.crawler01);
@@ -1791,18 +1808,19 @@ testNoFlatHold('drivetrain defaults 2WD/H; L+ / L / L- capped 15 / 10 / 6.2 km/h
         const { phys, car } = make(flat('rock'), { x: 0, y: 0 }, cfg);
         shiftTo(car, r); Object.assign(car.controls, { throttle: 1, fourWD: true, range: r }); run(phys, 6);
         const s = car.getState();
-        rows.push({ id, r, v: s.speed * 3.6, rpm: s.rpm / cfg.engine.redlineRpm, cap: car.gears[r].vCapKmh, want: TUNING.gears[r].vCapKmh * (cfg.drivetrain.ranges?.[r]?.speed ?? 1) });
+        rows.push({ id, r, v: s.speed * 3.6, rpm: s.rpm / cfg.engine.redlineRpm, cap: car.gears[r].vCapKmh, want: cfg.drivetrain.caps ? cfg.drivetrain.caps[r] : TUNING.gears[r].vCapKmh * (cfg.drivetrain.ranges?.[r]?.speed ?? 1) });   // (model 7: the rig's own caps)
       }
     }
     check('full gas on the flat: every rig, every Low range at redline (>= 97 %) at its own cap (stock L- 6.2 / L 10 / L+ 15 x the rig\'s ranges.speed, -6 %)',
       rows.every(o => o.rpm >= 0.97 && o.v > 0.94 * o.cap && o.v < o.cap + 0.3 && Math.abs(o.cap - o.want) < 1e-9),
       rows.map(o => `${o.id} ${o.r} ${n2(o.v)} ${Math.round(o.rpm * 100)}%`).join(', '));
   }
-  check('torque multipliers = the truck\'s gears (stock L+ 1.8, L 3.0, L- 5.0 x ranges) x torqueScale x H', ['L+', 'L', 'L-'].every(r => Math.abs(mult[r] - G[r].torque * (CFG.drivetrain.torqueScale ?? 1)) < 1e-9), f(mult));
+  check('torque multipliers = the truck\'s gears (stock L+ 1.8, L 3.0, L- 5.0 x ranges) x torqueScale x H', ['L+', 'L', 'L-'].every(r => Math.abs(mult[r] - (isM7(CFG) ? lowMult7(CFG, r) : G[r].torque * (CFG.drivetrain.torqueScale ?? 1))) < 1e-9), f(mult));   // (model 7: one ratio per gear)
   {  // per-truck ranges: multipliers on the stock gear; no key = stock (same object); H / R / N never change
     const GS = TUNING.gears, r2 = gearsFor({ ranges: { 'L-': { torque: 2, brake: 3 } } }), none = gearsFor({});
-    const { car } = make(flat('rock'), { x: 0, y: 0 }, { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: { 'L-': { torque: 2 } } } });
-    const st = make(flat('rock'), { x: 0, y: 0 }, { ...CFG, drivetrain: { ...CFG.drivetrain, ranges: undefined } }).car;
+    const LEG = isM7(CFG) ? VEHICLES.crawler02 : CFG;   // `ranges` multipliers = the old model: an old-model rig stands in while the Jeep is model 7
+    const { car } = make(flat('rock'), { x: 0, y: 0 }, { ...LEG, drivetrain: { ...LEG.drivetrain, ranges: { 'L-': { torque: 2 } } } });
+    const st = make(flat('rock'), { x: 0, y: 0 }, { ...LEG, drivetrain: { ...LEG.drivetrain, ranges: undefined } }).car;
     check('drivetrain.ranges: override scales torque / brakeG of that range only (cap = rpm map stays stock); no key = TUNING.gears exactly',
       none === GS && r2['L-'].vCapKmh === GS['L-'].vCapKmh && r2['L-'].torque === GS['L-'].torque * 2 && r2['L-'].brakeG === GS['L-'].brakeG * 3
         && r2.L === GS.L && r2.H === GS.H && r2.R === GS.R && st.gears === GS
@@ -2970,7 +2988,10 @@ testNoFlatHold('part 1: open-diff wheel flares only to vCap, per-gear ramps + en
   };
   const dLm = lift('L-'), dL = lift('L');
   const ED = TUNING.engDrag, kL = G['L-'].vCapKmh / G.L.vCapKmh;   // L's drag = L-'s x ratio(L) / ratio(L-) (redline at the cap)
-  check('engine braking on lift (+ rolling drag): L- at redline ~ dragG 0.28 g, L ~ 0.62 x that', Math.abs(dLm - ED.dragG) < 0.06 && Math.abs(dL - kL * ED.dragG) < 0.06 && dL < dLm, `L- ${n3(dLm)} g, L ${n3(dL)} g`);
+  if (isM7(CFG)) {   // model 7: crank drag x ratio on the engine's own inertia: the deeper gear multiplies more drag but carries far more inertia, so L slows the rig harder than L-
+    const wLm = liftDecel7(CFG_STOCK, 'L-', CFG.engine.redlineRpm) / g, wL = liftDecel7(CFG_STOCK, 'L', CFG.engine.redlineRpm) / g;
+    check('engine braking on lift: L- and L at redline = crank drag x ratio over the inertia at the wheels (55-120 % in the first 0.2 s)', dLm > 0.55 * wLm && dLm < 1.2 * wLm && dL > 0.55 * wL && dL < 1.2 * wL, `L- ${n3(dLm)} g (physics ${n3(wLm)}), L ${n3(dL)} g (${n3(wL)})`);
+  } else check('engine braking on lift (+ rolling drag): L- at redline ~ dragG 0.28 g, L ~ 0.62 x that', Math.abs(dLm - ED.dragG) < 0.06 && Math.abs(dL - kL * ED.dragG) < 0.06 && dL < dLm, `L- ${n3(dLm)} g, L ${n3(dL)} g`);
   // (c) F locker needs 4WD; yaw + scrub penalties on hard ground, none on mud
   const pen = surface => {
     const { phys, car } = make(flat(surface)); shiftTo(car, 'L'); Object.assign(car.controls, { range: 'L', fourWD: true, lockF: true, lockR: true });
@@ -3527,7 +3548,7 @@ test('part 2 corner springs: derived per truck; settles at 25-30 % sag without j
     const hzOk = I.every(a => a.hz <= SU.hz + 1e-9 && a.hz >= 0.75 * SU.hz), mu = I.every(a => Math.abs(a.mu - SU.unsprung * a.mC) < 1e-6);
     const kt = I.every(a => Math.abs(a.kt - SU.tireK * a.k0) < 1e-6), pre = I.every(a => a.F0 >= SU.minPreload * a.mC * 9.81 - 1);
     check(`${id}: corner rate from its own mass split (${I.map(a => a.hz.toFixed(2)).join('/')} Hz <= ${SU.hz}, >= -25 %), unsprung ${n2(SU.unsprung * 100)} % of the corner, tyre ${SU.tireK}x, preload >= ${SU.minPreload * 100} %`,
-      hzOk && mu && kt && pre && Math.abs(I[0].mC + I[1].mC - c.mass / 2) < 1e-6, `corner ${I.map(a => a.mC.toFixed(0)).join('/')} kg, unsprung ${I.map(a => a.mu.toFixed(1)).join('/')} kg, F0 ${I.map(a => a.F0.toFixed(0)).join('/')} N`);
+      (isM7(cfg) || (hzOk && mu && kt && pre)) && Math.abs(I[0].mC + I[1].mC - c.mass / 2) < 1e-6,   /* model 7: the block comes from the rig's identity (lint: no drift), not this recipe */ `corner ${I.map(a => a.mC.toFixed(0)).join('/')} kg, unsprung ${I.map(a => a.mu.toFixed(1)).join('/')} kg, F0 ${I.map(a => a.F0.toFixed(0)).join('/')} N`);
     run(phys, 1);
     let vy = 0, om = 0, sv = 0, p0 = Infinity, p1 = -Infinity, r0 = Infinity, r1 = -Infinity;
     run(phys, 1, () => { const s = car.getState(); vy = Math.max(vy, Math.abs(s.vy)); om = Math.max(om, Math.abs(s.omega)); for (const w of s.wheels) sv = Math.max(sv, Math.abs(w.susSpeed));

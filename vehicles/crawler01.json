@@ -56,15 +56,15 @@
         "stiffness": 11196.464387889468,
         "progression": 1.8,
         "preload": 1997.1480779337871,
-        "damping": 1623.575083375205,
-        "reboundDamping": 2638.309510484708,
+        "damping": 1826.5219687971055,
+        "reboundDamping": 3044.203281328509,
         "digressV": 0.5,
         "digress": 0.5,
         "bumpStopStiffness": 89571.71510311574,
         "bumpStopLength": 0.03599999999999999,
         "unsprungMass": 80,
-        "tyreStiffness": 179701.36363636365,
-        "tyreDamping": 2274.950389069457,
+        "tyreStiffness": 152055,
+        "tyreDamping": 2092.649994624041,
         "arb": 6375.764443103724,
         "arbDisc": true
       },
@@ -74,15 +74,15 @@
         "stiffness": 10624.335456861247,
         "progression": 1.8,
         "preload": 1615.5597160876664,
-        "damping": 1467.249432932577,
-        "reboundDamping": 2384.2803285154378,
+        "damping": 1650.655612049149,
+        "reboundDamping": 2751.092686748582,
         "digressV": 0.5,
         "digress": 0.5,
         "bumpStopStiffness": 84994.68365488997,
         "bumpStopLength": 0.03599999999999999,
         "unsprungMass": 75,
-        "tyreStiffness": 157405.90909090912,
-        "tyreDamping": 2061.5430011170142,
+        "tyreStiffness": 133189.6153846154,
+        "tyreDamping": 1896.3437492671562,
         "arb": 0
       }
     ],
@@ -95,7 +95,7 @@
       "diff": { "front": "open", "rear": "open" }
     },
     "air": {
-      "mul": { "stiff": 1, "comp": 2.6229508196721314 }
+      "mul": { "stiff": 1, "roll": 1, "comp": 1.9277108433734937 }
     }
   },
   "axles": [
@@ -144,8 +144,8 @@
       { "name": "roof rack, cargo, lamp pods", "kg": 30, "x": -0.7, "y": 1.33 }
     ],
     "mass": { "unsprung": [80, 75], "wheel": 42 },
-    "ride": { "hz": [1, 1.05], "zeta": [0.4, 0.65] },
-    "tyre": { "squat": 0.022, "range": 0.24 },
+    "ride": { "hz": [1, 1.05], "zeta": [0.45, 0.75] },
+    "tyre": { "squat": 0.026, "range": 0.24, "carcass": 0.3 },
     "arb": [1, 0],
     "engine": { "inertia": 0.26 },
     "diff": { "front": "open", "rear": "open" },
