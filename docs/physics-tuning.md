@@ -53,6 +53,7 @@
 - `kDig` stays 0.025 (user): raising it LOWERS the H/L- dig ratio (L- digs linearly, H saturates); below ~0.024 the tethered mud test digs too little.
 
 ## Logs, boulders, bridges (`LOG`, `BRIDGE`)
+- Presettle (`_presettle`, `TUNING.phys.presettle` 2 s cap): the level build steps the world (no truck yet) until every tethered log is sunk / frozen and quiet (~40 steps on the shipped levels; ≥ 36 with bridges), then resets `stepCount` / `time` / events: the run starts with everything at rest (no drop-in). Deterministic.
 - Logs/boulders settle, then bed on a gravity-compensated spring-damper (`hz`/`zeta`, `vhz`, `twist`/`creep`). Keep zeta 0.85 + twist 0.25: stiffer hz/vhz launched a truck off a log in the determinism course.
 - ROCK logs (boulders, ridges) freeze `setStatic()` at their bed pose once sunk (`t.frozen`). Terrain-resting ones sink `embed`×diameter, drop ground collision; never roll away (`free: true` = loose prop).
 - `addBridge(def)`: slack plank chain on a parabola (`BRIDGE.sag`·span, `angDamp`); `bridges[]` {x0,x1,y,rail,planks,joints,intact}.

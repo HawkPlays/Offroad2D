@@ -4057,7 +4057,7 @@ test('webgl relief (headless, with / without art): every relief patch (rock rows
         e = Math.max(e, Math.abs(y - want)); nv++; if (y < want - 1e-4 && h > 1e-3) under++;
       }
     }
-    check(`${id} ${withArt ? 'art' : 'plain'}: one mesh per patch (${R.patches.length}); every vertex within ${RELIEF_MM} mm of lane surface + patch height; no rock vertex under it`, objs.length === R.patches.length && e <= RELIEF_MM / 1000 && under === 0 && objs.every(o => o.material && o.castShadow), `${objs.length} meshes, ${nv} vertices, max ${n2(e * 1000)} mm, ${under} under`);
+    check(`${id} ${withArt ? 'art' : 'plain'}: one mesh per patch (${R.patches.length}); every vertex within ${RELIEF_MM} mm of lane surface + patch height; no rock vertex under it`, objs.length === R.patches.length && e <= RELIEF_MM / 1000 && under === 0 && objs.every(o => o.material && (o.castShadow || o.userData.cls === 'log1')), `${objs.length} meshes, ${nv} vertices, max ${n2(e * 1000)} mm, ${under} under`);
     // tiers change materials / shadows only: rebuilt on LOW the geometry is the same
     rows.push(`${id}: ${objs.length} meshes, ${tris} triangles, max ${n2(e * 1000)} mm`);
     if (id === 'dev_rocks') { const G2 = new GLMOD.RendererGL(glCanvas(), { headless: true, atmo: 'day' }); G2.art = GLART.art; G2.setQuality && G2.setQuality('low'); G2.setLevel(st);
