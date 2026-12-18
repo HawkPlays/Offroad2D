@@ -1455,7 +1455,7 @@ export class RendererGL {
         : { tread: tyreMaterial({ color: lin('#1d1d1f'), map: this.tex, ...rub }), face: tyreMaterial({ color: lin('#3a3a3e'), map: this.tex, ...rub }) };
       if (T2) { M.tread.normalScale.set(1.2, 1.2); M.face.normalScale.set(1.1, -1.1); }   // face uv: v up = art up (y flip in the art = −y)
       const RF = G0.rimFinish[lk.rimFinish] || G0.rimFinish.paint;   // metal / paint finish (look.rimFinish), reflections: _applyEnv
-      M.rim = tyreMaterial({ air: false, color: artRim ? 0xffffff : rimCol, map: artRim && T2 ? T2.face : null, vertexColors: true, side: THREE.DoubleSide, roughness: artRim ? 0.6 : RF.rough, metalness: artRim ? 0.2 : RF.metal });
+      M.rim = tyreMaterial({ air: false, color: artRim && !lk.rimTint ? 0xffffff : rimCol, map: artRim && T2 ? T2.face : null, vertexColors: true, side: THREE.DoubleSide, roughness: artRim && !lk.rimTint ? 0.6 : RF.rough, metalness: artRim && !lk.rimTint ? 0.2 : RF.metal });   // look.rimTint: the art rim x look.rim + its finish
       M.front = front; return M;
     };
     const tyreMats = [mkM(true), mkM(true), mkM(false), mkM(false)];   // per wheel (own aired-down uniforms), same programs
@@ -1485,6 +1485,7 @@ export class RendererGL {
       const l = new THREE.Mesh(unitY, steelM), s = new THREE.Mesh(unitY, damperM), c = new THREE.Mesh(coilG, coilM);
       root.add(l, s, c); links.push(l); shocks.push(s); coils.push(c);
     }
+    const shafts = goat && goat.drive ? [0, 1].map(() => { const m = new THREE.Mesh(unitY, damperM); root.add(m); return m; }) : null;   // a kit model's driveshafts: transfer case -> each diff
     // exhaust outlet (chassis frame): behind the cab above the roof, or a tail pipe just BEHIND the body (inside it the body hides the smoke)
     let stack = { x: cb.x0 - 0.09, y: cb.y1 + 0.3, z: B * 0.5, twin: true };   // = the Bogger's drawn stacks, one each side (z and -z): both smoke
     if (lk.style && lk.style !== 'truck' && lk.style !== 'bogger') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
@@ -1496,7 +1497,7 @@ export class RendererGL {
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(8, 6, TUNING.render.gl.blobTyre, this.scene));
     this._sec = null; this.truck = { root, body, wheels, sec, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
     this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.revC = revC; this.truck.revK = 0; this.truck.tailBase = tailM.color.clone();
-    if (goat) { this.truck.model = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = goat.shockZ ?? B - 0.07; this.truck.shockTops = goat.shocks || null; }   // coil tops inside the wells (not through the flares); a model's own coil-over tops (cage / frame brackets)
+    if (goat) { this.truck.model = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = goat.shockZ ?? B - 0.07; this.truck.shockTops = goat.shocks || null; this.truck.shafts = shafts; this.truck.drive = goat.drive || null; }   // coil tops inside the wells (not through the flares); a model's own coil-over tops (cage / frame brackets)
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
     // wet look (gl-scene wetPatch): every lit part darkens + glosses under the chassis-frame water line; tyres whole (front / rear axle)
     { const K = this.truck; K.wet = wetUniforms(); K.wetT = [wetUniforms(), wetUniforms()];
@@ -1778,6 +1779,11 @@ export class RendererGL {
       const pa = L.position, pb = R.position, za = pa.z + L.userData.kn.position.z, zb = pb.z + R.userData.kn.position.z;
       this._seg(X.tube, pa.x, pa.y, za, pb.x, pb.y, zb, 0.06);
       X.diff.position.set((pa.x + pb.x) / 2, (pa.y + pb.y) / 2 - 0.02, (za + zb) / 2);
+      if (K.shafts) {                                                  // driveshaft: the transfer case (sprung body) to the diff's pinion, rides with the axle
+        const T3 = this._t3 || (this._t3 = new THREE.Vector3()), tc = K.drive.tc, D = X.diff.position, sx = Math.sign(tc[0] - D.x) || 1;
+        T3.set(tc[0], tc[1], tc[2]).applyEuler(K.body.rotation);
+        this._seg(K.shafts[a], T3.x, T3.y, T3.z, D.x + sx * 0.16, D.y + 0.03, D.z, 0.038);
+      }
     }
     root.updateMatrixWorld(true);
     this._fallClear(v);

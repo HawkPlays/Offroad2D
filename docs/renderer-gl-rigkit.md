@@ -20,7 +20,8 @@ never reads a model. Status of the rig-models work: `rig-models-status.md`.
   winch mount), antenna, exhaust. The renderer puts the antenna whip at `attach.antenna` (Goat: none = the cowl).
 - `heads` / `tails` = lens centres (renderer beams / glows). Optional build outputs: `shocks` = coil-over tops [front, rear]
   (near side, on a cage / frame bracket the model draws; else the physics mount under the panel, z clamped by `shockZ`);
-  `smoke` = exhaust outlet {x, y, z, twin, xFar, yFar} (staggered twin stacks; else the renderer's style default).
+  `smoke` = exhaust outlet {x, y, z, twin, xFar, yFar} (staggered twin stacks; else the renderer's style default);
+  `drive` = {tc, tcF} transfer-case outputs (body frame): the renderer draws a driveshaft from each to its axle's diff.
 - Coil-overs (renderer, every rig): top eye on the sprung body, lower eye on a bracket on the axle tube just inboard of the
   knuckle (hub y + 5 cm), so they stretch and compress with the wheel travel.
 
@@ -33,7 +34,7 @@ never reads a model. Status of the rig-models work: `rig-models-status.md`.
   (section along a path), `sheet`, `inward` (seen from inside), `creaseNormals`.
 - Material kinds `MAT`: c colour × atlas, r roughness, m metal, k lamp (1 head, 2 tail, 3 amber, 4 reverse), g = grunge
   atlas, x = brightness over the mid-grey grunge when textured (white parts: `cageW`). Tube-chassis kinds: cageD (dark grey
-  powder-coat, the default tube), cageW, panelIn, armor, mesh, red, alloy.
+  powder-coat, the default tube), cageW, panelIn, armor, mesh, red, alloy, polish (polished stacks).
 - `assemble()`: 2 draw calls (`rig-body` opaque, `rig-glass`; glass hidden when empty), lamp emissive from the renderer's
   lamp colours, worn-glass shader (windows only).
 - `geometrySteps(key, gen)` caches the built parts; a rig swap / tier switch only re-merges.
@@ -87,20 +88,29 @@ never reads a model. Status of the rig-models work: `rig-models-status.md`.
 
 ## Mud Hippo (crawler02, `look.model: "bogger"`)
 - An old full-size pickup lifted over huge tyres, drawn at the Bogger_side ref's proportions (181 px/m by the arch centres,
-  roof aligned: the tyre top meets the arch top at rest). Body half-width 0.78 m = the physics chassis half-width (tyre inner
-  faces); the tyres stand outboard (outer face 1.30 m, the widest-rig rule); flares reach 0.93 m.
-- `body`: front clip + cab lower as one shell (both arch notches through it, `well` liners at z 0.47 behind them), bed (thin
-  walls with the rear arch, floor, wheel tubs, front wall, tailgate), greenhouse side frames with the window holes, roof, back
-  wall with the rear window, vent window divider, matte black bonnet (loft, raised centre), grille surround (cells painted).
-- `fenders` (black flares swept along both arches), `frame` (ladder rails), `bumpers` (black steel front bumper with a deep
-  centre, red tow hooks, rear step bumper + hitch), `winch` (drum behind the bumper, fairlead at the physics mount),
-  `lights` (rectangular head lamps, amber turn lamps, fender markers, tall tail lamps with reverse cells), `mirrors` (square
-  heads on stalks), `snorkel` (near side: along the fender top, up the A pillar, head above the roof facing forward = intake
-  1.55 m), `exhaust` (twin stacks rising through the front corners of the bed, staggered in x so both read in side view,
-  slash-cut tips, perforated shields; `smoke` from both tips), `rack` (red jerry can + mud shovel in the bed), `interior`
-  (bench seat, dash, big wheel, gear stick), `glass`; `lightbar` (roof) and `sliders` (rock sliders): built, not fitted.
-- Atlas: worn orange, black bonnet top / skirt / nose, black rocker band + stripe, door gap, crease line, handle, fuel door,
-  a blank decal slot on the bed (customisation), grille cells + lamp recesses, valance slots, tailgate stamping + handle;
-  rust at the bed corners / arch lips / door bottoms, mud low + spray behind the tyres, wear on the door edge and bed caps.
-- Coil-overs: tops on brackets under the front fender / under the bed floor, in front of the arch liners.
-- Triangles: 3 720 as fitted, LOW 2 200 (every part 4 160 / 2 420). Paint `#e46f1c`; the kit mutes paint hard, so the atlas multiplies it back to the ref's burnt orange; the matte black bonnet is re-darkened after the masks (only a little chalk shows).
+  roof aligned). Body half-width 0.78 m = the physics chassis half-width (tyre inner faces); the tyres stand outboard (outer
+  face 1.30 m, the widest-rig rule).
+- `body`: front clip + cab lower as one shell, round arch openings (the ref's curve opened to 0.70 m round the hubs, top
+  0.46 m: ~8 cm clear of the tyre at rest) cut through it and the bed walls, `well` liners at z 0.47 above the frame line;
+  bed (walls, rail caps, black corner caps, floor, wheel tubs, front wall, tailgate with a proud stamping + black cap),
+  greenhouse side frames with the window holes, upright screen (A pillar 0.985,0.83 → 0.625,1.41), roof, back wall + rear
+  window, vent divider, wipers, matte black bonnet (loft, raised centre), grille surround with chrome frame + bars, chrome door
+  handles, fuel door.
+- `fenders`: wide black flares swept round both arches out to z 1.06 (over the inner half of the tread; the tyre clips
+  them only near full bump), black rocker trim along the cab, the bed and the front fender bottoms.
+- `frame` (ladder rails kicked up over the axles, cross members, body mounts), `engine` (gearbox + transfer case, skid plate
+  at −0.535, saddle fuel tank on the near side: hangs low enough to read under the cab at the game camera), `bumpers` (black
+  steel front bumper, red tow hooks, rear step bumper + hitch), `winch`, `lights` (rectangular head lamps in chrome bezels,
+  amber turn lamps, fender markers, tall tail lamps with reverse cells), `mirrors`, `snorkel` (near side, up the A pillar,
+  intake 1.55 m), `exhaust` (run + muffler under the cab, down-pipes into twin polished stacks rising through the bed's front
+  corners, staggered in x, bent at the top, slash-cut tips, perforated shields; `smoke` from both tips), `rack` (jerry can +
+  shovel), `interior`, `glass`; `lightbar` and `sliders` built, not fitted.
+- `drive` = transfer-case outputs: the renderer runs a driveshaft from each to its axle's diff (rides with the wheel travel).
+  Coil-overs: tops on brackets under the front fender / bed floor, in front of the arch liners. Rims: `look.rimTint` (the tyre
+  art's rim × `look.rim` + `rimFinish`) = matte black.
+- Atlas: burnt orange (the kit's muted paint multiplied back), panel tones (door, bed, sun-faded cab top), roughness sheen
+  blots, black bonnet (re-darkened after the masks) + rocker band, panel lines, handle recess, fuel door, a blank decal slot on
+  the bed, grille cells + lamp recesses, valance slots, tailgate seams; masks: rust low / arch lips / corners, mud low and round
+  the arches, edge wear (arch lips, door edges, bed caps, bonnet front, tailgate); grime: gradient low, drips, mud spray fans
+  up and behind each tyre (short flecks, densest at the arch), wet patches; dust on the roof and caps, not the bonnet.
+- Triangles: 5 370 as fitted, LOW 3 240 (every part ~5 810 / 3 450). Paint `#e46f1c`.

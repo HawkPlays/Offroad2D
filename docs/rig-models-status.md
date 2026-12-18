@@ -6,8 +6,9 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 
 ## Where it stands
 - Phase A DONE 2026-12-18 (kit + Buggy), reviewed; the review's Buggy fixes are in phase B.
-- Phase B DONE 2026-12-18: Buggy fixes in the kit + the Bogger (Mud Hippo); lint, smoke, full (141 / 141) green; phone
-  shots + frame cost taken (Chrome reopened with the user's OK). STOPPED for the user's review.
+- Phase B review 1 (2026-12-18): Buggy approved (cage colour, tube count, coil-overs). Bogger read cartoony: reworked
+  (underbody, real arches + wide flares, matte black rims, polished bent stacks, trim / bezels / handles / tailgate, upright
+  screen, grime). Shots `B2_bogger_*`. STOPPED again for the user's review.
 - Next (on the user's go): C = Truggy, then D Fango, then `docs/rig-models.md`, push, APK.
 
 ## User decisions (phase A review, apply to every rig)
@@ -36,27 +37,32 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 
 ## Numbers
 - Buggy: 5 450 triangles fitted (5 900 every part), LOW 2 760 (3 000); 2 draw calls.
-- Bogger: 3 720 fitted (4 160 every part), LOW 2 200 (2 420); 2 draw calls.
+- Bogger: 5 370 fitted (5 810 every part), LOW 3 240 (3 440); 2 draw calls.
 - Sim untouched: determinism test passes; only renderer / models / tests / data records changed.
 
 ## Frame cost
-- S23U, level02 day, gl-compare background tab, `o2dBench(200)` p50 per page (2 rounds, Jeep / Bogger / Buggy alternated):
+- S23U, level02 day, gl-compare background tab. Round 1 (`o2dBench(200)` p50 per page, Jeep / Bogger / Buggy alternated):
   MED Jeep 21.5 / 21.1 ms, Bogger 21.7 / 16.8, Buggy 20.9 / 21.0; LOW Jeep 10.0 / 9.5 / 11.1, Bogger 9.0 / 8.2,
-  Buggy 9.3 / 15.0 / 12.9 / 10.4 (another session loaded the phone: p90 jumped to 22-24 ms on the noisy runs).
-- Body on / off in one page (`o2dAB`, the model group hidden): body cost MED Jeep 1.3, Buggy 1.7, Bogger 0.7 ms; LOW Jeep
-  0.1 / 0.8, Buggy 0.4 / 1.4, Bogger 1.7 / −0.6 / 0.6. Draw calls 91-93 for all three.
-- Reading: the Bogger is at or under the Jeep; the Buggy is level with it within the noise (its body maybe +0.4 ms, the
-  noise is ±0.7). Re-measure on an idle phone before the merge.
-
+  Buggy 9.3 / 15.0 / 12.9 / 10.4. Body on / off (`o2dAB`): MED Jeep 1.3, Buggy 1.7, Bogger 0.7 ms; LOW Jeep 0.1 / 0.8,
+  Buggy 0.4 / 1.4. Draw calls 91-93.
+- Reworked Bogger (5.4k tris + 2 driveshaft meshes), `o2dAB` same page: MED frame 17.6 ms (Jeep 25.8), body 0.1 (Jeep 3.8);
+  LOW 18.2 (Jeep 19.7), body 1.4 (Jeep 1.3). The phone was loaded by another session all along (LOW frames 16-20 ms vs
+  9-10 earlier): at or under the Jeep within the noise; re-measure on an idle phone before the merge.
 ## Art vs physics gaps (for step 7 phase C)
 - Buggy: belly rail at −0.35 m (physics frame bottom −0.10); nose bumper hoop to x 2.11 (physics 1.90); tail −1.86 (−1.95);
   intake 1.0 (physics floods at the roof 1.35); sprung CoM (budget) x −0.37 y 0.31 vs 0 / 0.05; pitch inertia 660 vs 1050.
-- Bogger: tail at −3.06 (physics −2.65: the ref's long bed); rocker −0.235 under the cab (physics −0.12); bed top 0.76 (0.80);
-  cab back −0.53 (−0.85); body half-width 0.78 = the physics limit (the front ref reads ~1.0 m: the tyres would sit under a
-  real body); intake (snorkel head) 1.55 vs the physics box top 1.45 and the planned identity `intake` 0.8; sprung CoM
-  (budget) x 0.29 y 0.25 vs 0.1 / 0; pitch inertia 4 880 vs 4 400.
+- Bogger: tail at −3.06 (physics −2.65: the ref's long bed); underbody (transfer-case skid) at −0.535, frame −0.32, rocker
+  −0.235 (physics bottom −0.12); bed top 0.76 (0.80); cab back −0.53 (−0.85); body half-width 0.78 = the physics limit (the
+  front ref reads ~1.0 m); intake (snorkel head) 1.55 vs the physics box top 1.45 and the planned identity `intake` 0.8;
+  sprung CoM (budget) x 0.29 y 0.25 vs 0.1 / 0; pitch inertia 4 880 vs 4 400.
+- Bogger tyres / arches: the physics tyre (r 0.62) is a touch bigger than the ref's arches (r ~0.59 round the hub), so the
+  arches are opened to 0.70 m; for the "Mud Hippo" a bigger tyre (r ~0.66-0.70, ~1.35 m) would fill them like the ref
+  (phase C: tyre size from the art, not the body shrunk). Bump travel 0.56 m lifts the tyre 0.34 m above the arch top: the
+  flares clip the tread near full bump (phase C: travel / bump stop from the arch).
+- The 2.5D camera looks down: parts under the body inboard of the rocker (frame, axles, diffs, driveshafts) hide behind it;
+  only what hangs low or sits near the near side reads (skid, saddle tank, tyres). Lowering the body relative to the hubs
+  would show more, at the cost of the arch fit.
 - No gap: wheelbase, track, tyre size, hub heights, roofs.
-
 ## My calls (not confirmed by the user)
 - Bogger stacks: the side ref shows both stacks behind the cab, the rear ref puts them at z ±0.35 inside the bed; built in
   the bed's front corners at z ±0.36, staggered 0.14 m in x so both read in side view; slash-cut tips high at the back as
@@ -68,11 +74,15 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 - Buggy nerf bars (`sliders`) now built but not fitted (the refs show none); coil-overs near-vertical at the axles as the
   ref shows (the physics shock tops stay where they are).
 - Thicker than real: Buggy tubes 6 cm (braces 4.4), Bogger stacks 13 cm, snorkel 11 cm, mirror stalks 2.8 cm.
+- Bogger review fixes: arches opened past the ref to clear the physics tyre; flares to z 1.06 (not the full tyre width, so
+  bump travel mostly passes outboard); the rims tinted from the tyre art (`look.rimTint`) rather than a new rim art;
+  driveshafts drawn by the renderer (kit `drive`), the coil-overs stay (no leaf springs); the saddle tank added so the
+  underbody reads at the game camera.
 
 ## Touches not asked for
 - Buggy (phase A, kept): number roundel, unfitted light bar, farm jack, extinguisher, harness straps, whip antenna.
 - Bogger: red tow hooks on the front bumper; a red jerry can + mud shovel strapped in the bed (the handle shows over the bed
-  rail); a blank decal slot on the bed side (customisation); whip antenna on the bed's front corner.
+  rail); a blank decal slot on the bed side (customisation); whip antenna on the bed's front corner; a saddle fuel tank.
 
 ## raw/ and refs: proposal (approved, applied only at the merge into main)
 ```
@@ -91,4 +101,6 @@ Already moved in phase A (nothing reads them): `Props/Grass/` → `_old/Props/Gr
   it. A frozen browser: `adb shell am unfreeze <pid>` (`/root/o2d_tools/rm/shot.sh` loops it over both). When the phone is
   out of memory (other sessions' render tests) the socket accepts but never answers: wait, don't force-stop the browser.
 - `assets/raw` is a symlink in the worktree (to the shared checkout), excluded in `.git/info/exclude`.
+- `shot.sh` must unfreeze Chrome's sandboxed renderer processes too (not only the browser process), and a level02 page at
+  q=high can get Chrome killed under memory pressure: reopen (monkey, then HOME; user OK 2026-12-18), WAIT=9000.
 - A per-triangle kind fn used with `both()` must test the outer side with `nz * z`, not the sign of nz (the mirror flips it).

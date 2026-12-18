@@ -7,7 +7,8 @@
     "tyreArt": "bogger",
     "links": 4,
     "tread": { "lugs": 10, "kind": "paddle", "depth": 0.09 },
-    "rim": "#3a3b40",
+    "rim": "#2a2b2e",
+    "rimTint": true,
     "rimFinish": "matte",
     "coil": { "spring": "#d8dade", "body": "#1d1e22" }
   },
@@ -98,8 +99,8 @@
   "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2100, "lockSpeed": 5.5, "transGain": 0.3, "transSteepGain": 2.5 },
   "identity": {
     "feel": "heavy and slow to answer: big axles and tyres, wallows then settles, lazy spin-up that keeps turning; floats over mud, clumsy and stiff-legged on rock",
-    "art": {"src": "gl-bogger.js (BOGGER_ART) + Bogger_side ref, 181 px/m by the arch centres, roof aligned", "wheelbase": 3.5, "track": 2.1, "tyreRadius": 0.62, "tyreWidth": 0.496, "hubY": -0.226, "bumpY": 0.18, "topY": 1.45, "roofY": 1.45, "beltY": 0.79, "hoodY": 0.837, "bedY": 0.76, "bellyY": -0.235, "sillY": -0.235, "frontX": 2.61, "rearX": -3.06, "cabBackX": -0.53, "halfBody": 0.78, "halfRoof": 0.72, "halfFlares": 0.93, "intakeY": 1.55, "stackY": 1.625, "lightBarY": 1.53,
-      "outline": [[[-3.14, -0.02], [-3.07, -0.17], [-2.95, -0.17], [-2.3, -0.14], [-1.75, 0.36], [-1.19, -0.17], [-0.6, -0.25], [1.12, -0.25], [1.75, 0.37], [2.36, -0.21], [2.62, -0.21], [2.7, 0], [2.7, 0.12], [2.6, 0.58], [2.525, 0.62], [2.42, 0.74], [2, 0.82], [1.01, 0.86], [0.473, 1.4], [0.38, 1.47], [-0.44, 1.47], [-0.55, 1.37], [-0.55, 0.78], [-2.99, 0.78], [-3.07, 0.07], [-3.14, 0.07]]] },
+    "art": {"src": "gl-bogger.js (BOGGER_ART) + Bogger_side ref, 181 px/m by the arch centres, roof aligned", "wheelbase": 3.5, "track": 2.1, "tyreRadius": 0.62, "tyreWidth": 0.496, "hubY": -0.226, "bumpY": 0.18, "topY": 1.45, "roofY": 1.45, "beltY": 0.79, "hoodY": 0.837, "bedY": 0.76, "bellyY": -0.535, "sillY": -0.235, "frontX": 2.61, "rearX": -3.06, "cabBackX": -0.53, "halfBody": 0.78, "halfRoof": 0.72, "halfFlares": 1.06, "intakeY": 1.55, "stackY": 1.81, "lightBarY": 1.53, "frameY": -0.32, "archTopY": 0.46, "archR": 0.7,
+      "outline": [[[-3.14, -0.02], [-3.07, -0.17], [-2.95, -0.17], [-2.47, -0.17], [-2.4, -0.15], [-1.12, -0.15], [-0.96, -0.34], [-0.5, -0.53], [-0.3, -0.56], [0.75, -0.56], [0.96, -0.36], [1.12, -0.15], [2.35, -0.15], [2.45, -0.21], [2.62, -0.21], [2.7, 0], [2.7, 0.12], [2.6, 0.58], [2.525, 0.62], [2.42, 0.74], [2, 0.82], [1.01, 0.86], [0.625, 1.43], [0.55, 1.47], [-0.44, 1.47], [-0.55, 1.37], [-0.55, 0.78], [-2.99, 0.78], [-3.07, 0.07], [-3.14, 0.07]]] },
     "budgetNote": "estimate from the model's parts (phase C: check against a real lifted full-size pickup before deriving)",
     "budget": [
       {"name": "frame rails, cross members, body mounts", "kg": 420, "x": 0, "y": -0.14, "w": 5.2, "h": 0.15},

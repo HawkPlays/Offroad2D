@@ -17,7 +17,7 @@ export const MAT = {
   lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 }, cage: { c: '#55575a', r: 0.75, m: 0.5, g: 1 }, bezel: { c: '#1c1c1b', r: 0.45, m: 0.05, g: 1 },
   // tube-chassis rigs: worn dark grey powder-coat tube (cageD; cageW = white), the back of a painted panel, bare armour plate, mesh / radiator core, accents
   cageD: { c: '#5a5c5e', r: 0.8, m: 0.3, g: 1 }, cageW: { c: '#e9e6dc', r: 0.9, m: 0.05, g: 1, x: 1.75 }, panelIn: { c: '#23262c', r: 1.2, m: 0.1, g: 1 }, armor: { c: '#70747a', r: 0.8, m: 0.55, g: 1 },
-  mesh: { c: '#141516', r: 1.1, m: 0.2, g: 1 }, red: { c: '#8a2218', r: 0.6, m: 0.05, g: 1 }, alloy: { c: '#8c9096', r: 0.6, m: 0.7, g: 1 },
+  mesh: { c: '#141516', r: 1.1, m: 0.2, g: 1 }, polish: { c: '#d2d6d8', r: 0.32, m: 0.55, g: 1 }, red: { c: '#8a2218', r: 0.6, m: 0.05, g: 1 }, alloy: { c: '#8c9096', r: 0.6, m: 0.7, g: 1 },
 };
 // tail-light lens cells tl0..tl6 (red) / rv0..rv6 (clear reverse): darker -> brighter, glow weight 0.25 -> 1.75
 for (let q = 0; q < 7; q++) {
