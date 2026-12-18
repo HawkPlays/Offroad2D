@@ -9,8 +9,12 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
 - Phase A DONE (kit + Buggy), approved. Phase B DONE: Bogger closed out 2026-12-18 (faded paint, body widened to the ref,
   shots `B4_bogger_*`).
 - Phase C DONE 2026-12-18: Truggy built (`engine/gl-truggy.js`), shots `C_truggy_*`.
-- Phase D BUILT 2026-12-18: Fango (`engine/gl-fango.js`, crawler05 `look.model: fango`), shots `D_fango_*` (day, night,
-  showroom, side, rear + `_vs_ref`). STOPPED for the user's review.
+- Phase D BUILT 2026-12-18: Fango (`engine/gl-fango.js`, crawler05 `look.model: fango`), shots `D_fango_*`. Review 1
+  (user): keep the code body, Thrixel = shape reference only; variable width, haunches, sculpted nose, rounded pods, side
+  skirt, window relief, own cues instead of the Countach ones. Rework done: clay `thrixel-trial-shots/clay2_*`, painted
+  (software atlas render, phone unavailable) `D2_fango_paint_*`. STOPPED for review.
+- Queued after the Fango (own STOP): touch-up pass on every rig (Buggy roundel, Truggy tumblehome / crown + worn roundel,
+  Jeep underbody + realistic rust, Bogger rounded roof / bonnet edges); see memory / the user's message of 2026-12-18.
 - Open on D: front + LOW-tier shots and the frame cost vs the Jeep (phone Chrome lost its window; the user: background shots
   only, do not disturb the screen, skip if not possible: use `rm/shot4.sh`, it never starts Chrome); the side-by-side with
   the Thrixel shell (`assets/raw/thrixel/fango`).
@@ -41,7 +45,7 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
 
 ## Numbers
 - Triangles fitted (every part) / LOW: Buggy 5 450 (5 900) / 2 760; Bogger 10 600 (11 100) / 5 400; Truggy 11 670 (11 740) /
-  5 310; Fango 8 360 (8 420) / 3 310. 2 draw calls each (+ the renderer's suspension meshes, as every rig).
+  5 310; Fango 8 910 (8 970) / 4 430. 2 draw calls each (+ the renderer's suspension meshes, as every rig).
 - Sim untouched: only renderer / kit / models / data records / tests changed. Smoke 76 + 1 known XFAIL.
 
 ## Frame cost (S23U, level02 day, gl-compare background tab, `o2dAB` whole rig on / off, p50 ms, rig cost = on − off)
@@ -64,7 +68,7 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
   mouth) 0.965 (physics floods at the roof 1.22). Sprung CoM (budget): x 0.335 vs 0.10, y 0.43 vs −0.05; pitch inertia 1805
   vs 2000; mass 1393 vs 1458 kg.
 - Fango HEIGHT: body lifted 0.14 m (roof 1.14 vs 1.0; scoop top 1.21; floor −0.07 vs the physics belly −0.12 = the art belly
-  skid). WIDTH: art half-width 0.92 m vs `_chW` 0.64 (+0.28 each side; tyre outer face 1.016). Nose 2.285 (bumper, physics
+  skid). WIDTH: art half-width 0.92 m (rear haunch; waist 0.835) vs `_chW` 0.64 (+0.28 each side; tyre outer face 1.016). Nose 2.285 (bumper, physics
   2.30); tail −2.225 (−2.30). The physics `bed` (to y 0.6) = the engine cover + buttresses (to 0.96 at the cab). Intake (roof
   scoop) 1.18 vs identity `intake` 0.45. Sprung mass budget 1350 kg vs 1500; CoM not compared yet.
 - Every lifted / widened body: until phase C takes the art, the drawn shell overhangs what collides (sides, roof).
@@ -78,8 +82,8 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
   grille, single ram scoop, straight bumper); side pipes under the sills instead of a tail pipe (test rule extended); deck
   skirts dark sheet steel, not body colour; the ref's upright handle over the deck read as the fuel cell's filler neck;
   body sides flat with a pressed crease (the ref's nose is more pointed in plan); oxide red numbers (`TINT`, `WASH`, `CHALK`).
-- Fango: LIFT 0.14 (floor on the physics belly) and arches opened to r 0.53 (the ref's ~0.40); uniform body width 0.92 (the
-  ref's haunches bulge); paint lighter / more purple than the ref's near-black aubergine (readable at night) and only lightly
+- Fango: LIFT 0.14 (floor on the physics belly) and arches opened to r 0.53 (the ref's ~0.40); the width curve (`hwF`) and the
+  character line (`CL`) shapes; the replacement cues (chevron vents, ladder tail lamps, rear gill, blisters + hip kick); paint lighter / more purple than the ref's near-black aubergine (readable at night) and only lightly
   weathered (identity "alloy precision": light bloom, rust on the sills only, kit `masks` opt); half-raised lamp pods (the
   ref's lamps are flush); bumper stretched to the winch mount; sub-frame + towers alloy-grey; no antenna (wedge style).
 - The Buggy keeps its own lamps (approved look). Thicker than real: tubes 6 cm, Bogger stacks 11.6 cm, coil wire 3.4 cm.
