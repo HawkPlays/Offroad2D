@@ -95,3 +95,23 @@ Kit: `renderer-gl-rigkit.md` (parts, atlas tools, tiers). Goat: `renderer-gl-goa
   blooms, edge wear; `grime`: a dust band along the side, a film toward the sills, a fan behind each front tyre, the cab's
   back wall caked by the rear tyres.
 - Rims bronze (`look.rim` `#a9844f`, `rimFinish: bronze`). Triangles: 11 700 as fitted, LOW 5 300.
+
+## Fango GT (crawler05, `look.model: "fango"`)
+- `engine/gl-fango.js`: a lifted mid-engine wedge coupe drawn in its own body frame at the Fango_S ref's proportions (223 px/m:
+  both arch centres on the axles) and stored `LIFT` 0.14 m higher (roof 1.14 vs the physics 1.0; the flat floor ≈ the physics
+  belly). Body half-width 0.92 m, greenhouse 0.70 → 0.52 (leaning), flares 1.01 (tyre outer face 1.016).
+- Shell: one full-width extrusion nose → ducktail, both arches cut through round the hub's full-bump position (r 0.53); crowned
+  bonnet skin + raised centre + two vents; greenhouse and flying buttress = ONE leaning wall per side (door glass, quarter
+  glass, filler cap); roof + scoop (the intake); cab back wall with its window; a black louvred engine cover between the
+  buttresses; the cabin floor is its own sheet on the shell top (the shell top stays paint: the shoulders show).
+- In each arch gap: sub-frame rail, a shock tower hoop with the coil-over's top plate (in view, spring-top rule), bump stop,
+  liner. Under the floor: transfer case (`drive` outputs), belly skid = `art.bellyY`, link brackets (`susp.links`).
+- Lamps: kit `headLampRect` recessed in a half-raised body-colour pod on each nose corner, amber strips on the nose face; twin
+  ROUND tail lamps per side in a dark panel (the ref; built in the model from `tl` kinds, not the kit cluster), a clear reverse
+  strip under the ducktail. Twin polished tail pipes in the tail's mesh panel (`smoke` twin, behind the body).
+- Bumpers: a chunky front bumper out to the physics winch mount (fairlead in its face, red hooks); rocker band, lower nose,
+  lower tail and that bumper are paint-kind, painted black in the atlas. Kit flares (k 1.2, bolted) + a side scoop behind each
+  door (`fenders`). Upgrade built, not fitted: roof light bar.
+- Paint: aubergine (kit base × `TINT` + a grey-violet wash), dead flat, a LIGHT chalk bloom, wear on edges, rust only on the
+  sills: `K.masks(..., { rust: 0.45, fade: 0.25 })` (alloy panels), graded grime + a fan behind each tyre. Faint door roundel.
+- 8.4k triangles (LOW 3.3k), 2 draw calls. Rims silver alloy (truck JSON `look`).

@@ -537,8 +537,10 @@ export function atlasPainter(C, H, R, paintHex, lay = LAY) {
    *  (line / soft / spot / band / fill; channel 0 rust, 1 dirt, 2 wear; metres) into a small propensity canvas, x fbm noise in
    *  metre space -> paint layers at 1 / mres of the atlas, scaled up: sun fade (chalky), wear-through (primer -> bare steel), rust
    *  (stain -> blisters -> rust-through), mud (dried edge, wet core) or top dust. M = a mask atlas canvas context to fill
-   *  (R wear, G rust, B dirt) for export, or null. */
-  function* masks(MASKS, mres = 2, M = null) {
+   *  (R wear, G rust, B dirt) for export, or null. opt = { rust, fade }: factors on the rust that the noise alone starts (0 = rust
+   *  only where the propensity says) and on the base sun fade; default 1 / 1. */
+  function* masks(MASKS, mres = 2, M = null, opt = null) {
+    const rk = opt && opt.rust != null ? opt.rust : 1, fk = opt && opt.fade != null ? opt.fade : 1;   // opt: scale the noise-born rust / the base sun fade (alloy panels: Fango)
     const CH = ['255,0,0', '0,255,0', '0,0,255'], st = new Float32Array(8);   // over-composite state: C rgb a, R v a, H v a
     const oc = (r, g, b, a) => { if (a <= 0.002) return; const A = st[3], na = a + A * (1 - a), w = A * (1 - a); st[0] = (r * a + st[0] * w) / na; st[1] = (g * a + st[1] * w) / na; st[2] = (b * a + st[2] * w) / na; st[3] = na; };
     const og = (i, v, a) => { if (a <= 0.002) return; const A = st[i + 1], na = a + A * (1 - a); st[i] = (v * a + st[i] * A * (1 - a)) / na; st[i + 1] = na; };
@@ -567,11 +569,11 @@ export function atlasPainter(C, H, R, paintHex, lay = LAY) {
           const n = NZ.fbm(a * 3.1, b * 3.1, 4) - 0.5, nh = NZ.fbm(a * 13 + 5.3, b * 13 + 2.9, 3) - 0.5, nb = NZ.v(a * 55 + 1.7, b * 55 + 8.1);
           st.fill(0);
           const fz = top ? 1 : end ? 0.1 + 0.6 * sm(0.4, 1.2, b) : 0.15 + 0.85 * sm(0.5, 1.25, b), fade = Math.max(0, Math.min(1, fz * (0.3 + n * 2.2 + nh * 0.6)));
-          oc(168, 168, 140, fade * 0.42); og(4, 205, fade * 0.7);                                         // sun fade (chalky)
+          oc(168, 168, 140, fade * 0.42 * fk); og(4, 205, fade * 0.7 * fk);                                         // sun fade (chalky)
           const wv = pW * 0.9 + nh * 0.7 + n * 0.3, primer = sm(0.32, 0.4, wv), bare = sm(0.5, 0.58, wv);
           oc(118, 118, 108, primer * 0.9); og(6, 112, primer * 0.5);                                         // wear: primer
           oc(108 + nh * 40, 106 + nh * 40, 100 + nh * 36, bare); og(4, 100, bare); og(6, 104, bare * 0.6);   // -> bare steel
-          const rv = pR * 0.8 + n * 1.0 + nh * 0.55, stain = sm(0.26, 0.38, rv), core = sm(0.44, 0.5, rv), deep = sm(0.56, 0.7, rv);
+          const rv = pR * 0.8 + n * 1.0 * rk + nh * 0.55 * rk, stain = sm(0.26, 0.38, rv), core = sm(0.44, 0.5, rv), deep = sm(0.56, 0.7, rv);
           oc(118, 64, 34, stain * (0.3 + 0.5 * (nh + 0.5))); og(4, 200, stain * 0.5);                      // rust stain under the paint
           const bl = stain * (1 - core) * sm(0.72, 0.82, nb); oc(132, 100, 66, bl * 0.6); og(6, 178, bl);   // paint blisters
           const pit = nb < 0.3 ? 1 : 0;

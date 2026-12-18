@@ -8,8 +8,13 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
 ## Where it stands
 - Phase A DONE (kit + Buggy), approved. Phase B DONE: Bogger closed out 2026-12-18 (faded paint, body widened to the ref,
   shots `B4_bogger_*`).
-- Phase C DONE 2026-12-18: Truggy built (`engine/gl-truggy.js`), shots `C_truggy_*`. STOPPED for the user's review.
-- Next (on the user's go): D = Fango, then `docs/rig-models.md`, push, APK.
+- Phase C DONE 2026-12-18: Truggy built (`engine/gl-truggy.js`), shots `C_truggy_*`.
+- Phase D BUILT 2026-12-18: Fango (`engine/gl-fango.js`, crawler05 `look.model: fango`), shots `D_fango_*` (day, night,
+  showroom, side, rear + `_vs_ref`). STOPPED for the user's review.
+- Open on D: front + LOW-tier shots and the frame cost vs the Jeep (phone Chrome lost its window; the user: background shots
+  only, do not disturb the screen, skip if not possible: use `rm/shot4.sh`, it never starts Chrome); the side-by-side with
+  the Thrixel shell (`assets/raw/thrixel/fango`).
+- Next (after the review): `docs/rig-models.md`, push, APK.
 
 ## User decisions (apply to every rig; the full list is rig-models-rules.md)
 - Tube cages dark grey (`cageD`), only the tubes the refs show. Coil-overs mounted like real ones; a spring's top is either on
@@ -24,9 +29,9 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
 
 ## What exists
 - Kit `engine/gl-rigkit.js` (shared parts, smooth kinds, atlas tools `grime` + `chalk`), registry `engine/gl-rigs.js` (goat,
-  buggy, bogger, truggy), renderer `truck.model`, `_modelBuild`, `_modelLite`, model outputs `shocks`, `smoke`, `drive`,
+  buggy, bogger, truggy, fango), renderer `truck.model`, `_modelBuild`, `_modelLite`, model outputs `shocks`, `smoke`, `drive`,
   `susp`, `lift`.
-- Models: `gl-buggy.js` (crawler03), `gl-bogger.js` (crawler02), `gl-truggy.js` (crawler04). Art records in each truck JSON
+- Models: `gl-buggy.js` (crawler03), `gl-bogger.js` (crawler02), `gl-truggy.js` (crawler04), `gl-fango.js` (crawler05). Art records in each truck JSON
   `identity` (art + budget), written from the model: `node /root/o2d_tools/rm/artsync.mjs <root> <id>`;
   `node tools/rig-derive.mjs <id>` lists the gaps.
 - Tests: `webgl rig bodies` (`kitFit`: 2 draw calls, part vocabulary, upgrades built but not fitted, shell ≤ `art.halfBody`,
@@ -36,7 +41,7 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
 
 ## Numbers
 - Triangles fitted (every part) / LOW: Buggy 5 450 (5 900) / 2 760; Bogger 10 600 (11 100) / 5 400; Truggy 11 670 (11 740) /
-  5 310. 2 draw calls each (+ the renderer's suspension meshes, as every rig).
+  5 310; Fango 8 360 (8 420) / 3 310. 2 draw calls each (+ the renderer's suspension meshes, as every rig).
 - Sim untouched: only renderer / kit / models / data records / tests changed. Smoke 76 + 1 known XFAIL.
 
 ## Frame cost (S23U, level02 day, gl-compare background tab, `o2dAB` whole rig on / off, p50 ms, rig cost = on − off)
@@ -58,6 +63,10 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
   tail −2.24 (−2.10); cab back −0.55 (−0.75); the physics `bed` box (to y 1.02) is an open tube deck at 0.86. Intake (scoop
   mouth) 0.965 (physics floods at the roof 1.22). Sprung CoM (budget): x 0.335 vs 0.10, y 0.43 vs −0.05; pitch inertia 1805
   vs 2000; mass 1393 vs 1458 kg.
+- Fango HEIGHT: body lifted 0.14 m (roof 1.14 vs 1.0; scoop top 1.21; floor −0.07 vs the physics belly −0.12 = the art belly
+  skid). WIDTH: art half-width 0.92 m vs `_chW` 0.64 (+0.28 each side; tyre outer face 1.016). Nose 2.285 (bumper, physics
+  2.30); tail −2.225 (−2.30). The physics `bed` (to y 0.6) = the engine cover + buttresses (to 0.96 at the cab). Intake (roof
+  scoop) 1.18 vs identity `intake` 0.45. Sprung mass budget 1350 kg vs 1500; CoM not compared yet.
 - Every lifted / widened body: until phase C takes the art, the drawn shell overhangs what collides (sides, roof).
 - No gap on any rig: wheelbase, track, tyre size, hub heights.
 
@@ -69,6 +78,10 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
   grille, single ram scoop, straight bumper); side pipes under the sills instead of a tail pipe (test rule extended); deck
   skirts dark sheet steel, not body colour; the ref's upright handle over the deck read as the fuel cell's filler neck;
   body sides flat with a pressed crease (the ref's nose is more pointed in plan); oxide red numbers (`TINT`, `WASH`, `CHALK`).
+- Fango: LIFT 0.14 (floor on the physics belly) and arches opened to r 0.53 (the ref's ~0.40); uniform body width 0.92 (the
+  ref's haunches bulge); paint lighter / more purple than the ref's near-black aubergine (readable at night) and only lightly
+  weathered (identity "alloy precision": light bloom, rust on the sills only, kit `masks` opt); half-raised lamp pods (the
+  ref's lamps are flush); bumper stretched to the winch mount; sub-frame + towers alloy-grey; no antenna (wedge style).
 - The Buggy keeps its own lamps (approved look). Thicker than real: tubes 6 cm, Bogger stacks 11.6 cm, coil wire 3.4 cm.
 
 ## Touches not asked for
@@ -76,6 +89,9 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
 - Bogger: red tow hooks; jerry can + shovel in the bed; a blank decal slot; whip antenna; rear tank; bump stops; step pad.
 - Truggy: bonnet pins; a farm jack clamped on the deck plate; the ghost of a number panel on the door (decal slot); a red
   tow hook on the winch plate; a roof light bar built, not fitted (upgrade); whip antenna on the main hoop.
+
+- Fango: roof scoop as the intake; half-raised lamp pods; a faint number roundel on the door (decal slot); a side scoop behind
+  each door; red tow hooks; a roof light bar built, not fitted (upgrade).
 
 ## raw/ and refs: proposal (approved, applied only at the merge into main)
 ```
@@ -90,6 +106,8 @@ Already moved in phase A (nothing reads them): `Props/Grass/` → `_old/Props/Gr
 (`tools/rig-preview.html` REG, `/root/o2d_tools/rm/compose.sh`).
 
 ## Traps
+- Shots: `rm/shot4.sh` = background tab only (never starts / fronts Chrome; user 2026-12-18). "Could not find TabModelList" =
+  Chrome has no window: no shot possible until the user opens Chrome.
 - Phone shots: `/root/o2d_tools/rm/shot3.sh <out> "<query>" "<expr>"` (port 8081 = the worktree's `tools/serve.py`; it hangs
   now and then: restart it). Chrome in the background gets killed after 1-2 level02 pages (also at q=med): shot3 checks the
   devtools socket (`@chrome_devtools_remote` in /proc/net/unix; a bare `com.android.chrome` process without it is not the

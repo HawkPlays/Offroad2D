@@ -1,7 +1,7 @@
 # Rig-model kit (GL, code-built rig bodies)
 
 `engine/gl-rigkit.js` = what every code-built rig body shares. Models: `gl-goat.js` (Goat, `renderer-gl-goat.md`),
-`gl-buggy.js` (Cage Frog), `gl-bogger.js` (Mud Hippo): `renderer-gl-rigs.md`. Registry: `engine/gl-rigs.js` `RIG_MODELS` /
+`gl-buggy.js` (Cage Frog), `gl-bogger.js` (Mud Hippo), `gl-truggy.js`, `gl-fango.js`: `renderer-gl-rigs.md`. Registry: `engine/gl-rigs.js` `RIG_MODELS` /
 `rigModel(look.model)`. Render only: the sim never reads a model. Status of the rig-models work: `rig-models-status.md`.
 
 ## Add a rig
@@ -70,7 +70,8 @@
   `raised`, `rectM`, `chipAlong`, `streak`, `rustSpot`, `masks(MASKS, mres, M)`.
 - `masks`: per layout a propensity canvas (tools line / soft / spot / band / fill; channel 0 rust, 1 dirt, 2 wear; metres)
   × fbm noise in metre space → sun fade, wear-through (primer → bare steel), rust (stain → blisters → rust-through), mud or
-  top dust. `M` = the mask atlas (R wear, G rust, B dirt) for export.
+  top dust. `M` = the mask atlas (R wear, G rust, B dirt) for export. 4th argument `{ rust, fade }` (default 1 / 1): factors on
+  the rust the noise alone starts and on the base sun fade (Fango: alloy panels, rust only where the propensity says).
 - `grime(L, amount(a, b), dir(a, b), mres)`: graded grime on a paint region: a smooth amount (metres) × fbm noise, stretched
   along `dir` (spray streaks) → a continuous film, thin = dried dust, thick = caked mud; no hard edge, no flecks.
 - `chalk(L, amount(a, b), tone, mres)`: chalky oxidation (old paint left in the sun): amount × fbm noise (big soft patches +

@@ -3,6 +3,7 @@
   "paint": { "body": "#6b2bbd", "bed": "#5d24a6", "frame": "#1b1b20", "trim": "#18181c", "accent": "#e6e6ec" },
   "look": {
     "style": "wedge",
+    "model": "fango",
     "tyreArt": "fango",
     "tube": [],
     "links": 4,
@@ -98,5 +99,23 @@
   },
   "hardcore": { "crankTime": 0.85, "bogAngle": 15, "tcStallRpm": 2700, "lockSpeed": 6.5, "transGain": 0.32, "transSteepGain": 1.6 },
   "fuel": { "tank": 0.8 },
-  "sound": { "profile": "fango" }
+  "sound": { "profile": "fango" },
+  "identity": {
+    "feel": "a road car on stilts: stiff, flat and exact, revs in a snap, tall Low that wants speed; limited-slip both ends instead of articulation, hits hard",
+    "art": {"src": "gl-fango.js (FANGO_ART) + Fango_S ref, 223 px/m (both arch centres on the axles, roof 0.14 m over the physics roof)", "wheelbase": 2.76, "track": 1.656, "tyreRadius": 0.47, "tyreWidth": 0.376, "hubY": -0.39625, "bumpY": -0.07, "topY": 1.14, "outline": [[[-2.02,0.01],[-2.23,0.23],[-2.25,0.36],[-2.24,0.42],[-2.24,0.77],[-2.235,0.86],[-2.03,0.845],[-1.87,0.83],[-0.886,1.075],[-0.684,1.12],[-0.5,1.155],[-0.44,1.16],[-0.4,1.225],[-0.06,1.225],[-0.02,1.2],[0,1.152],[0.2,1.137],[0.27,1.107],[0.96,0.76],[1.2,0.755],[1.42,0.73],[1.65,0.665],[1.8,0.595],[2.085,0.56],[2.09,0.41],[2.16,0.35],[2.205,0.26],[2.21,0.2],[2.27,0.19],[2.33,0.14],[2.33,0.05],[2.26,0],[2.09,-0.04],[1,-0.135],[-1,-0.135]]], "lift": 0.14, "roofY": 1.14, "beltY": 0.725, "hoodY": 0.715, "deckY": 0.82, "bellyY": -0.12, "sillY": -0.07, "frameY": 0.03, "frontX": 2.285, "rearX": -2.225, "cabBackX": -0.7, "archTopY": 0.46, "archR": 0.53, "halfBody": 0.92, "halfRoof": 0.52, "halfDeck": 0.92, "halfFlares": 1.01, "intakeY": 1.18, "lightBarY": 1.21},
+    "budgetNote": "estimate from the model's parts (phase C: check against a real mid-engine alloy coupe on a lifted 4x4 sub-frame before deriving)",
+    "budget": [
+      {"name": "floor, sub-frame rails, shock towers", "kg": 220, "x": 0.0, "y": 0.05, "w": 3.9, "h": 0.3},
+      {"name": "engine (mid, high-revving) + transaxle + transfer case", "kg": 340, "x": -1.05, "y": 0.35, "w": 1.1, "h": 0.6},
+      {"name": "radiators, bonnet, front fenders, nose, lamp pods", "kg": 85, "x": 1.7, "y": 0.45, "w": 1.0, "h": 0.4},
+      {"name": "front bumper + winch", "kg": 60, "x": 2.2, "y": 0.1},
+      {"name": "cab shell, doors, glass, dash", "kg": 280, "x": 0.1, "y": 0.65, "w": 1.6, "h": 0.9},
+      {"name": "seats + driver", "kg": 110, "x": -0.3, "y": 0.6},
+      {"name": "rear clam (buttresses, engine cover, ducktail, tail)", "kg": 110, "x": -1.5, "y": 0.6, "w": 1.4, "h": 0.5},
+      {"name": "fuel tank (half full)", "kg": 45, "x": -0.55, "y": 0.25},
+      {"name": "exhaust", "kg": 30, "x": -1.9, "y": 0.4},
+      {"name": "belly skid plate, link brackets", "kg": 30, "x": -0.45, "y": -0.1},
+      {"name": "flares, rocker, bumper skins", "kg": 40, "x": 0.0, "y": 0.1, "w": 4.0, "h": 0.4}
+    ]
+  }
 }
