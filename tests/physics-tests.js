@@ -2493,6 +2493,41 @@ test('x1 rig7 lift-off: in L- at <= 3 km/h the rig stops within 0.3 m of lifting
   }
   check.report('x1 rig7 lift-off', rows.join(' | '));
 });
+test('x1 rig7 hill start: the on-gas hold is static friction, not a pin: it holds still under light gas and hands over to the drive with <= 2 cm of roll-back, never pushes forward or holds back a descent; a push, a slope past the tyre grip or past the gear\'s staticG still moves the rig', ['braking', 'smoke'], check => {
+  const rows = [];
+  for (const id of M7R()) {
+    const cfg = VEHICLES[id], G = gearsFor(cfg.drivetrain);
+    // parked braked 2 s on a slope (deg > 0 = nose up), then brake off + the gas script; dx = along x from the release
+    const go = (deg, surf, gear, gas, { push = 0, secs = 4 } = {}) => {
+      const t = Math.tan(deg * Math.PI / 180), a = Math.atan(t);
+      const { phys, car } = make({ ground: [{ surface: surf, points: [[-300, -300 * t], [600, 600 * t]] }] }, { x: 20, y: 20 * t, angle: a }, cfg), c = car.controls;
+      shiftTo(car, gear); Object.assign(c, { range: gear, fourWD: true, lockF: true, lockR: true, brake: 1, throttle: 0 });
+      run(phys, 2); c.brake = 0;
+      const x0 = car.getState().x, F = push * car.weight; let mn = 0, mx = 0, dx = 0;
+      run(phys, secs, i => { c.throttle = gas(i * FIXED_DT);
+        if (F) car.chassis.applyForce(planck.Vec2(-F * Math.cos(a), -F * Math.sin(a)), car.chassis.getWorldCenter(), true);
+        dx = car.getState().x - x0; mn = Math.min(mn, dx); mx = Math.max(mx, dx); });
+      return { dx, mn, mx };
+    };
+    const still = r => r.mn > -0.01 && r.mx < 0.01, mm = r => `${(r.mn * 1000).toFixed(1)} .. ${(r.mx * 1000).toFixed(1)} mm`;
+    const h45 = go(45, 'rock', 'L', () => 0.1), h30 = go(30, 'rock', 'L-', () => 0.05), h10 = go(10, 'rock', 'L-', () => 0.02);
+    check(`${id}: light gas under the slope pull (45° L 0.1, 30° L- 0.05, 10° L- 0.02): stays within 1 cm for 4 s, never forward`, still(h45) && still(h30) && still(h10), `${mm(h45)} | ${mm(h30)} | ${mm(h10)}`);
+    const lift = go(30, 'rock', 'L-', t => t < 2 ? 0.05 : 0);
+    check(`${id}: gas lifted while it holds: the gas-off gear hold takes over without a step (within 1 cm)`, still(lift), mm(lift));
+    const st = go(45, 'rock', 'L', t => Math.min(0.3, 0.3 * t));
+    check(`${id}: hill start on 45° rock, gas eased in over 1 s: roll-back <= 2 cm, then it climbs (> 0.3 m in 4 s)`, st.mn > -0.02 && st.dx > 0.3, `back ${(st.mn * 1000).toFixed(1)} mm, +${n2(st.dx)} m`);
+    const dn = go(-20, 'rock', 'L-', () => 0.05);
+    check(`${id}: nose down 20°, light gas: rolls on (one-sided, it never holds back a descent)`, dn.dx > 0.5 && dn.mn > -0.005, `+${n2(dn.dx)} m`);
+    const pu = go(30, 'rock', 'L-', () => 0.05, { push: 1.2, secs: 2 });
+    check(`${id}: no pin: a 1.2 x weight push down the slope moves it (> 1 m in 2 s)`, pu.dx < -1, `${n2(pu.dx)} m`);
+    const mud = go(35, 'mud', 'L-', () => 0.05, { secs: 2 });
+    check(`${id}: tyre grip is the limit: 35° mud slides (> 1 m in 2 s)`, mud.dx < -1, `${n2(mud.dx)} m`);
+    if (G['L+'].staticG < Math.sin(Math.PI / 4)) { const lp = go(45, 'rock', 'L+', () => 0.05);
+      check(`${id}: the gear's staticG is the limit: L+ (${G['L+'].staticG} g) on 45° rock rolls back (> 0.5 m in 4 s)`, lp.dx < -0.5, `${n2(lp.dx)} m`); }
+    rows.push(`${id}: hold ${mm(h45)}, start back ${(st.mn * 1000).toFixed(1)} mm`);
+  }
+  check.report('x1 rig7 hill start', rows.join(' | '));
+});
 test('x1 rig7 tool = sim: static sag, ride height and tyre squat as tools/rig-derive.mjs says; steady 30° climb: front axle share = (b - h tan) / L (full drive reaction, W1)', ['suspension', 'full'], check => noJitter(() => {
   const rows = [];
   for (const id of M7R()) {
@@ -4896,17 +4931,19 @@ test('spec-00 controls: locked controls do nothing, unlocks fire at their x (tru
   const a = press(false), b = press(true);
   check('pressing locked 4WD / lockers / winch / L- changes nothing (identical world hash, 2WD H)', a.h === b.h && !b.s.fourWDOn && !b.s.lockFOn && !b.s.lockROn && b.s.gear === 'H' && !b.s.winch.attached, `hash ${a.h} vs ${b.h}, gear ${b.s.gear}`);
   // driving it: the unlock fires at the right x; the drive then uses it (L, then 4WD + lockers)
-  let snap0 = null, used = {};
+  let snap0 = null, used = {}, px = -1e9;
+  const before = {};                                                 // truck centre x one frame before each unlock fired
   const r = devDrive(DEV, CFG, { secs: 70, each: (s, i, { car, locks }) => {
     if (i === 0) snap0 = { car: car.checkpointState(), locked: locks.snapshot() };
+    for (const id of ['L', '4wd']) if (!(id in before) && !locks.isLocked(id)) before[id] = px;
+    px = s.x;
     if (s.gear === 'L') used.L = used.L ?? s.x;
     if (s.fourWDOn) used.fourWD = used.fourWD ?? s.x;
     if (s.x > 100) return false;
   } });
-  const step = 0.065;                                                // one base step of travel at the speed it passes the mark (step 7: the model-7 Jeep does 22.5 km/h in H there = 5.2 cm a step; was 0.05)
-  check('unlock fires the first frame the truck centre passes x (L at 40, 4WD at 95); then the truck uses it',
-    r.unlockAt.L >= 40 && r.unlockAt.L < 40 + step && r.unlockAt['4wd'] >= 95 && r.unlockAt['4wd'] < 95 + step && used.L > 40 && used.fourWD > 95,
-    `unlock L ${n3(r.unlockAt.L)} 4wd ${n3(r.unlockAt['4wd'])}, in L from ${n2(used.L)}, 4WD on from ${n2(used.fourWD)}`);
+  check('unlock fires the first frame the truck centre passes x (L at 40, 4WD at 95: the frame before is short of the mark, no tolerance); then the truck uses it',
+    before.L < 40 && r.unlockAt.L >= 40 && before['4wd'] < 95 && r.unlockAt['4wd'] >= 95 && used.L > 40 && used.fourWD > 95,
+    `unlock L ${n3(before.L)} -> ${n3(r.unlockAt.L)}, 4wd ${n3(before['4wd'])} -> ${n3(r.unlockAt['4wd'])}, in L from ${n2(used.L)}, 4WD on from ${n2(used.fourWD)}`);
   // respawn to the spawn snapshot (all locked then): unlocks are permanent for the run
   r.locks.restore(snap0.locked); r.car.respawn(snap0.car, DEV.spawn.x);
   check('unlocks survive a checkpoint respawn (restoring an earlier snapshot never re-locks)', !r.locks.isLocked('L') && !r.locks.isLocked('4wd') && r.locks.isLocked('winch'), `locked after respawn: ${r.locks.snapshot().join(',')}`);

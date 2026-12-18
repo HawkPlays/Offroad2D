@@ -262,13 +262,15 @@ class DrivelineJoint extends planck.Joint {
   initVelocityConstraints() {
     const w = this.wh, d = this.driven(), n = d.length;
     this._it = 0;
-    this.motorImp = 0; this.flyImp = 0; this.holdImp = 0;
+    const hw = this.hold > 0 ? Math.min(this.holdImp, this.hold) : 0;   // hill-start hold: warm start with last sub-step's impulse (no
+    this.motorImp = 0; this.flyImp = 0; this.holdImp = 0;              // solver creep: it holds as still as the gas-off static hold)
     this.imp[0] = this.imp[1] = this.imp[2] = this.imp[3] = 0;
     let s = 0;
     for (let k = 0; k < n; k++) s += w[d[k]].m_invI;
     this._K = this.rho * this.ch.m_invI + (n ? s / (n * n) : 0);
     if (this.lsd[0] > 0 || this.lsd[1] > 0) { this.lsdImp[0] = this.lsdImp[1] = 0; this.dw0[0] = w[FL].c_velocity.w - w[FR].c_velocity.w; this.dw0[1] = w[RL].c_velocity.w - w[RR].c_velocity.w; }
     if (this.initImp !== 0) this._motor(this.initImp);
+    if (hw > 0) { this._push(this.sgn * hw); this.holdImp = hw; }
   }
 
   solveVelocityConstraints() {
@@ -1084,6 +1086,7 @@ export class Vehicle {
     this.chassis.setAngularVelocity(0);
     this.yaw = 0; this.steerAngle = 0; this.vz = 0; this.yawRate = 0; this._diveV = null; this._diveA = 0; this._diveT = 0; this._gearT = 0; this._ebT = 0;
     this.sRoll = 0; this.sRollV = 0;                                  // body roll damper would kick the respawned truck
+    this.driveline.holdImp = 0;                                       // hill-start hold: no warm start carried over a respawn
     this._placeWheels();
     this.winch.detach();
     this.winch.broken = false;

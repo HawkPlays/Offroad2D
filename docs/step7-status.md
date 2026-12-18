@@ -5,17 +5,19 @@ Branch `step7-rig-identity`, worktree `/root/o2d_step7` (the shared checkout sta
 
 ## Where it stands
 - Phase A (audit, identity sheet, tool) approved 2026-12-17.
-- Phase B DONE: model 7 in the engine, the Jeep on it, step 8 hooks, tests. Waiting for the user's review.
-- Next: phase C = the other four rigs through the tool, all rigs × levels crawl table, X1 per rig, debug A/B toggle (old vs new tuning), docs, push, APK.
+- Phase B DONE and reviewed 2026-12-18: model 7 in the engine, the Jeep on it, step 8 hooks, tests. Review follow-ups done (below): hill-start hold proven against the hold rules, unlock-frame check made exact, step cost settled, full suite on the final state: 141 / 141 green (3 expected-fail as before, `--jobs 3`, 40 min).
+- STOPPED before the rig models, as asked. Next (on the user's go): phase C = the other four rigs through the tool, all rigs × levels crawl table, X1 per rig, debug A/B toggle (old vs new tuning), docs, push, APK.
 
 ## User decisions
 - 2026-12-17 (prompt + first reply): target surfaces in X1 fixtures; full drive reaction, the 3 pitch helpers dropped, squat only from real springs / damping; Buggy flipping when floored on the steepest faces is fine, crawl-speed runs must pass every shipped level, flip margin only from art-true CoM / geometry; one ratio per gear with the Low caps kept; two-way engine inertia with lift-off at ≤ 3 km/h in L- stopping within 0.3 m; Jeep sag from art.
 - Phase A review: Jeep CoM from art, cross-checked against published data; rank flip identity only in C; one physical engine drag, re-base the 2 descent tests; before re-basing any mash-gate fixture check the engine against a real one of its class and fix the engine, not the test; Fango caps 10 / 13.5 / 18 km/h; my calls OK (unsprung masses, tyre squat, sway bars, LSD, engine inertias); 1.5 s run-on OK with the 0.3 m stop.
 
+- Phase B review (2026-12-18): hill-start hold OK if it obeys the gas-off hold rules (real static friction, no pin); rollover: in C the roof / rack collision follows the art, resting propped on the rack is fine if the kit / respawn frees it (test it); Jeep droop + 80 mm in C; pothole `wheelHit` 2.85 OK; hub drift closed; the unlock-frame tolerance: a physical reason or revert; step cost: Jeep ≤ 10 % or find and fix it.
+
 ## Phase B: what changed (details in `rigs.md` "Model 7")
 - `model: 7` in a truck JSON switches the new path on; the other four rigs run the old code, bit-identical to main (16 fingerprint lines).
 - Driveline: reaction share 1; one ratio per gear; the engine as its own state on the shaft in Low / R (inertia × ratio², crank drag × ratio = the engine braking); limited-slip diffs; the wheel-cap governor may take away drive + drag.
-- Hill start: on the gas the in-gear hold still resists rolling BACK until the drive torque carries the rig (hooked tyres only, never drives forward). Without it the tall Jeep rolled back 9 cm on 45° rock, broke loose catching itself and slid down.
+- Hill start: on the gas the in-gear hold still resists rolling BACK until the drive torque carries the rig (hooked tyres only, never drives forward). Without it the tall Jeep rolled back 9 cm on 45° rock, broke loose catching itself and slid down. It follows the gas-off hold rules (test `x1 rig7 hill start`): a one-sided torque through the tyres, drive + hold ≤ the gear's `staticG`, tyre grip is the limit, no pin; a 1.2 × weight push, 35° mud and L+ on 45° all move it, nose-down it rolls on. Review fix: its impulse is now warm-started (without that it crept back 0.3–1.3 cm/s under light gas; now ≤ 0.3 mm in 4 s).
 - Placement on a slope (spawn, respawn, recover): the static pose for that slope. Without it a braked rig placed on 40° dirt pitch-settled 3.8°, rolled back with its locked wheels and broke loose.
 - Winch: a taut rope with the gas off = clutch held (no engine drag against the rope); the Jeep clears the 55° wall in ~22 s (was near stall).
 - Suspension: sway bars (Jeep front, lets go in Low), `sagAdd` and bump-stop force hooks; tyre spring by pressure (`comp`), rim range 0.24 R.
@@ -42,21 +44,19 @@ Measured (tests in `tests-rigs.md`):
 - Cross-axle on target dirt: open stuck, limited-slip 40 s, lockers 39 s.
 - 0.6 m drop: peak bump-stop force 0.8 × the corner load.
 - Shipped levels at crawl speed (crawl bot, sim s, before → now): level01 239 → 236 (winch once at x 242, as before), level02 229 → 217, level03 228 → 223, level05 215 → 211; dev_rocks 142 → 137. All pass. The other four rigs are unchanged (old model).
-- Cost per physics step: NOT settled. Order-balanced A/B on the hot phone: about + 8 % (Jeep ~ + 11 %, the bit-identical old-model rigs ~ + 5 % = the noise floor; single runs swing ± 30 %). To re-measure on a cool phone in C (`/root/o2d_tools/s7/abba.mjs`, both import orders); limit ~10 %.
+- Cost per physics step, settled (2026-12-18, cool phone, best of 5, one rig + one root per process, roots alternated): crawl bot over the 4 shipped levels, old Jeep (main) 1.95 → new 1.86 ms / step (− 5 %; medians 1.99 → 1.96; per level − 15 / − 9 / + 2 / + 6 % on level01 / 02 / 03 / 05, resolution ± 2 %). Under the 10 % limit, nothing to fix. The earlier "+ 8–11 %" was a bench artifact: its scripted gas stalls the Jeep on the first log, then it timed a dead truck's rest pose (more chassis boxes over the log for the new Jeep), and two rig models in one process cost the second one 5–12 % (JIT). `watchlist-tests.md` "Step-cost bench traps"; tools `/root/o2d_tools/s7/crawlbench2.sh`, `one.mjs`, `cnt.mjs`, `profdiff.mjs`.
+- `spec-00 controls` unlock frame: the tolerance is gone. The check is now the rule itself (frame before = short of the mark, unlock frame = at / past it). The fixed 0.05 m never was a bound: the Jeep passes the mark at 42 km/h = 9.7 cm a frame (my "22.5 km/h" note was wrong).
 
-## Open for review (phase B stop)
-1. Rollover fixture: the new Jeep loops right round in the quarter-pipe (R 6–8) or ends upside down propped on the rack's front edge with the front tyres touching (R 5.2 / 5.5 / 5.6). The check now accepts ≤ 2 tyres down + body on the ground at R 5.5. A flat-on-the-roof rest needs a decision on the rack / roof collision shape.
-2. Front suspension tops out on a 20° climb (preload 63 % of the static load: 1 Hz with only 100 mm of sag). The art fixes the static hub and the bump limit, not the droop: 80 mm more droop travel (0.44 m) would cut the preload to ~37 %. Same in the old block. Proposed for C.
-3. Jeep `hardcore.wheelHit` 3.0 → 2.85 m/s keeps the pothole rule (no damage ≤ 30 km/h, damage ≥ 38): heavier axles skim the dips.
-4. The hub "10 cm under roll" drift did not reproduce (≤ 4 mm at 14.5° roll); the offset that exists is the yaw shift left out on purpose (watchlist line rewritten). Nothing changed.
-5. Engines (table in `rigs.md`): only the Buggy's curve is too strong for its class (× 0.55 in C). Truggy 1.1 g and Fango 1.5 g in H are real; if a mash gate then fails, the fixture is next.
-6. Test re-bases, each with its reason: `tests-rigs.md`.
+## Open
+- Buggy engine curve × 0.55 in C (the only curve too strong for its class, table in `rigs.md`): follows the phase A rule "fix the engine, not the test"; not answered in the phase B review. Truggy 1.1 g / Fango 1.5 g in H are real; if a mash gate then fails, the fixture is next.
+- Test re-bases, each with its reason: `tests-rigs.md`.
 
 ## Phase C plan
 - Write the four blocks (`tools/rig-derive.mjs --write`), Buggy engine curve + drag for a 2.4 four, Fango caps; keep the old JSONs as `vehicles/old/` for the A/B toggle and as old-model fixtures.
 - Tune on the identity sheet: settle ≤ 1.5 s per rig, cross-axle open / LSD / locked per rig, landing per rig (Truggy lowest), spin-out, L- descent, flip theory vs sim.
 - Crawl table all rigs × levels before / after; report rigs / levels that fail at target dirt 0.68 / gravel 0.60 (step 9 note).
-- Jeep droop travel (point 2), load sensitivity on / off per rig, mash gates.
+- Rollover: roof / rack collision shapes from the art (every rig); a rig resting upside down propped on its rack is fine if the RESET kit and a checkpoint respawn free it: test both (quarter-pipe R 5.5 end state, then kit tap / respawn = upright, 4 wheels down, drives off).
+- Jeep droop travel + 80 mm (0.44 m; preload 63 → ~37 % of the static load, the front stops topping out on a 20° climb), load sensitivity on / off per rig, mash gates.
 - Debug-build A/B toggle, `docs/rigs.md` final, bench, push, APK.
 
 ## Touches not asked for

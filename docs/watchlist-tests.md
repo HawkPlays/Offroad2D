@@ -13,6 +13,7 @@ Rule: found-not-changed goes here; fix only if urgent. Fixed or proven wrong = d
 - **Expected-fail level01 `faces`**: two winch walls | clears only with the new 900 m level01.
 - **Masher runs are chaotic**: fuel ratio judged over all levels; level03 has no masher sample (first gate stops every 4WD masher) | never tune physics to them; a level change can flip the ratio check.
 - **Bench noise**: phone throttles, `bench.mjs` ± 10 % | a "within ~10 %" cost limit sits inside the noise: needs best-of-N on a cool phone.
+- **Step-cost bench traps**: a scripted-gas run stalls on the first log and then times a dead, half-asleep truck (rest pose decides the cost: each chassis polygon whose box overlaps terrain adds collide + TOI work); two rig models in one node process cost the second ~5–12 % (JIT) | measure a real drive (crawl bot over whole levels, `O2D_CRAWL=1`), one rig and one root per process, roots alternated.
 - **GL not testable headless**: SwiftShader draws segfault under proot | GL tests are geometry-only; every look change needs a phone background-tab shot.
 - **Full suite length**: 25–40 min on the phone with `--jobs 3`; workers re-read engine + test files as they start | editing during a run corrupts it; each new crawl / X1 drive adds minutes.
 - **Relief hold reads 0.00 mm**: every parked case sleeps exactly still | the test would not see a slow creep that the stiction hold masks; revisit if holds change.
