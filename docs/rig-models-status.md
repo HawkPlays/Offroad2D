@@ -19,11 +19,11 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
   in the arches, link brackets, real-size axles / offset diffs / driveshafts via `susp` + `drive`, near-side tank, transfer
   case, muffler: part `engine`, below the physics belly) and rust only where it forms (arch lips, sills, door bottoms, rack
   feet; `masks` rust 0.55); Bogger roof + bonnet edges rounded. Before / after: `rig-models-shots/E_touch/`. STOPPED for review.
-- Next (after the review): `docs/rig-models.md`, push, APK.
+- Pushed to origin step7-rig-identity 2026-12-19 (user: no merge into main, no APK yet). Next: `docs/rig-models.md` on the go.
 - Open on D: front + LOW-tier shots and the frame cost vs the Jeep (phone Chrome lost its window; the user: background shots
   only, do not disturb the screen, skip if not possible: use `rm/shot4.sh`, it never starts Chrome); the side-by-side with
   the Thrixel shell (`assets/raw/thrixel/fango`).
-- Next (after the review): `docs/rig-models.md`, push, APK.
+- Pushed to origin step7-rig-identity 2026-12-19 (user: no merge into main, no APK yet). Next: `docs/rig-models.md` on the go.
 
 ## User decisions (apply to every rig; the full list is rig-models-rules.md)
 - Tube cages dark grey (`cageD`), only the tubes the refs show. Coil-overs mounted like real ones; a spring's top is either on
