@@ -5,73 +5,11 @@
 // Lamps light from the renderer's own lamp colours (lampM head / stall-dim, tailM tail). Textures are painted on a canvas (none
 // headless: vertex colours only). The renderer puts the group in the truck body via swapBody(), so a GLB can replace it later.
 import * as THREE from './vendor/three.mjs';
+import { MAT, GLASS, LAY, PAD, PX, PY, clipHalf, leftOf, roundCorner, rrect, creaseNormals, Acc, extr, box, cyl, tubePath, mirZ, both, flipWinding, inward, sheet, norm2, sweep, assemble, NZ, normalFromHeight, atlasPainter } from './gl-rigkit.js';
 
 export const GOAT_PARTS = ['body', 'frame', 'fenders', 'bumpers', 'winch', 'sliders', 'rack', 'ladder', 'snorkel', 'mirrors', 'lights', 'glass', 'interior'];
 /** Parts that may leave the physics outline in side view (roof gear, snorkel, mirrors, ladder, winch fairlead at the physics mount). */
 export const GOAT_ACCESSORIES = ['winch', 'rack', 'ladder', 'snorkel', 'mirrors'];
-
-// material kinds: c = vertex colour (sRGB; x the atlas), r = roughness x atlas, m = metalness, k = lamp (1 head, 2 tail, 3 amber,
-// 4 reverse; tail / reverse k +- 0.3 = glow weight 1 + 2.5 x the offset: the reflector cells), g = grunge atlas
-const MAT = {
-  paint: { c: '#ffffff', r: 1, m: 0 },
-  well: { c: '#3a3329', r: 1.35, m: 0, g: 1 }, interior: { c: '#2c2c29', r: 1.3, m: 0, g: 1 }, seat: { c: '#3a3832', r: 1.35, m: 0, g: 1 },
-  plastic: { c: '#3a3a36', r: 1.15, m: 0, g: 1 }, steel: { c: '#43464a', r: 0.95, m: 0.45, g: 1 }, frame: { c: '#2c2e30', r: 1.05, m: 0.3, g: 1 },
-  rubber: { c: '#222221', r: 1.35, m: 0, g: 1 }, chrome: { c: '#9a9ea2', r: 0.55, m: 0.85, g: 1 }, oxide: { c: '#6e3426', r: 1.0, m: 0.25, g: 1 },
-  rope: { c: '#6a6d6f', r: 0.75, m: 0.55, g: 1 }, board: { c: '#5e5238', r: 1.25, m: 0, g: 1 }, mirror: { c: '#7d8a92', r: 0.2, m: 0.9, g: 1 },
-  head: { c: '#e6e2d4', r: 0.3, m: 0, g: 1, k: 1 }, tail: { c: '#5a0c08', r: 0.2, m: 0, g: 1, k: 2 }, amber: { c: '#7a4410', r: 0.35, m: 0, g: 1, k: 3 },
-  reflector: { c: '#d6d6d0', r: 0.22, m: 0.9, g: 1, k: 1 },
-  lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 }, cage: { c: '#55575a', r: 0.75, m: 0.5, g: 1 }, bezel: { c: '#1c1c1b', r: 0.45, m: 0.05, g: 1 },
-};
-// tail-light lens cells tl0..tl6 (red) / rv0..rv6 (clear reverse): darker -> brighter, glow weight 0.25 -> 1.75
-for (let q = 0; q < 7; q++) {
-  const t = q / 6, c = (a, b) => '#' + new THREE.Color(a).lerp(new THREE.Color(b), t).getHexString();
-  MAT['tl' + q] = { c: c('#480806', '#8a1a10'), r: 0.16, m: 0.04, g: 1, k: 2 + (q - 3) * 0.1 };
-  MAT['rv' + q] = { c: c('#8e8c86', '#dcd8cc'), r: 0.14, m: 0.08, g: 1, k: 4 + (q - 3) * 0.1 };
-}
-
-// glass pass kinds: tint (sRGB) + alpha per vertex, bottom -> top of each pane (windows: the ground reflection below, sky above;
-// clearer low down, so the seats + cage show through; plain old glass, not a tint: the shader adds the wear); lamp covers:
-// clear, glossy, flat
-const GLASS = { glass: { c: new THREE.Color('#0c1110'), c1: new THREE.Color('#29322f'), a: 0.48, a1: 0.7 }, lampGlass: { c: new THREE.Color('#e4ecee'), a: 0.16 } };
-
-// ---- atlas layout (px in a 1024 square, canvas y down; a = horizontal coord, b = vertical, metres) --------------------------
-const LAY = {
-  side: { r: [0, 0, 1024, 410], a: [-2.1, 2.1], b: [1.3, -0.25] }, top: { r: [0, 410, 1024, 614], a: [-2.1, 2.1], b: [-0.7, 0.7] },
-  endF: { r: [0, 614, 512, 778], a: [-0.7, 0.7], b: [1.3, -0.25] }, endB: { r: [512, 614, 1024, 778], a: [0.7, -0.7], b: [1.3, -0.25] },
-  gSide: { r: [0, 778, 512, 1024], a: [-2.1, 2.1], b: [1.3, -0.25] }, gTop: { r: [512, 778, 768, 1024], a: [-2.1, 2.1], b: [-0.7, 0.7] },
-  gEnd: { r: [768, 778, 1024, 1024], a: [-0.7, 0.7], b: [1.3, -0.25] },
-};
-const PAD = 3;
-const PX = (L, a) => L.r[0] + PAD + (a - L.a[0]) / (L.a[1] - L.a[0]) * (L.r[2] - L.r[0] - 2 * PAD);
-const PY = (L, b) => L.r[1] + PAD + (b - L.b[0]) / (L.b[1] - L.b[0]) * (L.r[3] - L.r[1] - 2 * PAD);
-
-// ---- 2D helpers -----------------------------------------------------------------------------------------------------------
-function clipHalf(poly, a, b) {                                      // keep the part of poly on the LEFT of a -> b
-  const out = [], side = p => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-  for (let i = 0; i < poly.length; i++) {
-    const p = poly[i], q = poly[(i + 1) % poly.length], sp = side(p), sq = side(q);
-    if (sp >= 0) out.push(p);
-    if ((sp >= 0) !== (sq >= 0)) { const t = sp / (sp - sq); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
-  }
-  return out;
-}
-const leftOf = (p, a, b, tol = 0) => ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / Math.hypot(b[0] - a[0], b[1] - a[1]) >= -tol;
-function roundCorner(a, c, b, r, n) {                                 // corner c between a and b replaced by an arc of radius r
-  const u = [a[0] - c[0], a[1] - c[1]], v = [b[0] - c[0], b[1] - c[1]], lu = Math.hypot(...u), lv = Math.hypot(...v);
-  u[0] /= lu; u[1] /= lu; v[0] /= lv; v[1] /= lv;
-  const th = Math.acos(Math.max(-1, Math.min(1, u[0] * v[0] + u[1] * v[1]))), t = r / Math.tan(th / 2);
-  const p0 = [c[0] + u[0] * t, c[1] + u[1] * t], p1 = [c[0] + v[0] * t, c[1] + v[1] * t], bis = [u[0] + v[0], u[1] + v[1]], lb = Math.hypot(...bis);
-  const d = r / Math.sin(th / 2), O = [c[0] + bis[0] / lb * d, c[1] + bis[1] / lb * d];
-  let A0 = Math.atan2(p0[1] - O[1], p0[0] - O[0]), A1 = Math.atan2(p1[1] - O[1], p1[0] - O[0]);
-  while (A1 - A0 > Math.PI) A1 -= 2 * Math.PI; while (A0 - A1 > Math.PI) A1 += 2 * Math.PI;
-  const out = []; for (let i = 0; i <= n; i++) { const A = A0 + (A1 - A0) * i / n; out.push([O[0] + r * Math.cos(A), O[1] + r * Math.sin(A)]); }
-  return out;
-}
-function rrect(x0, y0, x1, y1, r, n = 3, cw = false) {               // rounded rectangle (CCW; cw = hole winding)
-  const P = [], c = [[x1 - r, y0 + r, -Math.PI / 2], [x1 - r, y1 - r, 0], [x0 + r, y1 - r, Math.PI / 2], [x0 + r, y0 + r, Math.PI]];
-  for (const [cx, cy, a0] of c) for (let i = 0; i <= n; i++) { const a = a0 + Math.PI / 2 * i / n; P.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
-  return cw ? P.reverse() : P;
-}
 
 /** Physics outline landmarks (chassis frame) from shape.shapes: frame / hood / cab polygons. */
 export function goatOutline(shape) {
@@ -107,93 +45,13 @@ export function goatArch(x0, ys, rt, y1, n = 8) {
   return out;
 }
 
-/** Smooth normals of a non-indexed mesh within `deg` of each face (numeric position keys: fast enough for a build on the phone). */
-function creaseNormals(geo, deg) {
-  const P = geo.attributes.position.array, n = P.length / 3, cosT = Math.cos(deg * Math.PI / 180), N = new Float32Array(3 * n), fn = new Float32Array(n);
-  for (let t = 0; t < n; t += 3) {
-    const a = 3 * t, ux = P[a + 3] - P[a], uy = P[a + 4] - P[a + 1], uz = P[a + 5] - P[a + 2], vx = P[a + 6] - P[a], vy = P[a + 7] - P[a + 1], vz = P[a + 8] - P[a + 2];
-    fn[t] = uy * vz - uz * vy; fn[t + 1] = uz * vx - ux * vz; fn[t + 2] = ux * vy - uy * vx;
-  }
-  const M = new Map(), q = v => Math.round(v * 1e4) + 40000;
-  for (let k = 0; k < n; k++) { const key = (q(P[3 * k]) * 80000 + q(P[3 * k + 1])) * 80000 + q(P[3 * k + 2]); const L = M.get(key); if (L) L.push(k); else M.set(key, [k]); }
-  for (const L of M.values()) for (const k of L) {
-    const t = k - k % 3, ax = fn[t], ay = fn[t + 1], az = fn[t + 2], al = Math.hypot(ax, ay, az) || 1; let sx = 0, sy = 0, sz = 0;
-    for (const m of L) { const u = m - m % 3, bx = fn[u], by = fn[u + 1], bz = fn[u + 2], bl = Math.hypot(bx, by, bz) || 1; if (u === t || (ax * bx + ay * by + az * bz) / (al * bl) >= cosT) { sx += bx; sy += by; sz += bz; } }
-    const l = Math.hypot(sx, sy, sz) || 1; N[3 * k] = sx / l; N[3 * k + 1] = sy / l; N[3 * k + 2] = sz / l;
-  }
-  geo.setAttribute('normal', new THREE.BufferAttribute(N, 3));
-}
-
-// ---- geometry accumulator -------------------------------------------------------------------------------------------------
-const COL = new Map(); const colOf = h => COL.get(h) || COL.set(h, new THREE.Color(h)).get(h);
-class Acc {
-  constructor(tex, paintHex) { this.tex = tex; this.paint = paintHex; this.parts = new Map(GOAT_PARTS.map(n => [n, { o: [], g: [] }])); }
-  /** Add geometry to part `name`: material kind `mat`, or fn(cx, cy, cz, nx, ny, nz) -> kind per triangle. crease (deg) = smooth normals under it. */
-  add(name, geo, mat, crease = 0) {
-    let g = geo.index ? geo.toNonIndexed() : geo; if (!g.attributes.normal) g.computeVertexNormals();
-    if (crease) creaseNormals(g, crease);
-    const P = g.attributes.position.array, N = g.attributes.normal.array, part = this.parts.get(name), n = P.length / 9;
-    if (mat === 'glass' || mat === 'lampGlass') { part.g.push({ p: P.slice(), n: N.slice(), k: GLASS[mat] }); return; }
-    const uv = new Float32Array(n * 6), col = new Float32Array(n * 9), pbr = new Float32Array(n * 9);
-    for (let t = 0; t < n; t++) {
-      const a = 9 * t, ux = P[a + 3] - P[a], uy = P[a + 4] - P[a + 1], uz = P[a + 5] - P[a + 2], vx = P[a + 6] - P[a], vy = P[a + 7] - P[a + 1], vz = P[a + 8] - P[a + 2];
-      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
-      const kind = typeof mat === 'function' ? mat((P[a] + P[a + 3] + P[a + 6]) / 3, (P[a + 1] + P[a + 4] + P[a + 7]) / 3, (P[a + 2] + P[a + 5] + P[a + 8]) / 3, nx, ny, nz) : mat;
-      const M = MAT[kind] || MAT.paint, ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
-      const L = az >= ax && az >= ay ? (M.g ? LAY.gSide : LAY.side) : ay >= ax ? (M.g ? LAY.gTop : LAY.top) : (M.g ? LAY.gEnd : nx > 0 ? LAY.endF : LAY.endB);
-      const c = colOf(kind === 'paint' && !this.tex ? this.paint : M.c);
-      for (let k = 0; k < 3; k++) {
-        const x = P[a + 3 * k], y = P[a + 3 * k + 1], z = P[a + 3 * k + 2];
-        const A = L === LAY.side || L === LAY.gSide || L === LAY.top || L === LAY.gTop ? x : z, B = L === LAY.top || L === LAY.gTop ? z : y;
-        uv[6 * t + 2 * k] = PX(L, A) / 1024; uv[6 * t + 2 * k + 1] = 1 - PY(L, B) / 1024;
-        col[a + 3 * k] = c.r; col[a + 3 * k + 1] = c.g; col[a + 3 * k + 2] = c.b;
-        pbr[a + 3 * k] = M.r; pbr[a + 3 * k + 1] = M.m; pbr[a + 3 * k + 2] = M.k || 0;
-      }
-    }
-    part.o.push({ p: P.slice(), n: N.slice(), uv, col, pbr });
-  }
-}
-
-// primitive geometry helpers (chassis frame)
-const extr = (pts, z0, z1, bev = 0, seg = 2, holes = []) => {
-  const s = new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], p[1])));
-  for (const h of holes) s.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], p[1]))));
-  const d = Math.max(1e-3, z1 - z0 - 2 * bev);
-  const g = new THREE.ExtrudeGeometry(s, bev > 0 ? { depth: d, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelOffset: -bev, bevelSegments: seg, curveSegments: 1 } : { depth: z1 - z0, bevelEnabled: false, curveSegments: 1 });
-  return g.translate(0, 0, bev > 0 ? z0 + bev : z0);
-};
-const box = (x0, x1, y0, y1, z0, z1) => new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-const UPV = new THREE.Vector3(0, 1, 0);
-function cyl(a, b, r, seg = 8, r2 = r, caps = true) {                  // cylinder from point a to b
-  const A = new THREE.Vector3(...a), D = new THREE.Vector3(...b).sub(A), n = D.length();
-  return new THREE.CylinderGeometry(r2, r, n, seg, 1, !caps).applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UPV, D.normalize())).translate(A.x + D.x * n / 2, A.y + D.y * n / 2, A.z + D.z * n / 2);
-}
-function tubePath(pts, r, seg = 8, per = 6) {                         // bent tube through points (rounded corners)
-  const c = new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p)), false, 'centripetal', 0.2);
-  return new THREE.TubeGeometry(c, per * (pts.length - 1), r, seg, false);
-}
-const mirZ = g => g.clone().scale(1, 1, -1);                         // far-side copy (winding fixed by toNonIndexed + flip below)
-function both(acc, name, g, mat, crease = 0) {                       // + the far-side mirror (normals mirrored, not re-creased)
-  const h = g.index ? g.toNonIndexed() : g; if (!h.attributes.normal) h.computeVertexNormals(); if (crease) creaseNormals(h, crease);
-  acc.add(name, h, mat); acc.add(name, flipWinding(mirZ(h)), mat);
-}
-function flipWinding(g) {
-  const h = g.index ? g.toNonIndexed() : g, P = h.attributes.position.array, N = h.attributes.normal && h.attributes.normal.array;
-  for (let t = 0; t < P.length; t += 9) for (let k = 0; k < 3; k++) { const i = t + 3 + k, j = t + 6 + k, s = P[i]; P[i] = P[j]; P[j] = s; if (N) { const q = N[i]; N[i] = N[j]; N[j] = q; } }
-  return h;
-}
-/** Seen from inside (a bowl / open tube): winding flipped, normals negated. */
-function inward(g) { const h = flipWinding(g), N = h.attributes.normal.array; for (let i = 0; i < N.length; i++) N[i] = -N[i]; return h; }
-/** Flat polygon (x-y) as a two-sided-less sheet at z (normal +z), for glass panes. */
-const sheet = (pts, z) => new THREE.ShapeGeometry(new THREE.Shape(pts.map(p => new THREE.Vector2(p[0], p[1])))).translate(0, 0, z);
-
 // ---- the build --------------------------------------------------------------------------------------------------------------
 /** The part geometry (Acc), one section per generator step (warm-up slicing); returns { acc, heads }. */
 function* goatAccSteps(shape, opts) {
   const lite = !!opts.lite, tex = opts.tex || null, O = goatOutline(shape);
   const r = shape.wheelRadius, h = shape.halfTrack || 0.78, tw = shape.tyreWidth || 0.37, B = Math.max(0.3, h - tw / 2), F = (h - tw / 2 - 0.1) * 0.62;
   const ZO = h + tw * 0.05;                                            // flares: a slim stepped shelf over the inner half of the tread
-  const acc = new Acc(tex, opts.paint || '#5f6e3d'), seg = lite ? 5 : 10, bevS = lite ? 1 : 3, arcN = lite ? 4 : 9;
+  const acc = new Acc(tex, opts.paint || '#5f6e3d', GOAT_PARTS), seg = lite ? 5 : 10, bevS = lite ? 1 : 3, arcN = lite ? 4 : 9;
   const { tail, roof, cowl, ws, hoodF, noseB, tip, frontBot, rearBot, rearTop, yb, wsAt, slantAt, rearAt } = O;
   const ys = -0.13, belt = 0.66, gT = B - 0.045;                     // sill, belt line, greenhouse outer face (the beltline step)
   const axles = (shape.axles || [{ x: 1.3, y0: -0.42, y1: -0.06 }, { x: -1.3, y0: -0.42, y1: -0.06 }]).slice().sort((p, q) => p.x - q.x);
@@ -472,7 +330,10 @@ function* goatAccSteps(shape, opts) {
   for (const s of [1, -1]) for (const W of [doorWin, qWin]) acc.add('glass', sheet(W(seal), s * (gT - 0.016)), 'glass');
   acc.add('glass', new THREE.ShapeGeometry(new THREE.Shape(rwR(seal).map(p => new THREE.Vector2(...p)))).rotateY(-Math.PI / 2).translate(tail + 0.024, 0, 0), 'glass');
 
-  return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [1, -1].map(s => [xL - 0.002, (yS + ty1 - li) / 2, s * tz]) };   // lens centres (renderer beams / glows)
+  return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [1, -1].map(s => [xL - 0.002, (yS + ty1 - li) / 2, s * tz]) ,
+    // kit attach points (gl-rigkit KIT_ATTACH): where upgrades / damage bolt on
+    attach: { bumperF: [noseB[0], noseB[1], 0], bumperR: [tail, rearBot[1], 0], skid: [0, yb, 0], sliders: [0, ys, B], lightBar: [ws[0], roof, 0], lightsF: [gx + 0.016, hy, hz],
+      snorkel: [cowl[0], cowl[1], B], cage: [[cowl[0] - 0.1, belt, B - 0.1], [tail + 0.12, belt, B - 0.1]], winch: (shape.winchMount || [gx, noseB[1]]).concat(0).slice(0, 3), exhaust: [tail, rearBot[1], B * 0.6] } };   // lens centres (renderer beams / glows)
 }
 // built part geometry per (shape, lite, textured, paint): the build is sliced (goatSteps: one section per step, the warm-up drains
 // it between frames) and cached, so a rig swap / tier switch / second renderer only re-merges (assemble)
@@ -488,106 +349,7 @@ export function* goatSteps(shape, opts = {}) {
  *  Returns { group, parts (Map name -> on), setPart(name, on), tris, materials: { body, glass }, heads }. */
 export function buildGoat(shape, opts = {}) {
   const it = goatSteps(shape, opts); let r; while (!(r = it.next()).done);
-  const G = assemble(r.value.acc, opts.tex || null, opts, !!opts.lite); G.heads = r.value.heads; G.tails = r.value.tails; return G;
-}
-
-function norm2(A, i) {                                                 // outward (left) normal of a CW-over-the-top arch polyline at i
-  const a = A[Math.max(0, i - 1)], b = A[Math.min(A.length - 1, i + 1)], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1;
-  return [-dy / l, dx / l];
-}
-function sweep(pts, sec) {                                              // closed section (s along the outward normal, z) swept along pts
-  const n = pts.length, m = sec.length, pos = [], idx = [];
-  for (let i = 0; i < n; i++) { const q = norm2(pts, i); for (const [s, z] of sec) pos.push(pts[i][0] + q[0] * s, pts[i][1] + q[1] * s, z); }
-  for (let i = 0; i < n - 1; i++) for (let j = 0; j < m; j++) { const a = i * m + j, b = i * m + (j + 1) % m, c = a + m, d = b + m; idx.push(a, c, b, b, c, d); }
-  for (let j = 1; j < m - 1; j++) { idx.push(0, j, j + 1); const o = (n - 1) * m; idx.push(o, o + j + 1, o + j); }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-  const h = g.toNonIndexed(), P = h.attributes.position.array; let vol = 0;   // closed: orient outward by the signed volume
-  for (let t = 0; t < P.length; t += 9) vol += P[t] * (P[t + 4] * P[t + 8] - P[t + 5] * P[t + 7]) - P[t + 1] * (P[t + 3] * P[t + 8] - P[t + 5] * P[t + 6]) + P[t + 2] * (P[t + 3] * P[t + 7] - P[t + 4] * P[t + 6]);
-  if (vol < 0) for (let t = 0; t < P.length; t += 9) for (let k = 0; k < 3; k++) { const i = t + 3 + k, j = t + 6 + k, q = P[i]; P[i] = P[j]; P[j] = q; }
-  h.computeVertexNormals(); return h;
-}
-
-// ---- merge into draw calls ----------------------------------------------------------------------------------------------
-function assemble(acc, tex, opts, lite) {
-  const group = new THREE.Group(); group.name = 'goat';
-  const body = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: tex ? 1 : 0.7, metalness: 1, map: tex && tex.map, normalMap: tex && tex.normal, roughnessMap: tex && tex.rough, envMapIntensity: 0.35 });
-  if (tex) body.normalScale.set(1, 1);
-  const U = { uHead: { value: opts.lampM ? opts.lampM.color : new THREE.Color(1, 1, 1) }, uTail: { value: opts.tailM ? opts.tailM.color : new THREE.Color(1, 0.05, 0.02) }, uRev: { value: opts.revC || new THREE.Color(0, 0, 0) } };
-  body.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, U);
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 pbr; varying vec3 vPbr;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPbr = pbr;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vPbr; uniform vec3 uHead, uTail, uRev;')
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor * vPbr.x, 0.05, 1.0);')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = vPbr.y;')
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-  { float k = vPbr.z; totalEmissiveRadiance += (1.0 - step(0.5, abs(k - 1.0))) * uHead * 1.5 + (1.0 - step(0.5, abs(k - 2.0))) * uTail * 0.85 * (1.0 + (k - 2.0) * 2.5)
-    + (1.0 - step(0.5, abs(k - 3.0))) * uHead * vec3(0.8, 0.4, 0.06) + (1.0 - step(0.5, abs(k - 4.0))) * uRev * (1.0 + (k - 4.0) * 2.5); }`);
-  };
-  body.customProgramCacheKey = () => 'goat-body' + (tex ? '-tex' : '');
-  const glass = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.12, metalness: 0, transparent: true, opacity: 1, side: THREE.DoubleSide, envMapIntensity: 1.1 });
-  const UG = { uGDirt: { value: opts.glassDirt ?? 0.3 } };
-  glass.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, UG);                                    // per-vertex alpha (GLASS kinds)
-    // windows (vGa > 0.4) get worn utility glass: a dust film (thicker toward the seals and the bottom, blotchy), dried water
-    // spots, fine scratches, wiper arcs on the windscreen (cleaner inside, a dirt ridge at the sweep edge), a faint broken
-    // sheen; dust is matte (roughness up). gq = pane metres (u along, v up, width (< 0: windscreen), height). uGDirt = dirt
-    // level (G.setGlassDirt): opts.glassDirt at the start (slight dust), 1 = a long dirty run (later: procedural dirt step).
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float galpha; attribute vec4 gq; varying float vGa; varying vec3 vLp; varying vec4 vGq;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGa = galpha; vLp = position; vGq = gq;');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-varying float vGa; varying vec3 vLp; varying vec4 vGq; uniform float uGDirt; float gDust = 0.0;
-float gH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float gN(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(gH(i), gH(i + vec2(1.0, 0.0)), f.x), mix(gH(i + vec2(0.0, 1.0)), gH(i + vec2(1.0, 1.0)), f.x), f.y); }`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
-  diffuseColor.a *= vGa;
-  if (vGa > 0.4) {
-    vec2 p = vGq.xy; float W = abs(vGq.z), Hh = vGq.w, e = min(min(p.x, W - p.x), min(p.y, Hh - p.y));
-    float n = gN(p * 7.0) * 0.6 + gN(p * 19.0 + 3.7) * 0.4;
-    float d = (0.2 + 0.6 * smoothstep(0.07, 0.0, e) + 0.45 * smoothstep(0.2, 0.0, p.y) + 0.2 * smoothstep(0.1, 0.0, Hh - p.y)) * (0.45 + 1.0 * n);
-    if (vGq.z < 0.0) { float r1 = length(p - vec2(W * 0.28, -0.03)), r2 = length(p - vec2(W * 0.72, -0.03)), R = Hh * 0.92;
-      float in1 = smoothstep(R, R - 0.03, r1) * smoothstep(0.08, 0.12, r1), in2 = smoothstep(R, R - 0.03, r2) * smoothstep(0.08, 0.12, r2);
-      float rid = max(smoothstep(0.04, 0.0, abs(r1 - R + 0.01)), smoothstep(0.04, 0.0, abs(r2 - R + 0.01)));
-      d = d * (1.0 - 0.7 * max(in1, in2)) + 0.35 * rid * n; }
-    d += smoothstep(0.9, 0.97, gN(p * 70.0)) * 0.35;                                                // dried water spots
-    gDust = clamp(d * uGDirt + smoothstep(0.985, 1.0, gN(vec2(p.x * 3.0, p.y * 160.0))) * (0.1 + 0.15 * uGDirt), 0.0, 1.0);   // x dirt level, + scratches
-    float q = sin((vLp.x + vLp.z * 0.35 + vLp.y * 1.5) * 6.5), sh = smoothstep(0.93, 1.0, q) * (1.0 - gDust) * smoothstep(0.35, 0.7, n);
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.26, 0.18), gDust * 0.7) + vec3(0.06, 0.07, 0.07) * sh;
-    diffuseColor.a = min(1.0, mix(diffuseColor.a, 0.93, gDust * 0.55) + 0.05 * sh);
-  }`).replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.85, gDust);');
-  };
-  glass.customProgramCacheKey = () => 'goat-glass';
-  const mBody = new THREE.Mesh(new THREE.BufferGeometry(), body), mGlass = new THREE.Mesh(new THREE.BufferGeometry(), glass);
-  mBody.name = 'goat-body'; mGlass.name = 'goat-glass'; mGlass.renderOrder = 1; group.add(mBody, mGlass);
-  const on = new Map(GOAT_PARTS.map(n => [n, true]));
-  const G = { group, parts: on, materials: { body, glass }, lite, tris: 0, acc,
-    /** Glass dirt level: 0 clean .. 1 heavy (dust film, wiper arcs, spots). */
-    setGlassDirt(k) { UG.uGDirt.value = Math.max(0, Math.min(1, k)); },
-    setPart(name, v) { if (!on.has(name) || on.get(name) === !!v) return; on.set(name, !!v); rebuild(); },
-    /** Triangle positions per part (tests: side-view fit). */
-    partPositions(name) { const p = acc.parts.get(name); return [...p.o, ...p.g].map(e => e.p); } };
-  const rebuild = () => {
-    const O = [], Gl = [];
-    for (const [n, p] of acc.parts) if (on.get(n)) { O.push(...p.o); Gl.push(...p.g); }
-    const cat = (L, k, w) => { let s = 0; for (const e of L) s += e[k].length; const out = new Float32Array(s); let o = 0; for (const e of L) { out.set(e[k], o); o += e[k].length; } return new THREE.BufferAttribute(out, w); };
-    const gb = new THREE.BufferGeometry(); gb.setAttribute('position', cat(O, 'p', 3)); gb.setAttribute('normal', cat(O, 'n', 3)); gb.setAttribute('uv', cat(O, 'uv', 2)); gb.setAttribute('color', cat(O, 'col', 3)); gb.setAttribute('pbr', cat(O, 'pbr', 3));
-    gb.computeBoundingSphere(); mBody.geometry.dispose(); mBody.geometry = gb;
-    // glass: far side (-z) first, so the near panes blend over the cabin and the far panes
-    const tri = []; for (const e of Gl) { let y0 = 1e9, y1 = -1e9; for (let t = 1; t < e.p.length; t += 3) { y0 = Math.min(y0, e.p[t]); y1 = Math.max(y1, e.p[t]); }
-      let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (let t = 0; t < e.p.length; t += 3) { x0 = Math.min(x0, e.p[t]); x1 = Math.max(x1, e.p[t]); z0 = Math.min(z0, e.p[t + 2]); z1 = Math.max(z1, e.p[t + 2]); }
-      const alz = z1 - z0 > x1 - x0, q = { ax: alz ? 2 : 0, a0: alz ? z0 : x0, w: Math.max(1e-4, alz ? z1 - z0 : x1 - x0) * (alz && x0 + x1 > 0 ? -1 : 1) };   // along z + front = windscreen
-      for (let t = 0; t < e.p.length; t += 9) tri.push({ z: (e.p[t + 2] + e.p[t + 5] + e.p[t + 8]) / 3, p: e.p.subarray(t, t + 9), n: e.n.subarray(t, t + 9), k: e.k, y0, dy: Math.max(1e-4, y1 - y0), q }); }
-    tri.sort((a, b) => a.z - b.z);
-    const gp = new Float32Array(tri.length * 9), gn = new Float32Array(tri.length * 9), gc = new Float32Array(tri.length * 9), ga = new Float32Array(tri.length * 3), gq = new Float32Array(tri.length * 12);
-    tri.forEach((t, i) => { gp.set(t.p, 9 * i); gn.set(t.n, 9 * i); const K = t.k, c1 = K.c1 || K.c, a1 = K.a1 ?? K.a;
-      for (let v = 0; v < 3; v++) { const u = (t.p[3 * v + 1] - t.y0) / t.dy, w = u * u; gc[9 * i + 3 * v] = K.c.r + (c1.r - K.c.r) * w; gc[9 * i + 3 * v + 1] = K.c.g + (c1.g - K.c.g) * w; gc[9 * i + 3 * v + 2] = K.c.b + (c1.b - K.c.b) * w; ga[3 * i + v] = K.a + (a1 - K.a) * u;
-        gq.set([t.p[3 * v + t.q.ax] - t.q.a0, t.p[3 * v + 1] - t.y0, t.q.w, t.dy], 12 * i + 4 * v); } });
-    const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(gp, 3)); gg.setAttribute('normal', new THREE.BufferAttribute(gn, 3));
-    gg.setAttribute('color', new THREE.BufferAttribute(gc, 3)); gg.setAttribute('galpha', new THREE.BufferAttribute(ga, 1)); gg.setAttribute('gq', new THREE.BufferAttribute(gq, 4)); gg.computeBoundingSphere();
-    mGlass.geometry.dispose(); mGlass.geometry = gg;
-    G.tris = (gb.attributes.position.count + gg.attributes.position.count) / 3;
-  };
-  rebuild();
-  return G;
+  const G = assemble(r.value.acc, opts.tex || null, { ...opts, name: 'goat' }, !!opts.lite); G.heads = r.value.heads; G.tails = r.value.tails; G.attach = r.value.attach; return G;
 }
 
 // ---- procedural textures ----------------------------------------------------------------------------------------------------
@@ -610,87 +372,12 @@ export function* goatTextureSteps(S, paintHex, shape, masks = false) {
   TEXC.set(key, out); return out;
 }
 
-// value noise (seeded lattice, smooth) + fbm, metre-space inputs (every layout shares the scale); render-only (atlas paint)
-const NZ = (() => {
-  const N = 256, P = new Float32Array(N * N); let s = 1234567;
-  for (let i = 0; i < P.length; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; P[i] = s / 4294967296; }
-  const v = (x, y) => { const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), w = fy * fy * (3 - 2 * fy), x0 = xi & 255, x1 = (xi + 1) & 255, y0 = (yi & 255) * N, y1 = ((yi + 1) & 255) * N;
-    const a = P[y0 + x0], b = P[y0 + x1], c = P[y1 + x0], d = P[y1 + x1]; return a + (b - a) * u + (c - a) * w + (a - b - c + d) * u * w; };
-  const fbm = (x, y, o = 4) => { let t = 0, amp = 0.5, f = 1, n = 0; for (let i = 0; i < o; i++) { t += amp * v(x * f + i * 19.1, y * f + i * 7.3); n += amp; amp *= 0.5; f *= 2.07; } return t / n; };
-  return { v, fbm };
-})();
-
-function* normalFromHeight(cH, S, k) {
-  const src = cH.getContext('2d').getImageData(0, 0, S, S).data, c = document.createElement('canvas'); c.width = c.height = S;
-  const x = c.getContext('2d'), img = x.createImageData(S, S), d = img.data, hs = (i, j) => src[4 * (Math.min(S - 1, Math.max(0, j)) * S + Math.min(S - 1, Math.max(0, i)))] / 255;
-  const s = k * S / 1024;
-  for (let j = 0; j < S; j++) {
-    if (j && j % 128 === 0) yield;
-    for (let i = 0; i < S; i++) {
-      const dx = (hs(i + 1, j) - hs(i - 1, j)) * s, dy = (hs(i, j + 1) - hs(i, j - 1)) * s;   // canvas y down = -v
-      let nx = -dx, ny = dy, nz = 1; const l = Math.hypot(nx, ny, nz); nx /= l; ny /= l; nz /= l;
-      const o = 4 * (j * S + i); d[o] = (nx * 0.5 + 0.5) * 255; d[o + 1] = (ny * 0.5 + 0.5) * 255; d[o + 2] = (nz * 0.5 + 0.5) * 255; d[o + 3] = 255;
-    }
-  }
-  x.putImageData(img, 0, 0); return c;
-}
-
 function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
-  let seed = 90210; const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296, rr = (a, b) => a + (b - a) * rnd();
-  const rgba = (hex, a) => { const c = new THREE.Color(hex); return `rgba(${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)},${a})`; };
-  const grey = (v, a = 1) => `rgba(${v},${v},${v},${a})`;
-  const fillR = (ctx, L, st) => { ctx.fillStyle = st; ctx.fillRect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]); };
-  const P = (L, a, b) => [PX(L, a), PY(L, b)], ppm = L => (L.r[2] - L.r[0]) / (L.a[1] - L.a[0]);
-  const clipTo = (ctx, L) => { ctx.save(); ctx.beginPath(); ctx.rect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]); ctx.clip(); };
-  // noise tile (grain) as a pattern
-  const nt = document.createElement('canvas'); nt.width = nt.height = 128; const nx = nt.getContext('2d'), ni = nx.createImageData(128, 128);
-  for (let i = 0; i < ni.data.length; i += 4) { const v = 128 + (rnd() - 0.5) * 255; ni.data[i] = ni.data[i + 1] = ni.data[i + 2] = v; ni.data[i + 3] = 255; } nx.putImageData(ni, 0, 0);
-  const grain = ctx => ctx.createPattern(nt, 'repeat');
-  const blot = (ctx, x, y, rad, col, a) => { const g = ctx.createRadialGradient(x, y, 0, x, y, rad); g.addColorStop(0, col.replace('A', a)); g.addColorStop(1, col.replace('A', 0)); ctx.fillStyle = g; ctx.fillRect(x - rad, y - rad, 2 * rad, 2 * rad); };
-  const PAINT = ['side', 'top', 'endF', 'endB'].map(k => LAY[k]), GR = ['gSide', 'gTop', 'gEnd'].map(k => LAY[k]);
-  const pc = new THREE.Color(paintHex), lum = 0.3 * pc.r + 0.55 * pc.g + 0.15 * pc.b, mute = v => Math.round(255 * Math.pow(0.7 * (v * 0.72 + lum * 0.28), 1 / 2.2));   // linear -> muted sRGB
-  const pr = mute(pc.r), pg = mute(pc.g), pb = mute(pc.b), base = `rgb(${pr},${pg},${pb})`;
-  const shade = f => `rgba(${Math.round(pr * f)},${Math.round(pg * f)},${Math.round(pb * f)},A)`;
-
-  // 1. bases
-  fillR(C, { r: [0, 0, 1024, 1024] }, '#808080'); fillR(H, { r: [0, 0, 1024, 1024] }, grey(128)); fillR(R, { r: [0, 0, 1024, 1024] }, grey(160));
-  for (const L of PAINT) { fillR(C, L, base); fillR(R, L, grey(150)); }
-  for (const L of GR) { fillR(C, L, '#bdbcb6'); fillR(R, L, grey(180)); }
-  yield;
-  // 2. mottling + sun fade + grain
-  for (const L of PAINT) {
-    yield;
-    clipTo(C, L); const w = L.r[2] - L.r[0], hh = L.r[3] - L.r[1];
-    for (let i = 0; i < w * hh / 900; i++) blot(C, L.r[0] + rnd() * w, L.r[1] + rnd() * hh, rr(8, 60), rnd() < 0.5 ? shade(1.18) : shade(0.82), rr(0.05, 0.14));
-    if (L === LAY.top) { C.fillStyle = 'rgba(150,148,125,0.1)'; C.fillRect(L.r[0], L.r[1], w, hh); }
-    if (L === LAY.side) { const g = C.createLinearGradient(0, PY(L, 1.25), 0, PY(L, 0.6)); g.addColorStop(0, 'rgba(160,158,135,0.1)'); g.addColorStop(1, 'rgba(175,170,140,0)'); C.fillStyle = g; C.fillRect(L.r[0], L.r[1], w, hh); }
-    C.globalAlpha = 0.07; C.fillStyle = grain(C); C.fillRect(L.r[0], L.r[1], w, hh); C.globalAlpha = 1; C.restore();
-    clipTo(H, L); H.globalAlpha = 0.05; H.fillStyle = grain(H); H.fillRect(L.r[0], L.r[1], w, hh); H.globalAlpha = 1; H.restore();
-  }
-  for (const L of GR) {
-    yield;
-    clipTo(C, L); const w = L.r[2] - L.r[0], hh = L.r[3] - L.r[1];
-    for (let i = 0; i < w * hh / 500; i++) blot(C, L.r[0] + rnd() * w, L.r[1] + rnd() * hh, rr(4, 30), rnd() < 0.6 ? 'rgba(70,62,50,A)' : 'rgba(230,228,220,A)', rr(0.06, 0.2));
-    C.globalAlpha = 0.16; C.fillStyle = grain(C); C.fillRect(L.r[0], L.r[1], w, hh); C.globalAlpha = 1;
-    for (let i = 0; i < w * hh / 700; i++) { const x = L.r[0] + rnd() * w, y = L.r[1] + rnd() * hh, a = rr(0, Math.PI), l = rr(3, 18); C.strokeStyle = `rgba(225,222,215,${rr(0.1, 0.3)})`; C.lineWidth = rr(0.4, 0.9); C.beginPath(); C.moveTo(x, y); C.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); C.stroke();
-      R.strokeStyle = grey(110, 0.6); R.lineWidth = 1; R.beginPath(); R.moveTo(x, y); R.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); R.stroke();
-      H.strokeStyle = grey(100, 0.5); H.lineWidth = 0.8; H.beginPath(); H.moveTo(x, y); H.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); H.stroke(); }
-    for (let i = 0; i < w * hh / 1400; i++) blot(C, L.r[0] + rnd() * w, L.r[1] + rnd() * hh, rr(2, 7), 'rgba(120,70,40,A)', rr(0.25, 0.5));
-    H.globalAlpha = 0.25; H.fillStyle = grain(H); H.fillRect(L.r[0], L.r[1], w, hh); H.globalAlpha = 1;
-    if (L !== LAY.gTop) { const g = C.createLinearGradient(0, PY(L, 0.45), 0, PY(L, -0.25)); g.addColorStop(0, 'rgba(70,56,40,0)'); g.addColorStop(1, 'rgba(70,56,40,0.55)'); C.fillStyle = g; C.fillRect(L.r[0], L.r[1], w, hh); }
-    C.restore();
-  }
+  const K = atlasPainter(C, H, R, paintHex), { rnd, rr, rgba, grey, fillR, P, ppm, clipTo, grain, blot, shade, path, seam, raised, rectM, sm, blit, chipAlong, streak, rustSpot } = K;
+  yield* K.bases();
   if (!O) return;
   const B = shape ? shape.halfTrack - shape.tyreWidth / 2 : 0.6, belt = 0.66, ys = -0.13, gtop = O.roof - 0.04, bPil = -0.40;
   const Ls = LAY.side, Lt = LAY.top;
-  const path = (ctx, L, pts, close = false) => { ctx.beginPath(); pts.forEach((p, i) => { const [x, y] = P(L, p[0], p[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); if (close) ctx.closePath(); };
-  const seam = (L, pts, close = false, w = 1.6) => {
-    path(C, L, pts, close); C.strokeStyle = 'rgba(38,32,20,0.14)'; C.lineWidth = w * 4; C.stroke();   // grime in the gap
-    path(H, L, pts, close); H.strokeStyle = grey(40); H.lineWidth = w; H.stroke();
-    path(C, L, pts, close); C.strokeStyle = 'rgba(20,22,14,0.55)'; C.lineWidth = w * 0.8; C.stroke();
-    path(R, L, pts, close); R.strokeStyle = grey(215); R.lineWidth = w; R.stroke();
-  };
-  const raised = (L, x0, y0, x1, y1, v = 190) => { const [a, b] = P(L, x0, y1), [c, d] = P(L, x1, y0); H.fillStyle = grey(v); H.fillRect(a, b, c - a, d - b); C.fillStyle = 'rgba(40,42,36,0.5)'; C.fillRect(a, b, c - a, d - b); };
   yield;
   const wsAt = O.wsAt, cw = O.cowl;
   const xD = cw[0] - 0.008, xF = cw[0] + 0.012;                       // door front edge, fender rear edge (= the geometry)
@@ -698,7 +385,6 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   const wins = [[bPil + 0.08, 0.715, wsAt(0.715) - 0.085, 1.085], [O.tail + 0.2, 0.715, bPil - 0.1, 1.085]];
   // 2b. panel tones: replaced / resprayed panels sit a shade off (door darker + greener, hardtop chalkier, front fenders warmer,
   // the bonnet more sun)
-  const rectM = (ctx, L, a0, b0, a1, b1, st) => { const [x0, y0] = P(L, a0, b0), [x1, y1] = P(L, a1, b1); ctx.fillStyle = st; ctx.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0)); };
   rectM(C, Ls, bPil, -0.085, xD, gtop - 0.035, 'rgba(52,64,40,0.16)');
   rectM(C, Ls, O.tail, belt, O.ws[0] + 0.2, O.roof + 0.1, 'rgba(176,174,150,0.09)');
   rectM(C, Ls, xF, -0.3, 2.1, cw[1], 'rgba(120,110,70,0.08)');
@@ -709,9 +395,6 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   // arm rest, grab corners), rust (orange stain + paint blisters -> rust-through, dark + pitted: sill, arches, door corners,
   // window corners, drip rails, cowl, tailgate bottom), mud (dried light crust edge, dark wet core: low sides, round + behind
   // the arches, the tail), dust on the top (cowl, gutters, drip rails). M = the mask atlas (R wear, G rust, B dirt) when asked.
-  const sm = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
-  const tmp = document.createElement('canvas');
-  const blit = (ctx, L, img) => { tmp.width = img.width; tmp.height = img.height; tmp.getContext('2d').putImageData(img, 0, 0); ctx.save(); ctx.imageSmoothingEnabled = true; ctx.drawImage(tmp, L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]); ctx.restore(); };
   const gy0e = O.noseB[1] + 0.03, gy1e = O.hoodF[1] - 0.06, gzze = B * 0.48;
   const MASKS = [
     [Ls, T => {
@@ -757,54 +440,7 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
       for (const s of [-1, 1]) T.spot(2, s * 0.25, 0.62, 0.05, 0.35);
     }],
   ];
-  const CH = ['255,0,0', '0,255,0', '0,0,255'], st = new Float32Array(8);   // over-composite state: C rgb a, R v a, H v a
-  const oc = (r, g, b, a) => { if (a <= 0.002) return; const A = st[3], na = a + A * (1 - a), w = A * (1 - a); st[0] = (r * a + st[0] * w) / na; st[1] = (g * a + st[1] * w) / na; st[2] = (b * a + st[2] * w) / na; st[3] = na; };
-  const og = (i, v, a) => { if (a <= 0.002) return; const A = st[i + 1], na = a + A * (1 - a); st[i] = (v * a + st[i] * A * (1 - a)) / na; st[i + 1] = na; };
-  for (const [L, prop] of MASKS) {
-    yield;
-    const W = Math.ceil((L.r[2] - L.r[0]) / mres), Hh = Math.ceil((L.r[3] - L.r[1]) / mres), k = 1 / mres, pm = Math.abs(ppm(L)) * k;
-    const pc = document.createElement('canvas'); pc.width = W; pc.height = Hh; const g = pc.getContext('2d', { willReadFrequently: true });
-    g.fillStyle = '#000'; g.fillRect(0, 0, W, Hh); g.globalCompositeOperation = 'lighter';
-    const Q = (a, b) => [(PX(L, a) - L.r[0]) * k, (PY(L, b) - L.r[1]) * k];
-    const T = {
-      line: (ch, pts, wM, al) => { g.beginPath(); pts.forEach((q, i) => { const [x, y] = Q(q[0], q[1]); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.strokeStyle = `rgba(${CH[ch]},${al})`; g.lineWidth = Math.max(1, wM * pm); g.lineCap = g.lineJoin = 'round'; g.stroke(); },
-      soft: (ch, pts, wM, al) => { for (const f of [1, 0.6, 0.3]) T.line(ch, pts, wM * f, al / 3); },   // falloff across the line
-      spot: (ch, a, b, rM, al, asp = 1) => { const [x, y] = Q(a, b), rad = rM * pm; g.save(); g.translate(x, y); g.scale(asp, 1); const gr = g.createRadialGradient(0, 0, 0, 0, 0, rad); gr.addColorStop(0, `rgba(${CH[ch]},${al})`); gr.addColorStop(1, `rgba(${CH[ch]},0)`); g.fillStyle = gr; g.fillRect(-rad, -rad, 2 * rad, 2 * rad); g.restore(); },
-      band: (ch, b0, b1, a0, a1) => { const y0 = Q(0, b0)[1], y1 = Q(0, b1)[1], gr = g.createLinearGradient(0, y0, 0, y1); gr.addColorStop(0, `rgba(${CH[ch]},${a0})`); gr.addColorStop(1, `rgba(${CH[ch]},${a1})`); g.fillStyle = gr; g.fillRect(0, 0, W, Hh); },
-      fill: (ch, al) => { g.fillStyle = `rgba(${CH[ch]},${al})`; g.fillRect(0, 0, W, Hh); },
-    };
-    prop(T);
-    const src = g.getImageData(0, 0, W, Hh).data, top = L === Lt, end = L !== Ls && !top;
-    const oC = new ImageData(W, Hh), oR = new ImageData(W, Hh), oH = new ImageData(W, Hh), oM = M ? new ImageData(W, Hh) : null;
-    const sx = (L.a[1] - L.a[0]) / (L.r[2] - L.r[0] - 2 * PAD), sy = (L.b[1] - L.b[0]) / (L.r[3] - L.r[1] - 2 * PAD);
-    for (let j = 0; j < Hh; j++) {
-      if (j && j % 24 === 0) yield;
-      const b = L.b[0] + ((j + 0.5) * mres - PAD) * sy;
-      for (let i = 0; i < W; i++) {
-        const a = L.a[0] + ((i + 0.5) * mres - PAD) * sx, o = 4 * (j * W + i), pR = src[o] / 255, pD = src[o + 1] / 255, pW = src[o + 2] / 255;
-        const n = NZ.fbm(a * 3.1, b * 3.1, 4) - 0.5, nh = NZ.fbm(a * 13 + 5.3, b * 13 + 2.9, 3) - 0.5, nb = NZ.v(a * 55 + 1.7, b * 55 + 8.1);
-        st.fill(0);
-        const fz = top ? 1 : end ? 0.1 + 0.6 * sm(0.4, 1.2, b) : 0.15 + 0.85 * sm(0.5, 1.25, b), fade = Math.max(0, Math.min(1, fz * (0.3 + n * 2.2 + nh * 0.6)));
-        oc(168, 168, 140, fade * 0.42); og(4, 205, fade * 0.7);                                         // sun fade (chalky)
-        const wv = pW * 0.9 + nh * 0.7 + n * 0.3, primer = sm(0.32, 0.4, wv), bare = sm(0.5, 0.58, wv);
-        oc(118, 118, 108, primer * 0.9); og(6, 112, primer * 0.5);                                         // wear: primer
-        oc(108 + nh * 40, 106 + nh * 40, 100 + nh * 36, bare); og(4, 100, bare); og(6, 104, bare * 0.6);   // -> bare steel
-        const rv = pR * 0.8 + n * 1.0 + nh * 0.55, stain = sm(0.26, 0.38, rv), core = sm(0.44, 0.5, rv), deep = sm(0.56, 0.7, rv);
-        oc(118, 64, 34, stain * (0.3 + 0.5 * (nh + 0.5))); og(4, 200, stain * 0.5);                      // rust stain under the paint
-        const bl = stain * (1 - core) * sm(0.72, 0.82, nb); oc(132, 100, 66, bl * 0.6); og(6, 178, bl);   // paint blisters
-        const pit = nb < 0.3 ? 1 : 0;
-        oc(112 - 54 * deep - pit * 14, 58 - 26 * deep - pit * 7, 30 - 12 * deep, core * 0.95); og(4, 242, core); og(6, 128 + nh * 110 - deep * 25 - pit * 22, core * 0.85);   // rust-through
-        const dv = pD * 0.95 + n * 0.6 + nh * 0.35, dirt = top ? sm(0.12, 0.55, dv) : sm(0.42, 0.5, dv), wet = sm(0.6, 0.85, dv);
-        if (top) { oc(150, 138, 108, dirt * 0.5); og(4, 222, dirt * 0.6); }                                // dust
-        else { oc(112 - 54 * wet, 98 - 52 * wet, 76 - 44 * wet, dirt * 0.78); og(4, 246, dirt); og(6, 140 + nh * 90, dirt * 0.6); }   // mud: dried edge, wet core
-        oC.data[o] = st[0]; oC.data[o + 1] = st[1]; oC.data[o + 2] = st[2]; oC.data[o + 3] = st[3] * 255;
-        oR.data[o] = oR.data[o + 1] = oR.data[o + 2] = st[4]; oR.data[o + 3] = st[5] * 255;
-        oH.data[o] = oH.data[o + 1] = oH.data[o + 2] = st[6]; oH.data[o + 3] = st[7] * 255;
-        if (oM) { oM.data[o] = 255 * Math.max(primer * 0.5, bare); oM.data[o + 1] = 255 * Math.max(stain * 0.5, core); oM.data[o + 2] = 255 * dirt; oM.data[o + 3] = 255; }
-      }
-    }
-    yield; blit(C, L, oC); yield; blit(R, L, oR); yield; blit(H, L, oH); if (oM) blit(M, L, oM);   // a slice each (scaled draws into the CPU canvases)
-  }
+  yield* K.masks(MASKS, mres, M);
   yield;
   // 3. side: panel lines, door, hinges, fuel door, body crease, window rubbers
   seam(Ls, [[bPil, -0.085], [bPil, gtop - 0.01]]); seam(Ls, [[bPil, -0.085], [xD, -0.085], [xD, belt]]);
@@ -822,21 +458,6 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   for (let i = 0; i < 26; i++) { const x = rr(O.tail + 0.1, 1.8), y = rr(-0.05, 0.5), [px, py] = P(Ls, x, y), rad = rr(0.02, 0.08) * ppm(Ls); blot(H, px, py, rad, 'rgba(70,70,70,A)', rr(0.3, 0.7)); blot(H, px - rad * 0.3, py - rad * 0.3, rad * 0.6, 'rgba(200,200,200,A)', 0.25); }
   yield;
   // 5. edge wear: chips along the outlines (more low down and round the door), a lighter rub band
-  const chipAlong = (L, pts, dens, band = 0.012) => {
-    for (let i = 0; i < pts.length - 1; i++) {
-      const a = pts[i], b = pts[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), n = Math.ceil(len * 140);
-      for (let k = 0; k < n; k++) {
-        const u = k / n, x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u, low = L === Ls ? Math.max(0, Math.min(1, (0.4 - y) / 0.5)) : 0.5;
-        if (rnd() > dens * (0.35 + 0.9 * low)) continue;
-        const [px, py] = P(L, x + rr(-band, band), y + rr(-band, band)), s = rr(1, rnd() < 0.1 ? 6 : 3), rust = rnd() < 0.45, e = rr(0.4, 1), an = rr(0, 3);
-        C.fillStyle = `rgba(124,122,110,${rr(0.6, 0.9)})`; C.beginPath(); C.ellipse(px, py, s * 1.25, s * e * 1.25, an, 0, 7); C.fill();   // primer ring
-        C.fillStyle = rust ? `rgba(${rr(80, 120) | 0},${rr(40, 56) | 0},20,${rr(0.75, 0.95)})` : `rgba(${rr(100, 125) | 0},${rr(98, 120) | 0},${rr(94, 112) | 0},0.92)`;
-        C.beginPath(); C.ellipse(px, py, s * 0.75, s * e * 0.75, an, 0, 7); C.fill();                                                 // bare steel / rusted core
-        R.fillStyle = grey(rust ? 235 : 115); R.beginPath(); R.ellipse(px, py, s, s * 0.7, 0, 0, 7); R.fill();
-        H.fillStyle = grey(110, 0.6); H.beginPath(); H.ellipse(px, py, s * 0.8, s * 0.5, 0, 0, 7); H.fill();
-      }
-    }
-  };
   const tubEdge = [[O.tail, belt], [O.tail, ys], [O.noseB[0], ys]], doorE = [[bPil, -0.085], [bPil, gtop - 0.01]], doorB = [[bPil, -0.085], [cw[0], -0.085]];
   chipAlong(Ls, [[O.tail, gtop], [O.ws[0], gtop], [cw[0], belt + 0.02], [O.hoodF[0], O.hoodF[1]], O.noseB], 0.22);
   chipAlong(Ls, tubEdge, 0.4, 0.02); chipAlong(Ls, doorE, 0.35); chipAlong(Ls, doorB, 0.4); chipAlong(Ls, [[O.tail, belt], [cw[0], belt]], 0.25);
@@ -846,17 +467,6 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   for (const L of [LAY.endF, LAY.endB]) chipAlong(L, [[-B, ys], [-B, 0.66], [B, 0.66], [B, ys]], 0.3, 0.02);
   yield;
   // 6. rust: streaks from hinges, door corners, window corners, the drip rail; blotches at the sill and round the arches
-  const streak = (L, x, y, len, w = 2.2) => {                        // wobbly drip, thinning + fading down, a stain at the source
-    const [px, py] = P(L, x, y), l = len * ppm(L), n = Math.max(3, Math.round(l / 6)), a0 = rr(0.55, 0.9); let cx = px;
-    blot(C, px, py, w * 1.8, 'rgba(92,44,18,A)', a0 * 0.6);
-    for (let k = 0; k < n; k++) {
-      const t0 = k / n, t1 = (k + 1) / n, nx = cx + rr(-0.6, 0.6), ww = w * (1 - t0 * 0.7), al = a0 * Math.pow(1 - t0, 1.4);
-      for (const [ctx, st2] of [[C, `rgba(${108 + 24 * t0 | 0},${50 + 12 * t0 | 0},20,${al})`], [R, grey(225, al * 0.8)]]) {
-        ctx.strokeStyle = st2; ctx.lineWidth = ww; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(cx, py + t0 * l); ctx.lineTo(nx, py + t1 * l); ctx.stroke(); }
-      cx = nx;
-    }
-  };
-  const rustSpot = (L, x, y, s) => { const [px, py] = P(L, x, y); blot(C, px, py, s * 1.8, 'rgba(95,52,24,A)', 0.55); blot(C, px, py, s, 'rgba(60,30,14,A)', 0.8); blot(R, px, py, s * 1.5, 'rgba(235,235,235,A)', 0.8); blot(H, px, py, s, 'rgba(90,90,90,A)', 0.4); };
   for (const yh of [0.1, 0.47]) for (let k = 0; k < 3; k++) streak(Ls, xD - rr(0.01, 0.12), yh, rr(0.06, 0.2));
   for (const x of [bPil + 0.08, wsAt(0.715) - 0.085, O.tail + 0.2, bPil - 0.1]) for (let k = 0; k < 3; k++) streak(Ls, x + rr(-0.02, 0.02), 0.71, rr(0.08, 0.3), rr(1.4, 2.8));
   for (let i = 0; i < 10; i++) streak(Ls, rr(O.tail + 0.05, O.ws[0]), gtop - 0.005, rr(0.04, 0.22), rr(1.2, 2.4));
@@ -901,3 +511,6 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   for (const y of [0.12, 0.5]) raised(Lb, B - 0.27, y, B - 0.2, y + 0.06);
   { const [a, b] = P(Lb, -0.15, 0.3), [c, d] = P(Lb, 0.15, 0.17); C.fillStyle = 'rgba(30,30,28,0.85)'; C.fillRect(a, b, c - a, d - b); H.fillStyle = grey(100); H.fillRect(a, b, c - a, d - b); }
 }
+
+/** Model descriptor (gl-rigs.js registry; the renderer builds every code-built body through it). */
+export const GOAT = { name: 'goat', parts: GOAT_PARTS, accessories: GOAT_ACCESSORIES, paint: '#5f6e3d', build: buildGoat, steps: goatSteps, textures: goatTextures, textureSteps: goatTextureSteps };

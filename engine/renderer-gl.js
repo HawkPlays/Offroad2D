@@ -14,7 +14,7 @@ import { edgeDrop, ropeHull, ropeRowZ, ropeEndZ, rutAt } from './trail.js';
 import { Terrain, lumpLayout, camPitch, zoomStep, camFollow, camHeave, viewOrigin, bodyBasis, C30, S30, gorgeRivers } from './render-math.js';
 import { Overlay2D, ATMOS as ATMOS25, SKY_LAYERS, gradeHex, mix, paintShowroomBg, paintShowroomTrack, paintPlatform } from './overlay2d.js';
 import { makeTyre, tyreMaterial } from './gl-wheel.js';
-import { buildGoat, goatTextures, goatSteps, goatTextureSteps } from './gl-goat.js';
+import { rigModel } from './gl-rigs.js';
 import { fanSprite, glowSprite } from './lights.js';
 import { dispMap, triDisp, logGeometry, lumpStone, boardsGeometry, postGeometry } from './gl-detail.js';
 import { waterGeometry, bankGeometry, wetBandGeometry, fordShore, fordWetGeometry, waterMaterial, wetUniforms, wetPatch, boardTexture, flagGeometry, waveFlag, createShake } from './gl-scene.js';
@@ -701,7 +701,7 @@ export class RendererGL {
       const on = T.shadow > 0; if (this.sun.castShadow !== on) this.sun.castShadow = on;
       if (on && this.sun.shadow.mapSize.x !== T.shadow) { this.sun.shadow.mapSize.set(T.shadow, T.shadow); if (this.sun.shadow.map) { this.sun.shadow.map.dispose(); this.sun.shadow.map = null; } }
     }
-    if (was !== name) { this._envOn = null; this._goatQ(); }          // rim env map on / off: re-applied next frame; Goat body full / cut-down
+    if (was !== name) { this._envOn = null; this._modelQ(); }          // rim env map on / off: re-applied next frame; Goat body full / cut-down
     this.resize();
   }
   /** Gorge river material per quality: the river pack (normals + height) except where the tier has no `river`. */
@@ -750,7 +750,7 @@ export class RendererGL {
     if (this._envOn === ck || !this._tyreMats) return;
     this._envOn = ck; const on = !this.q.T || this.q.T.env, e = on ? this._env(key) : null, k = TUNING.render.gl.rimEnv[key] ?? 1;   // tier without env: plain rims
     for (const M of this._tyreMats) { M.rim.envMap = e; M.rim.envMapIntensity = k; M.rim.needsUpdate = true; }
-    const G = this.truck && this.truck.goat; if (G) { const GE = TUNING.render.gl.goatEnv; for (const [m, f] of [[G.cur.materials.body, GE.body], [G.cur.materials.glass, GE.glass]]) { m.envMap = e; m.envMapIntensity = Math.min(k, GE.max) * f; m.needsUpdate = true; } }
+    const G = this.truck && this.truck.model; if (G) { const GE = TUNING.render.gl.goatEnv; for (const [m, f] of [[G.cur.materials.body, GE.body], [G.cur.materials.glass, GE.glass]]) { m.envMap = e; m.envMapIntensity = Math.min(k, GE.max) * f; m.needsUpdate = true; } }
   }
   _light(A) {
     if (this._litBy === A) return;
@@ -1384,11 +1384,11 @@ export class RendererGL {
     const key = JSON.stringify(shape) + (this.art ? '|art' : ''), RC = this._rigs || (this._rigs = new Map());
     if (this.truck) this.scene.remove(this.truck.root);
     const hit = RC.get(key);
-    if (hit) { this.truck = hit.truck; this._tyreMats = hit.mats; this._envOn = null; this.scene.add(hit.truck.root); this._goatQ(); return; }
+    if (hit) { this.truck = hit.truck; this._tyreMats = hit.mats; this._envOn = null; this.scene.add(hit.truck.root); this._modelQ(); return; }
     if (RC.size && [...RC.keys()].some(k => k.endsWith('|art') !== !!this.art)) {   // art arrived: drop the untextured rigs
       for (const [k, r] of RC) if (k.endsWith('|art') !== !!this.art) { r.truck.root.traverse(o => { if (o.geometry) o.geometry.dispose(); }); RC.delete(k); }
     }
-    const pt = shape.paint || {}, lk = shape.look || {}, tube = new Set(lk.tube || []), model = lk.model === 'goat';   // model: a code-built body (gl-goat.js) replaces the placeholder
+    const pt = shape.paint || {}, lk = shape.look || {}, tube = new Set(lk.tube || []), MD = rigModel(lk.model), model = !!MD;   // model: a code-built body (gl-rigs.js: gl-goat.js, gl-buggy.js) replaces the placeholder
     // body panels = the physics chassis exactly: its x-y outline (shape.shapes, no arch cut-outs) and its z half-width
     // (vehicle _chW = halfTrack − tyreWidth / 2, the tyre inner faces): the chassis collides, so a wider drawn body read as clipping.
     // The tyres run beside the body (no fenders / flares past B); the ladder frame stays inside (F)
@@ -1431,9 +1431,11 @@ export class RendererGL {
     // secondary motion parts (gl-dress.js, as 2.5D): antenna whip (not the wedge; the Goat's on the cowl, else the cab's rear corner,
     // near side), cargo = a jerry can on the Goat's roof rack (bounces up off it)
     const sec = { tx: NaN, ty: NaN }, st = lk.style || 'truck';
-    if (st !== 'wedge') { sec.ant = model ? buildAntenna(hb.x0 + 0.06, hb.y1 - 0.02, B * 0.9, 1.15) : buildAntenna(cb.x0 + 0.14, cb.y1 - 0.02, B * 0.82, 1.15); body.add(sec.ant); }
+    const revC = new THREE.Color(0, 0, 0), goat = model ? this._modelBuild(shape, lampM, tailM, this._modelLite(), revC) : null;
+    const antAt = goat && goat.attach && goat.attach.antenna;        // a model's own antenna mount (kit attach point), else the cowl
+    if (st !== 'wedge') { sec.ant = model ? buildAntenna(...(antAt || [hb.x0 + 0.06, hb.y1 - 0.02, B * 0.9]), 1.15) : buildAntenna(cb.x0 + 0.14, cb.y1 - 0.02, B * 0.82, 1.15); body.add(sec.ant); }
     { const rk = model && (shape.collide || []).find(c => c.kind === 'rack'); if (rk) { const xs = rk.points.map(p => p[0]), top = Math.max(...rk.points.map(p => p[1])); sec.can = buildCan(Math.max(...xs) - 0.45, top - 0.11, -0.26); body.add(sec.can); } }
-    const revC = new THREE.Color(0, 0, 0), goat = model ? this._goatBuild(shape, lampM, tailM, this._goatLite(), revC) : null; if (goat) body.add(goat.group);
+    if (goat) body.add(goat.group);
     const front = Math.max(fb.x1, hb.x1), ly = clamp(hb.y0 + 0.12, fb.y0, hb.y1);
     const G = TUNING.render.gl, spot = new THREE.SpotLight(0xfff0d0, 0, G.lampDist, G.lampAngle, 0.55, 1.2);
     spot.position.set(front, ly, 0); spot.target.position.set(front + 10, ly - 1.6, 0); body.add(spot, spot.target);
@@ -1487,13 +1489,13 @@ export class RendererGL {
     let stack = { x: cb.x0 - 0.09, y: cb.y1 + 0.3, z: B * 0.5, twin: true };   // = the Bogger's drawn stacks, one each side (z and -z): both smoke
     if (lk.style && lk.style !== 'truck' && lk.style !== 'bogger') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
     const hood = { x: lerp(hb.x0, hb.x1, 0.6), y: hb.y1 + 0.05, z: 0 };     // overheat steam
-    root.traverse(o => { if (o.isMesh && o.name !== 'lampfx') { o.castShadow = o.name !== 'goat-glass'; o.receiveShadow = true; } });
+    root.traverse(o => { if (o.isMesh && o.name !== 'lampfx') { o.castShadow = o.name !== 'rig-glass'; o.receiveShadow = true; } });
     this.scene.add(root);
     if (!this.truckBlob) { this.truckBlob = this._blob(22, 10, TUNING.render.gl.blobTruck, this.scene); }
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(8, 6, TUNING.render.gl.blobTyre, this.scene));
     this._sec = null; this.truck = { root, body, wheels, sec, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
     this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.revC = revC; this.truck.revK = 0; this.truck.tailBase = tailM.color.clone();
-    if (goat) { this.truck.goat = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = B - 0.07; }   // coil tops inside the wells (not through the flares)
+    if (goat) { this.truck.model = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = goat.shockZ ?? B - 0.07; }   // coil tops inside the wells (not through the flares)
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
     // wet look (gl-scene wetPatch): every lit part darkens + glosses under the chassis-frame water line; tyres whole (front / rear axle)
     { const K = this.truck; K.wet = wetUniforms(); K.wetT = [wetUniforms(), wetUniforms()];
@@ -1606,26 +1608,26 @@ export class RendererGL {
    *  code-built Goat's atlas paint + part geometry for the current tier (cached in gl-goat.js; setVehicle / prewarmRig then only
    *  merge + upload). both: the other tier's build too (an AUTO tier switch mid-run then only re-merges). Nothing for placeholders. */
   *rigSteps(shape, both = false) {
-    if (!shape || !shape.look || shape.look.model !== 'goat') return;
-    const pt = shape.paint || {}, paint = pt.body || '#5f6e3d', cur = this._goatLite();
+    const MD = shape && shape.look && rigModel(shape.look.model); if (!MD) return;
+    const pt = shape.paint || {}, paint = pt.body || MD.paint, cur = this._modelLite();
     for (const lite of both ? [cur, !cur] : [cur]) {
-      const tex = this.headless ? null : yield* goatTextureSteps(lite ? 512 : 1024, paint, shape);
-      yield* goatSteps(shape, { lite, tex, paint });
+      const tex = this.headless ? null : yield* MD.textureSteps(lite ? 512 : 1024, paint, shape);
+      yield* MD.steps(shape, { lite, tex, paint });
     }
   }
   /** Low tier draws the cut-down Goat body. */
-  _goatLite() { return !!(this.q && this.q.T && !this.q.T.detail); }
+  _modelLite() { return !!(this.q && this.q.T && !this.q.T.detail); }
   /** Build the code-built Goat body (gl-goat.js): full or cut-down (lite), its canvas atlas (none headless). */
-  _goatBuild(shape, lampM, tailM, lite, revC) {
-    const pt = shape.paint || {}, tex = this.headless ? null : goatTextures(lite ? 512 : 1024, pt.body || '#5f6e3d', shape);
-    return buildGoat(shape, { lite, tex, lampM, tailM, revC, glassDirt: TUNING.render.gl.goatGlass.dirt, paint: pt.body || '#5f6e3d' });
+  _modelBuild(shape, lampM, tailM, lite, revC) {
+    const MD = rigModel(shape.look.model), pt = shape.paint || {}, paint = pt.body || MD.paint, tex = this.headless ? null : MD.textures(lite ? 512 : 1024, paint, shape);
+    return MD.build(shape, { lite, tex, lampM, tailM, revC, glassDirt: TUNING.render.gl.goatGlass.dirt, paint });
   }
   /** Tier switch: swap the Goat body for its full / cut-down build (built once each, on first need). */
-  _goatQ() {
-    const K = this.truck, G = K && K.goat, lite = this._goatLite(); if (!G || G.cur.lite === lite) return;
-    const g = G.v[lite] || (G.v[lite] = this._goatBuild(G.shape, G.lampM, G.tailM, lite, G.revC));
+  _modelQ() {
+    const K = this.truck, G = K && K.model, lite = this._modelLite(); if (!G || G.cur.lite === lite) return;
+    const g = G.v[lite] || (G.v[lite] = this._modelBuild(G.shape, G.lampM, G.tailM, lite, G.revC));
     K.body.remove(G.cur.group); K.body.add(g.group); G.cur = g;
-    for (const m of g.group.children) { m.castShadow = m.name !== 'goat-glass'; m.receiveShadow = true; if (K.wet && !m.material.userData.wet) wetPatch(m.material, K.wet); }
+    for (const m of g.group.children) { m.castShadow = m.name !== 'rig-glass'; m.receiveShadow = true; if (K.wet && !m.material.userData.wet) wetPatch(m.material, K.wet); }
     K.hull = this._hullPts(K); this._envOn = null;
   }
   /** Placeholder details on top of the physics outlines (the 3D models will replace the whole body group, swapBody): per style glass, flares,

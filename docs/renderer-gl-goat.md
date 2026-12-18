@@ -1,6 +1,7 @@
 # Grandpa's Goat body (GL, code-built)
 
-`engine/gl-goat.js` builds crawler01's body in code (Three.js, no GLB). `look.model: "goat"` in the truck JSON switches it on;
+`engine/gl-goat.js` builds crawler01's body in code (Three.js, no GLB). Shared parts (accumulator, primitives, merge, atlas paint tools, attach points):
+`renderer-gl-rigkit.md`. `look.model: "goat"` in the truck JSON switches it on;
 every other rig keeps the placeholder (`_rigParts`). Refs: `assets/raw/Refs/Jeep_empty_wells_side.jpg` (main) +
 `Jeep_with_wheels_ref.jpg` (scale), style: `Style-brief-offroad2d.txt` (semi-realistic, worn, muted olive, no toy look).
 
@@ -11,7 +12,7 @@ every other rig keeps the placeholder (`_rigParts`). Refs: `assets/raw/Refs/Jeep
   x 1.96 (was an 18° nose slant), hardtop roof 1.2 to the tail. `chassis.collide` rack strip (-1.9 .. 0.45, 1.34 .. 1.39):
   upside down it rests on the rack; the drawn rack top = the strip (rails, pods and cargo stay under its top).
 - Ref trace: the side ref scaled by the tyre diameter (0.92 m = 530 px in the wheels ref, 576 px/m) and registered to the
-  empty-wells side by translation; `tools/goat-preview.html` `o2dGoatSil()` draws the side silhouette over it (hubs at ref px
+  empty-wells side by translation; `tools/rig-preview.html` `o2dRigSil()` draws the side silhouette over it (hubs at ref px
   (688 / 2196, 1184) = the static hub height -0.32). The ref is a modern 4-door; the Goat is a 1980s-90s 2-door utility.
 - Side view (test 'webgl rig bodies'): shell = every part except the accessories; its silhouette = the outline within 2 cm both
   ways (no clipping, no gaps: frame rails, sliders and the dark wheel-well liners fill the frame strip). Accessories that leave
@@ -44,7 +45,7 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
   `rv0..6`: per-cell colour + glow weight, brighter at the lens centre + jitter; glossy). Tailgate seam + hinges sit inboard.
 - Draw calls: 2 (opaque body + glass). Glass is far side first (sorted), double-sided, per-vertex tint + alpha (`GLASS`: windows
   0.48 -> 0.7 bottom -> top + dust, lamp covers clear 0.16): the cabin, cage and lit reflectors show.
-- Triangles: full ~14k, LOW ~7.6k (`_goatLite()`: tier without `detail`; `_goatQ()` swaps on a tier change).
+- Triangles: full 16.0k, LOW 8.4k (`_goatLite()`: tier without `detail`; `_goatQ()` swaps on a tier change).
 - Lamps: vertex attribute `pbr.z` (1 head, 2 tail, 3 amber, 4 reverse; tail / reverse k ± 0.3 = glow weight 1 + 2.5 x the
   offset) adds emissive from the renderer's `lampM.color` (head, stall dim, cranking dip), `tailM.color` (lamps on + brake
   brightening, `lampFx.tailLens`) and `truck.revC` (R + engine running, smoothed, `lampFx.revLens` [day, + x night, rate]; no
@@ -61,7 +62,7 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
   map 128 rows per step) are generators; results are cached per shape / tier / paint, so `setVehicle`, `prewarmRig` and a tier
   switch only merge (~60 ms) + upload. The warm-up (index.html) drains `renderer.rigSteps(shape)` between frames behind the
   loading screen (selected rig: both tiers). Phone CPU: geometry ~0.5 s full / 0.16 s LOW in slices of ≤ ~85 ms. Atlas paint
-  (S23U, `tools/goat-preview.html` `o2dGoatSlices(S)`, Chrome in front): ~0.3 s full / ~0.15 s LOW, max slice ~62 ms (the
+  (S23U, `tools/rig-preview.html` `o2dRigSlices(S)`, Chrome in front): ~0.3 s full / ~0.15 s LOW, max slice ~62 ms (the
   deferred canvas flush at the first mask blit); the step 2b masks added ~0.19 / ~0.09 s.
 
 ## Materials
@@ -80,8 +81,8 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
   fbm in metre space (`NZ`; shared scale across layouts) -> layers at 1/2 atlas res (1/4 LOW), scaled up: sun fade (chalky,
   rougher; top + upper cab), wear-through (grey primer -> bare steel, smoother), rust stain -> paint blisters (raised) ->
   rust-through (dark, pitted, rough), mud (dried light edge, dark wet core, rough, crust) or top dust. `goatTextures(S, paint,
-  shape, true)` also returns `masks` (R wear, G rust, B dirt; atlas layout) for a later GLB bake; `o2dGoatAtlas({map})` in
-  `tools/goat-preview.html` shows colour / masks / rough / normal headless.
+  shape, true)` also returns `masks` (R wear, G rust, B dirt; atlas layout) for a later GLB bake; `o2dRigAtlas({map})` in
+  `tools/rig-preview.html` shows colour / masks / rough / normal headless.
 - Glass (plain old glass, not a tint): per pane bottom -> top gradient (`#0c1110` alpha 0.48 -> `#29322f` alpha 0.7: the seats
   and the lighter `cage` tubes show), then the glass shader (windows only, attribute `gq` = pane metres u / v / width (< 0 =
   windscreen) / height): blotchy dust film, thicker at the seals and the bottom, dried water spots, fine scratches, windscreen

@@ -3942,6 +3942,7 @@ test('part 3 body fx: rev tilt (torque reaction, near side up, ∝ torque/kg, ro
 // ---- WebGL prototype (renderer-gl.js, headless scene graph): pose + contact + framing, no pixels --------------------------------
 const GLMOD = isNode ? await import('../engine/renderer-gl.js') : null, GLG = isNode ? await import('../engine/gl-ground.js') : null, RM = await import('../engine/render-math.js'), GLW = isNode ? await import('../engine/gl-wheel.js') : null;
 const GOATM = isNode ? await import('../engine/gl-goat.js') : null;
+const RIGSM = isNode ? await import('../engine/gl-rigs.js') : null, KITM = isNode ? await import('../engine/gl-rigkit.js') : null;
 test('gl lint: tyre dust (tyreDust) -- none at a crawl, grows with wheelspin and speed, by surface (dirt > gravel > rock > wood, wet none), bounded', ['fx', 'lint'], check => {
   const T = GLMOD.tyreDust, h = (...a) => T(...a).haze;
   check('crawl (1.5 m/s, 0.3 m/s slip): nothing on any surface', ['dirt', 'rock', 'gravel', 'scree', 'wood', 'mud'].every(n => h(n, 0.3, 1.5) === 0 && T(n, 0.3, 1.5).grit === 0));
@@ -4048,7 +4049,7 @@ test('webgl smoke pool (headless): nose up 35 deg on the flat the exhaust never 
 /** Code-built Goat body (gl-goat.js): z span per part kind, side silhouette = the physics outline within 2 cm (no clipping, no
  *  gaps; accessories may leave it), 2 draw calls, part toggles, triangle budget, cut-down LOW build. */
 function goatFit(check, id, cfg, car, G) {
-  const K = G.truck, GT = K.goat && K.goat.cur, W = car._chW(), Wt = car.halfTrack + car.tyreWidth / 2;
+  const K = G.truck, GT = K.model && K.model.cur, W = car._chW(), Wt = car.halfTrack + car.tyreWidth / 2;
   check(`${id}: Goat body built (2 draw calls: opaque + glass)`, !!GT && GT.group.children.filter(o => o.isMesh).length === 2, GT ? `${GT.group.children.length} meshes` : 'none');
   if (!GT) return;
   const ACC = new Set(GOATM.GOAT_ACCESSORIES), WIDE = new Set(['fenders', ...ACC]), zOf = names => { let z = 0; for (const n of names) for (const P of GT.partPositions(n)) for (let i = 2; i < P.length; i += 3) z = Math.max(z, Math.abs(P[i])); return z; };
@@ -4080,10 +4081,43 @@ function goatFit(check, id, cfg, car, G) {
   }
   const t0 = GT.tris; GT.setPart('rack', false); const t1 = GT.tris; GT.setPart('rack', true);
   check(`${id}: parts toggle (rack off drops its triangles, back on restores)`, t1 < t0 && GT.tris === t0 && GOATM.GOAT_PARTS.every(n => GT.parts.has(n)), `${t0} -> ${t1} -> ${GT.tris}`);
+  check(`${id}: kit attach points (every KIT_ATTACH name but the antenna; the winch = the physics winch mount)`, KITM.KIT_ATTACH.every(n => n === 'antenna' || (GT.attach[n] && GT.attach[n].flat().every(Number.isFinite))) && Math.hypot(GT.attach.winch[0] - cfg.winch.mount[0], GT.attach.winch[1] - cfg.winch.mount[1]) < 0.03, Object.keys(GT.attach).join(' '));
   const lite = GOATM.buildGoat(car.getShape(), { lite: true });
   check(`${id}: triangle budget (full <= 25k, LOW build <= 60 % of it)`, t0 <= 25000 && lite.tris <= 0.6 * t0, `full ${t0}, low ${lite.tris}`);
 }
-test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs); the Goat body: side silhouette = outline within 2 cm, 2 draw calls, part toggles, tri budget', ['render', 'smoke'], check => {
+/** A kit-built rig body with an art outline (gl-rigs.js model with `art`): draw calls, part toggles, widths, the recorded art
+ *  geometry = the model, wheel centres + tyres = the physics, attach points, lamps, triangle budget (hard limits: 11k / LOW 5.5k). */
+function kitFit(check, id, cfg, car, G) {
+  const MD = RIGSM.rigModel(cfg.look.model), K = G.truck, GT = K.model && K.model.cur, W = car._chW(), Wt = car.halfTrack + car.tyreWidth / 2, sh = car.getShape();
+  check(`${id}: ${MD.name} body built (2 draw calls: opaque + glass)`, !!GT && GT.group.children.filter(o => o.isMesh).length === 2, GT ? `${GT.group.children.length} meshes` : 'none');
+  if (!GT) return;
+  const ACC = new Set(MD.accessories), OFF = new Set(MD.off || []), WIDE = new Set(['sliders', 'fenders', ...ACC]);
+  const zOf = names => { let z = 0; for (const n of names) for (const P of GT.partPositions(n)) for (let i = 2; i < P.length; i += 3) z = Math.max(z, Math.abs(P[i])); return z; };
+  check(`${id}: part names from the kit vocabulary; upgrades (${[...OFF].join(', ') || 'none'}) built but not fitted`, MD.parts.every(n => KITM.KIT_PARTS.includes(n)) && MD.parts.every(n => GT.parts.get(n) === !OFF.has(n)), MD.parts.join(' '));
+  const zs = zOf(MD.parts.filter(n => !WIDE.has(n))), zw = zOf([...WIDE].filter(n => MD.parts.includes(n)));
+  check(`${id}: shell |z| <= chassis half-width ${n3(W)} m (+5 mm); nerf bars / gear <= tyre outer face ${n3(Wt)} m (+5 mm)`, zs <= W + 0.005 && zw <= Wt + 0.005, `shell ${n3(zs)} m, wide ${n3(zw)} m`);
+  // side view: every vertex of a non-accessory part inside the art outline (+2 cm); the art never hangs under the physics chassis
+  const polys = MD.art.outline, inPoly = (P, x, y) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c; return c; };
+  const dSeg = (x, y, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy))); return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy); };
+  const out = (Ps, x, y) => { if (Ps.some(P => inPoly(P, x, y))) return 0; let d = Infinity; for (const P of Ps) for (let i = 0; i < P.length; i++) d = Math.min(d, dSeg(x, y, P[i], P[(i + 1) % P.length])); return d; };
+  let worst = 0, where = '', yMin = 9;
+  for (const n of MD.parts) { if (ACC.has(n)) continue; for (const P of GT.partPositions(n)) for (let i = 0; i < P.length; i += 3) { const d = out(polys, P[i], P[i + 1]); yMin = Math.min(yMin, P[i + 1]); if (d > worst) { worst = d; where = `${n} at ${n2(P[i])}, ${n2(P[i + 1])}`; } } }
+  const physPolys = cfg.chassis.shapes.map(q => q.points), yPhys = Math.min(...physPolys.flat().map(p => p[1]));
+  check(`${id}: side view inside the recorded art outline within 2 cm (${[...ACC].join(' / ')} may leave it); nothing under the physics chassis bottom`, worst <= 0.02 && yMin >= yPhys - 0.02, `worst ${n3(worst)} m (${where}), lowest ${n3(yMin)} vs ${n3(yPhys)} m`);
+  let gap = 0; for (const P of polys) for (const [x, y] of P) gap = Math.max(gap, out(physPolys, x, y));
+  check.report(`${id} art vs physics`, `art outline reaches ${n3(gap)} m outside the collision shapes (step 7 phase C derives the physics from identity.art)`);
+  const A = (cfg.identity || {}).art || {};
+  check(`${id}: art geometry recorded in the truck JSON (identity.art = the model's art; wheel centres, track and tyre size = the physics)`,
+    Object.keys(MD.art).every(k => JSON.stringify(A[k]) === JSON.stringify(MD.art[k])) && Math.abs(A.wheelbase - sh.wheelbase) < 1e-9 && Math.abs(A.track - 2 * sh.halfTrack) < 1e-9 && Math.abs(A.tyreRadius - sh.wheelRadius) < 1e-9 && Math.abs(A.tyreWidth - sh.tyreWidth) < 1e-6 && Array.isArray((cfg.identity || {}).budget),
+    `keys ${Object.keys(A).length}, wheelbase ${A.wheelbase}, track ${A.track}, tyre ${A.tyreRadius} x ${A.tyreWidth}`);
+  check(`${id}: kit attach points (every KIT_ATTACH name; the winch = the physics winch mount; the light bar at the roof)`, KITM.KIT_ATTACH.every(n => GT.attach[n] && GT.attach[n].flat().every(Number.isFinite)) && Math.hypot(GT.attach.winch[0] - cfg.winch.mount[0], GT.attach.winch[1] - cfg.winch.mount[1]) < 0.03 && Math.abs(GT.attach.lightBar[1] - MD.art.roofY) < 0.03, Object.keys(GT.attach).join(' '));
+  check(`${id}: lamps: 2 head + 2 tail lens centres, heads ahead of the front axle, tails behind the rear`, GT.heads.length === 2 && GT.tails.length === 2 && GT.heads.every(p => p[0] > sh.axles[0].x) && GT.tails.every(p => p[0] < sh.axles[1].x), `${GT.heads[0].map(n2)} / ${GT.tails[0].map(n2)}`);
+  const allOn = g => { for (const n of MD.parts) g.setPart(n, true); const t = g.tris; for (const n of MD.parts) g.setPart(n, !OFF.has(n)); return t; };
+  const t0 = GT.tris, tAll = allOn(GT), lite = MD.build(sh, { lite: true }), tl = allOn(lite), up = [...OFF][0];
+  if (up) { GT.setPart(up, true); const t1 = GT.tris; GT.setPart(up, false); check(`${id}: parts toggle (fitting the ${up} adds its triangles, removing it restores)`, t1 > t0 && GT.tris === t0, `${t0} -> ${t1} -> ${GT.tris}`); }
+  check(`${id}: triangle budget, every part fitted (hard limits: full <= 11000, LOW <= 5500)`, tAll <= 11000 && tl <= 5500, `full ${tAll} (${t0} as fitted), low ${tl}`);
+}
+test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs); the Goat body: side silhouette = outline within 2 cm, 2 draw calls, part toggles, tri budget; kit-built bodies (Buggy): inside the recorded art outline, attach points, 11k / 5.5k triangles', ['render', 'smoke'], check => {
   const cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {
     const cfg = VEHICLES[id], phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 });
@@ -4091,6 +4125,7 @@ test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps
     let zMax = 0, x0 = 9, x1 = -9, y0 = 9, y1 = -9;
     G.truck.body.traverse(o => { if (!o.isMesh || !o.geometry.attributes.position) return; const P = o.geometry.attributes.position; for (let i = 0; i < P.count; i++) zMax = Math.max(zMax, Math.abs(P.getZ(i))); });
     if ((cfg.look || {}).model === 'goat') { goatFit(check, id, cfg, car, G); continue; }
+    if (RIGSM.rigModel((cfg.look || {}).model)) { kitFit(check, id, cfg, car, G); continue; }
     const tube = new Set((cfg.look || {}).tube || []), drawn = cfg.chassis.shapes.filter(sh => !tube.has(sh.kind)), panels = G.truck.body.children.slice(0, drawn.length);   // tube kinds = cages along the same outline
     for (const m of panels) { m.geometry.computeBoundingBox(); const b = m.geometry.boundingBox; x0 = Math.min(x0, b.min.x); x1 = Math.max(x1, b.max.x); y0 = Math.min(y0, b.min.y); y1 = Math.max(y1, b.max.y); }
     let X0 = 9, X1 = -9, Y0 = 9, Y1 = -9; for (const sh of drawn) for (const [x, y] of sh.points) { X0 = Math.min(X0, x); X1 = Math.max(X1, x); Y0 = Math.min(Y0, y); Y1 = Math.max(Y1, y); }

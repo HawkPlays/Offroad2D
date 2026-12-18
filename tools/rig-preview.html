@@ -1,29 +1,35 @@
 <!doctype html>
-<!-- Goat body preview WITHOUT WebGL (headless Chromium can't draw GL here): software painter on a 2D canvas.
-     window.o2dGoatSil({ref, w}) = side view over the side ref (assets/raw/Refs/Jeep_empty_wells_side.jpg, registered by the tyres:
-       576 px/m, rear/front hubs at ref px (688 / 2196, 1184) = the static hubs) + the physics outline (yellow), collide strips (cyan),
-       tyres (white); shell parts translucent green, accessories magenta. JPEG data URL.
-     window.o2dGoatView({yaw, pitch, w, h, lite}) = shaded 3/4 view (vertex colours x Lambert, glass dark, lamps bright). JPEG.
-     window.o2dGoatAtlas({S, map, rect}) = the painted atlas (map 'colour' | 'masks' (R wear, G rust, B dirt) | 'rough' | 'normal'),
+<!-- Code-built rig body preview WITHOUT WebGL (headless Chromium can't draw GL here): software painter on a 2D canvas.
+     ?rig=<truck id> (default crawler01; any truck with look.model in engine/gl-rigs.js).
+     window.o2dRigSil({ref, w, crop, ppm, ox, oy}) = side view over a side ref registered by ppm (ref px per m) and (ox, oy) = the
+       ref px of chassis (0, 0) (defaults per model: REG below) + the physics outline (yellow), collide strips (cyan), the model's
+       art outline (orange), tyres at the static hub (white); shell parts translucent green, accessories magenta. JPEG data URL.
+     window.o2dRigView({yaw, pitch, w, h, lite, parts}) = shaded 3/4 view (vertex colours x Lambert, glass dark, lamps bright). JPEG.
+     window.o2dRigAtlas({S, map, rect}) = the painted atlas (map 'colour' | 'masks' (R wear, G rust, B dirt) | 'rough' | 'normal'),
        cropped to rect [x0, y0, x1, y1] in 1024 atlas px (default the side layout) + paint ms. JPEG.
-     Serve with tools/serve.py; drive with a lean headless Chromium (CDP). docs/renderer-gl-goat.md. -->
+     window.o2dRigSlices(S) = atlas paint cost per warm-up slice. Serve with tools/serve.py; drive with a lean headless Chromium
+     (CDP). docs/renderer-gl-rigkit.md. -->
 <html><head><meta charset="utf-8"></head><body style="margin:0;background:#888">
 <script type="module">
-import { buildGoat, GOAT_ACCESSORIES, goatTextures, goatTextureSteps } from '../engine/gl-goat.js';
+import { rigModel } from '../engine/gl-rigs.js';
 import { PhysicsWorld } from '../engine/physics.js';
 import { Vehicle } from '../engine/vehicle.js';
-const cfg = await (await fetch('../vehicles/crawler01.json')).json();
+const RIG = new URLSearchParams(location.search).get('rig') || 'crawler01', cfg = await (await fetch(`../vehicles/${RIG}.json`)).json(), MD = rigModel(cfg.look.model);
+const buildGoat = MD.build, GOAT_ACCESSORIES = MD.accessories, goatTextures = MD.textures, goatTextureSteps = MD.textureSteps, PAINT = cfg.paint.body || MD.paint;
 const phys = new PhysicsWorld({ ground: [{ surface: 'rock', points: [[-50, 0], [50, 0]] }] }), car = new Vehicle(phys, cfg, { x: 0, y: 0 });
 const shape = { ...car.getShape(), paint: cfg.paint, look: cfg.look };
-const HUB = -0.32;                                                     // static hub height, chassis frame (2 s settle on the flat)
+// ref registration per model: ref file, px per m, ref px of chassis (0, 0), crop; static hub height (chassis frame)
+const REG = { goat: { ref: '../assets/raw/Refs/Jeep_empty_wells_side.jpg', ppm: 576, ox: 1442, oy: 1184 - 0.32 * 576, crop: [150, 60, 2700, 1330], hub: -0.32 },
+  buggy: { ref: '../assets/raw/Refs/Buggy_s.jpg', ppm: 255, ox: 547.5, oy: 559, crop: [0, 100, 1152, 760], hub: -0.38 } }[MD.name];
 const img = src => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
 
-window.o2dGoatSil = async ({ ref = '../assets/raw/Refs/Jeep_empty_wells_side.jpg', w = 1400, crop = [150, 60, 2700, 1330] } = {}) => {
-  const G = buildGoat(shape, {}), I = await img(ref), k = w / (crop[2] - crop[0]), h = Math.round((crop[3] - crop[1]) * k);
+window.o2dRigSil = async ({ ref = REG.ref, w = 1400, crop = REG.crop, ppm = REG.ppm, ox = REG.ox, oy = REG.oy, parts = null } = {}) => {
+  const G = buildGoat(shape, { paint: PAINT }), I = await img(ref), k = w / (crop[2] - crop[0]), h = Math.round((crop[3] - crop[1]) * k);
   const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d');
   x.fillStyle = '#9a9a9a'; x.fillRect(0, 0, w, h);
   if (I) x.drawImage(I, crop[0], crop[1], crop[2] - crop[0], crop[3] - crop[1], 0, 0, w, h);
-  const P = (X, Y) => [((1442 + 576 * X) - crop[0]) * k, ((1184 - (Y - HUB) * 576) - crop[1]) * k];
+  const P = (X, Y) => [((ox + ppm * X) - crop[0]) * k, ((oy - Y * ppm) - crop[1]) * k];
+  if (parts) for (const n of G.parts.keys()) G.setPart(n, parts.includes(n));
   for (const [name, on] of G.parts) {
     if (!on) continue; const acc = GOAT_ACCESSORIES.includes(name);
     x.fillStyle = acc ? 'rgba(230,40,230,0.22)' : 'rgba(40,200,120,0.2)';
@@ -34,18 +40,20 @@ window.o2dGoatSil = async ({ ref = '../assets/raw/Refs/Jeep_empty_wells_side.jpg
   const poly = (pts, col, lw) => { x.beginPath(); pts.forEach((q, i) => (i ? x.lineTo(...P(...q)) : x.moveTo(...P(...q)))); x.closePath(); x.strokeStyle = col; x.lineWidth = lw; x.stroke(); };
   for (const s of shape.shapes) poly(s.points, '#ffe14a', 2);
   for (const s of shape.collide || []) poly(s.points, '#3ef0ff', 2);
-  for (const a of shape.axles) { x.beginPath(); x.arc(...P(a.x, HUB), shape.wheelRadius * 576 * k, 0, 7); x.strokeStyle = 'rgba(255,255,255,0.8)'; x.lineWidth = 1.2; x.stroke(); }
+  for (const o of (MD.art && MD.art.outline) || []) poly(o, '#ff8a2a', 1.5);
+  for (const a of shape.axles) { x.beginPath(); x.arc(...P(a.x, REG.hub), shape.wheelRadius * ppm * k, 0, 7); x.strokeStyle = 'rgba(255,255,255,0.8)'; x.lineWidth = 1.2; x.stroke(); }
   return { w, h, tris: G.tris, url: c.toDataURL('image/jpeg', 0.9) };
 };
 
-window.o2dGoatView = async ({ yaw = 0.62, pitch = 0.22, w = 1000, h = 560, lite = false, zoom = 1, bg = '#8c8c86', sun = [0.4, 0.75, 0.55], cx = 0, cy = 0.45, lamp = 1 } = {}) => {
-  const G = buildGoat(shape, { lite }), c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d');
+window.o2dRigView = async ({ yaw = 0.62, pitch = 0.22, w = 1000, h = 560, lite = false, zoom = 1, bg = '#8c8c86', sun = [0.4, 0.75, 0.55], cx = 0, cy = 0.45, lamp = 1, parts = null, wheels = true } = {}) => {
+  const G = buildGoat(shape, { lite, paint: PAINT }); if (parts) for (const n of G.parts.keys()) G.setPart(n, parts.includes(n));
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d');
   x.fillStyle = bg; x.fillRect(0, 0, w, h);
   const cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch), s = zoom * w / 5.2;
   const view = (X, Y, Z) => { X -= cx; Y -= cy; const a = X * cyw - Z * syw, b = X * syw + Z * cyw; return [a, Y * cp - b * sp, Y * sp + b * cp]; };   // a right, up, toward the viewer
   const L = Math.hypot(...sun), sd = sun.map(v => v / L), tris = [];
   for (const m of G.group.children) {
-    const g = m.geometry, P = g.attributes.position.array, C = g.attributes.color && g.attributes.color.array, K = g.attributes.pbr && g.attributes.pbr.array, glass = m.name === 'goat-glass';
+    const g = m.geometry, P = g.attributes.position.array, C = g.attributes.color && g.attributes.color.array, K = g.attributes.pbr && g.attributes.pbr.array, glass = m.name === 'rig-glass';
     for (let t = 0; t < P.length; t += 9) {
       const v = [0, 1, 2].map(i => view(P[t + 3 * i], P[t + 3 * i + 1], P[t + 3 * i + 2]));
       const ux = P[t + 3] - P[t], uy = P[t + 4] - P[t + 1], uz = P[t + 5] - P[t + 2], vx = P[t + 6] - P[t], vy = P[t + 7] - P[t + 1], vz = P[t + 8] - P[t + 2];
@@ -70,8 +78,8 @@ window.o2dGoatView = async ({ yaw = 0.62, pitch = 0.22, w = 1000, h = 560, lite 
   for (const T of tris) { x.beginPath(); T.v.forEach((q, i) => (i ? x.lineTo(w / 2 + q[0] * s, h / 2 - q[1] * s) : x.moveTo(w / 2 + q[0] * s, h / 2 - q[1] * s))); x.closePath(); x.fillStyle = T.col; x.fill(); x.strokeStyle = T.col; x.lineWidth = 0.6; x.stroke(); }
   return { w, h, tris: G.tris, url: c.toDataURL('image/jpeg', 0.9) };
 };
-window.o2dGoatAtlas = async ({ S = 1024, map = 'colour', rect = [0, 0, 1024, 410], q = 0.9 } = {}) => {
-  const t0 = performance.now(), T = goatTextures(S, cfg.paint.body || '#5f6e3d', shape, true), ms = Math.round(performance.now() - t0);
+window.o2dRigAtlas = async ({ S = 1024, map = 'colour', rect = [0, 0, 1024, 410], q = 0.9 } = {}) => {
+  const t0 = performance.now(), T = goatTextures(S, PAINT, shape, true), ms = Math.round(performance.now() - t0);
   const src = map === 'masks' ? T.masks : map === 'colour' ? T.colour : T[map].image, k = src.width / 1024;
   const c = document.createElement('canvas'); c.width = Math.round((rect[2] - rect[0]) * k); c.height = Math.round((rect[3] - rect[1]) * k);
   c.getContext('2d').drawImage(src, rect[0] * k, rect[1] * k, c.width, c.height, 0, 0, c.width, c.height);
@@ -79,8 +87,8 @@ window.o2dGoatAtlas = async ({ S = 1024, map = 'colour', rect = [0, 0, 1024, 410
 };
 /** Atlas paint cost per warm-up slice (fresh paint hex each call: no cache): { S, total, max, n } ms. */
 let o2dHex = 0;
-window.o2dGoatSlices = async (S = 1024) => {
-  const it = goatTextureSteps(S, '#5f6e' + (0x3d + (++o2dHex % 100)).toString(16).padStart(2, '0'), shape), ms = []; let t = performance.now(), r;
+window.o2dRigSlices = async (S = 1024) => {
+  const it = goatTextureSteps(S, PAINT.slice(0, 5) + (0x3d + (++o2dHex % 100)).toString(16).padStart(2, '0'), shape), ms = []; let t = performance.now(), r;
   while (!(r = it.next()).done) { const n = performance.now(); ms.push(n - t); t = n; } ms.push(performance.now() - t);
   return { S, total: Math.round(ms.reduce((a, b) => a + b)), max: Math.round(Math.max(...ms)), n: ms.length, ms: ms.map(Math.round).join(" ") };
 };

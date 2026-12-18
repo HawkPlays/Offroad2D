@@ -42,18 +42,18 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `tools/make-playtest.sh` deletes tests/, tools/, refs/, docs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/, read only what the task needs)
-- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first for glue.
-- `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. Read for driving / the engine.
-- `holds-braking.md`: engine braking (engDrag), gas-off start/flat/edge holds, stiction slope hold. Read for creep, holds, descents.
+- `architecture.md`: modules, glue loop, frame loop, run flow (reset, recover, repair, finish), localStorage keys. Read first.
+- `drivetrain.md`: gears, shifting, 4WD, lockers, fuel, ignition, damage, stalls, brake dive, Vehicle API. For driving / the engine.
+- `holds-braking.md`: engine braking (engDrag), gas-off start/flat/edge holds, stiction slope hold. For creep, holds, descents.
 - `physics-tuning.md`: TUNING keys, stepping, patched planck, suspension, weight transfer, ruts, logs, bridges, water. Read before physics numbers.
-- `steering-trail.md`: 2.5D lateral trail, steering + heading limit, edge lip and falls. Read for steering, z, falls.
+- `steering-trail.md`: 2.5D lateral trail, steering + heading limit, edge lip and falls. For steering, z, falls.
 - `lanes-walls.md`: per-wheel lanes, belly, partial boulders / side walls, chassis z span. Read for cross-trail collisions.
-- `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Read before level edits.
+- `level-format.md`: level JSON, content.json, level-system keys (controls, checkpoints, rough, water, props, signs), obstacle rules, shipped levels. Before level edits.
 - `vehicles.md`: trucks, truck JSON + `tuning` block, showroom.
-- `renderer-gl.md`: the WebGL renderer, FPS overlay, render-math, camera, pose, wheels. Read for any GL work.
+- `renderer-gl.md`: the WebGL renderer, FPS overlay, render-math, camera, pose, wheels. For any GL work.
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet, signs, flags, spotter, shake, falls.
 - `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-dress.md`: pump, marks, level props, antenna, glass. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
-- `renderer-gl-detail.md`: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-goat.md`: Goat.
+- `renderer-gl-detail.md`: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-rigkit.md`: rig kit, Buggy. `renderer-gl-goat.md`: Goat.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows.
 - `renderer.md`: overview, overlay2d.js (spotter data, showroom paint, ATMOS), camera framing, shared fx, spotter.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.

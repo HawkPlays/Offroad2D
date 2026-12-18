@@ -175,43 +175,6 @@
   },
   "intake": 0.8
  },
- "crawler03": {
-  "feel": "light and plush: long droop keeps tyres on the ground, quick to rev and to hook up, tall for its weight so the nose comes up first",
-  "mass": {
-   "unsprung": [
-    70,
-    70
-   ],
-   "wheel": 50
-  },
-  "ride": {
-   "hz": [
-    0.8,
-    0.8
-   ],
-   "sag": [
-    0.45,
-    0.45
-   ],
-   "zeta": [
-    0.35,
-    0.7
-   ]
-  },
-  "tyre": {
-   "squat": 0.02,
-   "range": 0.24,
-   "carcass": 0.2
-  },
-  "engine": {
-   "inertia": 0.16
-  },
-  "diff": {
-   "front": "open",
-   "rear": "open"
-  },
-  "intake": 1.0
- },
  "crawler04": {
   "feel": "strong and planted: long travel with firm damping and early soft bump stops, swallows drops and stays level; limited-slip rear pulls through without lockers",
   "mass": {

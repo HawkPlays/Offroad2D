@@ -1,8 +1,9 @@
 {
   "name": "Rock Buggy",
-  "paint": { "body": "#2d5fb5", "frame": "#1d1e22", "trim": "#2a2b30" },
+  "paint": { "body": "#30457f", "frame": "#1d1e22", "trim": "#2a2b30" },
   "look": {
     "style": "buggy",
+    "model": "buggy",
     "tyreArt": "buggy",
     "tube": ["cab"],
     "links": 4,
@@ -96,5 +97,28 @@
     "damping": 12000
   },
   "hardcore": { "crankTime": 0.95, "bogAngle": 16, "tcStallRpm": 2400, "lockSpeed": 6, "transGain": 0.3, "transSteepGain": 1.5 },
-  "fuel": { "tank": 0.6 }
+  "fuel": { "tank": 0.6 },
+  "identity": {
+    "feel": "light and plush: long droop keeps tyres on the ground, quick to rev and to hook up, tall for its weight so the nose comes up first",
+    "art": {"src": "gl-buggy.js (BUGGY_ART) + Buggy_s ref, 255 px/m along x, roof aligned", "wheelbase": 2.8, "track": 1.68, "tyreRadius": 0.52, "tyreWidth": 0.416, "hubY": -0.38, "bumpY": 0.07, "roofY": 1.35, "topY": 1.35, "intakeY": 1.0, "beltY": 0.62, "hoodY": 0.76, "bellyY": -0.09, "sillY": -0.06, "halfBody": 0.615, "halfRoof": 0.47, "halfSliders": 0.726, "lightBarY": 1.42,
+      "outline": [[[-1.6, -0.1], [1.55, -0.1], [1.9, 0.3], [1.85, 0.4], [1.6, 0.7], [0.75, 0.79], [0.2, 1.35], [-1.0, 1.35], [-1.9, 0.62], [-1.95, 0.25]], [[1.0, 0.72], [1.48, 0.68], [1.48, 0.76], [1.1, 0.8]]] },
+    "budgetNote": "estimate from the model's parts (phase C: check against a real buggy of its class before deriving)",
+    "budget": [
+      {"name": "tube cage, rails, skid plates", "kg": 150, "x": -0.05, "y": 0.42, "w": 3.6, "h": 1.2},
+      {"name": "engine (2.4 four, dressed) + transaxle", "kg": 175, "x": -1.05, "y": 0.22, "w": 0.6, "h": 0.5},
+      {"name": "radiator + coolant", "kg": 14, "x": -1.46, "y": 0.59},
+      {"name": "fuel cell (half full)", "kg": 32, "x": -1.59, "y": 0.13},
+      {"name": "seats + driver", "kg": 105, "x": -0.33, "y": 0.35},
+      {"name": "panels, bonnet, floor, dash", "kg": 48, "x": 0.25, "y": 0.3, "w": 2.6, "h": 0.7},
+      {"name": "front diff, steering, winch, bumper", "kg": 62, "x": 1.55, "y": 0.18},
+      {"name": "battery, electrics, extinguisher, jack", "kg": 24, "x": -0.8, "y": 0.5},
+      {"name": "rear bumper", "kg": 10, "x": -1.87, "y": 0.3}
+    ],
+    "mass": {"unsprung": [70, 70], "wheel": 50},
+    "ride": {"hz": [0.8, 0.8], "sag": [0.45, 0.45], "zeta": [0.35, 0.7]},
+    "tyre": {"squat": 0.02, "range": 0.24, "carcass": 0.2},
+    "engine": {"inertia": 0.16},
+    "diff": {"front": "open", "rear": "open"},
+    "intake": 1.0
+  }
 }
