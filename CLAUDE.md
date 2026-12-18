@@ -2,11 +2,11 @@
 
 Static ES-module browser off-road crawler game. No build, no npm.
 Keep CLAUDE.md under 6 KB; details go in docs/
-Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grows beyond that. Update facts in place; never append history.
+Each docs/ file stays focused, ideally ≤ 12 KB: split by topic beyond that. Update facts in place; never append history.
 
 ## Run
 - Serve: `python3 tools/serve.py` (no-cache), open `index.html`.
-- URL: `?level=<id>&vehicle=<id>&atmo=day|dusk|overcast|night&fps=1`. WebGL only (no WebGL = DEVICE NOT SUPPORTED).
+- URL: `?level=<id>&vehicle=<id>&atmo=day|dusk|overcast|night&fps=1`. WebGL only (else DEVICE NOT SUPPORTED).
 - Units: m, kg, s, rad. +x forward, +y up, +z = truck right (near side in 2.5D).
 
 ## Core rules
@@ -38,7 +38,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - Run lint after a level edit, smoke after an engine change, only related tests (`--only`) while iterating.
 - Run the full suite only for major changes or before merging a branch.
 - Device is low-memory (Termux): lean Chromium, node tests first, numbers over shots.
-- Lean context: `grep -n`, then read ≤ 40-line ranges; no binary/base64 output; tests show only PASS/FAIL lines; ≤ 3 cropped shots; read only needed memory.
+- Lean context: `grep -n`, read ≤ 40-line ranges; no binary/base64 output; tests show only PASS/FAIL lines; ≤ 3 cropped shots; read only needed memory.
 - `tools/make-playtest.sh` deletes tests/, tools/, refs/, docs/ and CLAUDE.md: run it only in a throwaway checkout.
 
 ## Docs index (docs/, read only what the task needs)
@@ -54,7 +54,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet, signs, flags, spotter, shake, falls.
 - `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-dress.md`: pump, marks, level props, antenna, glass. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
 - `renderer-gl-detail.md`: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-goat.md`: Goat.
-- `renderer-gl-rigkit.md`: kit. `renderer-gl-rigs.md`: rigs. `rig-models-rules.md`: look rules.
+- `renderer-gl-rigkit.md`: kit. `renderer-gl-rigs.md` (+ `-fango.md`): rigs. `rig-models-rules.md`: look rules.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows.
 - `renderer.md`: overview, overlay2d.js (spotter data, showroom paint, ATMOS), camera framing, shared fx.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.
@@ -65,4 +65,4 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `rigs.md`: rig identity, model 7, rig-derive; `tests-rigs.md`; `step7-status.md`.
 - `relief.md`, `tests-relief.md`: level `seed`, bedded rocks, `fields`, relief, dev levels.
 - `level-lint.md`: rules + named limits, `sections`, strings. Read before editing a level or a rule.
-- `WATCHLIST.md` + `watchlist-<physics|tests|render|content>.md`: risks found, not changed: add new ones, fix only if urgent.
+- `WATCHLIST.md` + `watchlist-<physics|tests|render|content>.md`: risks found, not changed: add, fix only if urgent.

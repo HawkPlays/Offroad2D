@@ -46,7 +46,7 @@ const SHOCKS = [[1.44, 0.40, 0.57], [-1.39, 0.70, 0.585]], SK = 0.50;   // SK: l
 const LINKS = [[0.55, -0.15, 0.46], [-0.55, -0.15, 0.46]];
 const r3 = v => Math.round(v * 1000) / 1000, up = p => [p[0], r3(p[1] + LIFT), p[2]];
 /** Side outline in the BODY frame (every drawn non-accessory part stays inside, + 2 cm): coupe front half, hoop + stays, deck, frame. */
-const OUT = [[-2.26, 0.19], [-2.26, 0.81], [-1.56, 0.81], [-0.68, 1.255], [0.30, 1.255], [0.40, 1.20], [0.82, 0.86], [1.05, 0.86], [1.68, 0.925], [1.77, 0.915], [1.78, 0.82], [2.09, 0.755], [2.21, 0.695],
+const OUT = [[-2.26, 0.19], [-2.26, 0.81], [-1.56, 0.81], [-0.68, 1.255], [0.30, 1.255], [0.40, 1.20], [0.82, 0.86], [1.05, 0.86], [1.68, 0.925], [1.77, 0.915], [1.78, 0.835], [2.09, 0.775], [2.21, 0.71],
   [2.325, 0.45], [2.325, 0.33], [2.18, -0.01], [1.95, -0.20], [-0.76, -0.20], [-1.06, 0.19]];
 /** The art record in the CHASSIS frame (heights include the lift): test + identity.art. */
 export const TRUGGY_ART = {
@@ -56,6 +56,23 @@ export const TRUGGY_ART = {
   halfBody: BW, halfRoof: GR, halfDeck: 0.93, halfFlares: FZ, intakeY: r3(0.865 + LIFT), lightBarY: r3(1.30 + LIFT),
 };
 const TGL = makeLay([-2.35, 2.40], [1.35, -0.30], 1.0);              // atlas regions in this rig's metres (body frame)
+
+/** Door / fender side profile: widest at the waist (y ~0.42), pulled in toward the belt (tumblehome) and a touch at the sill. */
+const SIDE_IN = y => (y > 0.42 ? 0.035 * ((y - 0.42) / 0.38) ** 2 : 0.018 * ((0.42 - y) / 0.37) ** 2);
+/** The shell's flat side faces made convex: each near-vertical side triangle split n times (4-way: no cracks), then every
+ *  vertex near a side pulled in by SIDE_IN(y), blended out over the top 25 cm (the shoulders roll in with it). */
+function crown(g, n) {
+  let h = g.index ? g.toNonIndexed() : g, P = Array.from(h.attributes.position.array);
+  for (let l = 0; l < n; l++) { const o = [];
+    for (let t = 0; t < P.length; t += 9) { const a = P.slice(t, t + 3), b = P.slice(t + 3, t + 6), c = P.slice(t + 6, t + 9);
+      const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2], nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      if (Math.abs(nz) < 0.9 * Math.hypot(nx, ny, nz)) { o.push(...a, ...b, ...c); continue; }
+      const m = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2], ab = m(a, b), bc = m(b, c), ca = m(c, a);
+      o.push(...a, ...ab, ...ca, ...ab, ...b, ...bc, ...ca, ...bc, ...c, ...ab, ...bc, ...ca); }
+    P = o; }
+  for (let i = 0; i < P.length; i += 3) { const az = Math.abs(P[i + 2]), k = Math.max(0, Math.min(1, (az - (BW - 0.25)) / 0.25)), w = k * k * (3 - 2 * k); P[i + 2] -= Math.sign(P[i + 2]) * SIDE_IN(P[i + 1]) * w; }
+  const out = new THREE.BufferGeometry(); out.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); out.computeVertexNormals(); return out;
+}
 
 function* truggyAccSteps(shape, opts) {
   const lite = !!opts.lite, acc = new Acc(opts.tex || null, opts.paint || '#c3262a', TRUGGY_PARTS, TGL, LIFT);
@@ -72,9 +89,9 @@ function* truggyAccSteps(shape, opts) {
   const LB = [HOOD.at(-1), ...NOTCH, [2.225, 0.44], [2.21, 0.36], [2.12, 0.215], ...AF.slice().reverse(), [-0.50, 0.05], [-0.55, 0.09], [-0.55, 0.775], [0.74, 0.80], ...HOOD.slice(0, -1)];
   const shell = (x, y, z, nx, ny, nz) => (ny < -0.6 && y < 0.2 ? 'well' : Math.abs(nz) < 0.35 && inArch(x, y) ? 'well'
     : x > 2.14 && y > 0.45 && y < 0.65 && Math.abs(z) < 0.81 ? 'trim' : ny > 0.5 && x > -0.54 && x < 0.80 && Math.abs(z) < zg(y) - 0.03 ? 'interior' : 'paint');
-  acc.add('body', extr(LB, -BW, BW, bev, bs), shell);
-  both(acc, 'body', extr(NOTCH, 0.80, BW, lite ? 0 : 0.02, 1), 'paint');                                                                      // nose cheeks beside the grille
-  { const ring = (x, k) => { const y = hoodY(x) + 0.002; return [[x, y, 0.90], [x, y + 0.012 * k, 0.72], [x, y + 0.024 * k, 0.42], [x, y + 0.03 * k, 0], [x, y + 0.024 * k, -0.42], [x, y + 0.012 * k, -0.72], [x, y, -0.90]]; };
+  acc.add('body', crown(extr(LB, -BW, BW, bev, bs), lite ? 1 : 2), shell, 28);
+  both(acc, 'body', extr(NOTCH, 0.80, BW - 0.012, lite ? 0 : 0.02, 1), 'paint');                                                                      // nose cheeks beside the grille
+  { const ring = (x, k) => { const y = hoodY(x) + 0.002, e = 0.90 - SIDE_IN(y); return [[x, y, e], [x, y + 0.018 * k, 0.72], [x, y + 0.036 * k, 0.42], [x, y + 0.045 * k, 0], [x, y + 0.036 * k, -0.42], [x, y + 0.018 * k, -0.72], [x, y, -e]]; };
     acc.add('body', loft([ring(0.83, 0.35), ring(1.0, 0.8), ring(1.2, 1), ring(1.6, 1), ring(1.9, 0.9), ring(2.08, 0.6), ring(2.195, 0.2)], true), 'paint', 30); }   // crowned bonnet skin
   acc.add('body', extr([[1.06, 0.84], [1.68, 0.905], [1.74, 0.90], [1.755, 0.84], [1.75, 0.80], [1.06, 0.825]], -0.24, 0.24, lite ? 0 : 0.018, 2), (x, y, z, nx) => (nx > 0.7 ? 'mesh' : 'paint'));   // ram scoop, open mouth
   if (!lite) for (const s of [1, -1]) { acc.add('body', cyl([2.0, hoodY(2.0) + 0.01, s * 0.56], [2.0, hoodY(2.0) + 0.035, s * 0.56], 0.009, 6), 'chrome'); acc.add('body', cyl([2.0, hoodY(2.0) + 0.008, s * 0.56], [2.0, hoodY(2.0) + 0.014, s * 0.56], 0.028, 8), 'steel'); }   // bonnet pins
@@ -94,7 +111,7 @@ function* truggyAccSteps(shape, opts) {
   acc.add('body', box(2.152, 2.172, 0.458, 0.642, -0.80, 0.80), 'mesh');
   for (const y of lite ? [0.50, 0.60] : [0.487, 0.529, 0.571, 0.613]) acc.add('body', box(2.172, 2.192, y - 0.007, y + 0.007, -0.445, 0.445), 'satin');
   if (!lite) { acc.add('body', box(2.19, 2.212, 0.634, 0.644, -0.80, 0.80), 'chrome'); acc.add('body', box(2.20, 2.226, 0.456, 0.466, -0.80, 0.80), 'chrome'); }
-  doorHandle(acc, 'body', -0.34, 0.66, BW, 0.14, 'chrome');
+  doorHandle(acc, 'body', -0.34, 0.66, BW - SIDE_IN(0.66), 0.14, 'chrome');
   yield;
 
   // ---- fenders: the kit's stepped flare (slim, bolted) round the opened front arches; dark well liners inboard of the frame rails
@@ -258,8 +275,7 @@ function* paintTruggy(C, H, R, paintHex, mres, M) {
   // side: door gaps, sill line, fender / nose seam, handle recess; a blank number panel on the door (customisation slot)
   for (const [pts, cl, w] of [[[[0.77, 0.06], [0.77, 0.80]], false, 2.2], [[[-0.47, 0.06], [-0.47, 0.775]], false, 2.0], [[[-0.47, 0.13], [0.77, 0.13]], false, 1.4], [[[2.0, 0.24], [2.03, 0.70]], false, 1.2],
     [[[-0.55, 0.775], [0.74, 0.795]], false, 1.0], [[[-0.47, 0.52], [2.1, 0.52]], false, 0.8]]) seam(Ls, pts, cl, w);   // + a pressed crease along the side
-  { const [a, b] = P(Ls, -0.12, 0.60), [c, d] = P(Ls, 0.28, 0.32); C.fillStyle = 'rgba(176,160,140,0.24)'; C.fillRect(a, b, c - a, d - b); C.strokeStyle = 'rgba(40,30,28,0.3)'; C.lineWidth = 1; C.strokeRect(a, b, c - a, d - b);
-    C.save(); C.beginPath(); C.rect(a, b, c - a, d - b); C.clip(); for (let i = 0; i < 9; i++) blot(C, rr(a, c), rr(b, d), rr(8, 18), rnd() < 0.5 ? 'rgba(110,96,70,A)' : 'rgba(120,56,50,A)', rr(0.1, 0.22)); C.restore(); }
+  K.roundel(Ls, 0.10, 0.42, 0.15);                                                                      // worn off-white number roundel (kit, as the Buggy's)
   // top: bonnet gaps, the cowl vent slots, a roof seam; ends: the bonnet's front gap
   for (const s of [-1, 1]) { seam(Lt, [[0.84, s * 0.74], [2.185, s * 0.74]], false, 1.6); if (s > 0) seam(Lt, [[0.84, -0.74], [0.84, 0.74]], false, 1.6); }
   for (let i = 0; i < 9; i++) for (const s of [-1, 1]) { const z = s * (0.14 + i * 0.055); seam(Lt, [[0.775, z], [0.815, z]], false, 1.5); }

@@ -13,8 +13,13 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
   (user): keep the code body, Thrixel = shape reference only; variable width, haunches, sculpted nose, rounded pods, side
   skirt, window relief, own cues instead of the Countach ones. Rework done: clay `thrixel-trial-shots/clay2_*`, painted
   (software atlas render, phone unavailable) `D2_fango_paint_*`. STOPPED for review.
-- Queued after the Fango (own STOP): touch-up pass on every rig (Buggy roundel, Truggy tumblehome / crown + worn roundel,
-  Jeep underbody + realistic rust, Bogger rounded roof / bonnet edges); see memory / the user's message of 2026-12-18.
+- Fango phone shots `D2_fango_*` (day, night, showroom, front, LOW) + frame cost (below) taken 2026-12-19.
+- Touch-up pass DONE 2026-12-19 (user's list): Buggy roundel dirtier (kit `K.roundel`); Truggy convex sides (tumblehome +
+  crown) + crowned bonnet + the kit roundel instead of the ghost panel; Jeep underbody (arch liners moved inboard, coil turrets
+  in the arches, link brackets, real-size axles / offset diffs / driveshafts via `susp` + `drive`, near-side tank, transfer
+  case, muffler: part `engine`, below the physics belly) and rust only where it forms (arch lips, sills, door bottoms, rack
+  feet; `masks` rust 0.55); Bogger roof + bonnet edges rounded. Before / after: `rig-models-shots/E_touch/`. STOPPED for review.
+- Next (after the review): `docs/rig-models.md`, push, APK.
 - Open on D: front + LOW-tier shots and the frame cost vs the Jeep (phone Chrome lost its window; the user: background shots
   only, do not disturb the screen, skip if not possible: use `rm/shot4.sh`, it never starts Chrome); the side-by-side with
   the Thrixel shell (`assets/raw/thrixel/fango`).
@@ -44,12 +49,14 @@ for every rig (what the reviews settled; build Fango to them): `rig-models-rules
 - Preview tool `tools/rig-preview.html?rig=<id>` (REG per model). Shots: `/root/Download/rig-models-shots/`.
 
 ## Numbers
-- Triangles fitted (every part) / LOW: Buggy 5 450 (5 900) / 2 760; Bogger 10 600 (11 100) / 5 400; Truggy 11 670 (11 740) /
-  5 310; Fango 8 910 (8 970) / 4 430. 2 draw calls each (+ the renderer's suspension meshes, as every rig).
+- Triangles fitted (every part) / LOW: Buggy 5 450 (5 900) / 2 760; Bogger 10 600 (11 100) / 5 400; Truggy 14 830 (14 900) /
+  5 470 (crowned sides); Fango 8 910 (8 970) / 4 430. 2 draw calls each (+ the renderer's suspension meshes, as every rig).
 - Sim untouched: only renderer / kit / models / data records / tests changed. Smoke 76 + 1 known XFAIL.
 
 ## Frame cost (S23U, level02 day, gl-compare background tab, `o2dAB` whole rig on / off, p50 ms, rig cost = on − off)
 - Round 3 Bogger: MED Jeep 5.5 / 8.7, Bogger 6.3 / 7.1; LOW Jeep 4.9 / 5.5 / 6.2 / 11.7, Bogger 6.3 / 5.3 / 3.8 / 4.1.
+- 2026-12-19 (idle phone, pages alternated, rig cost on − off): Fango MED 4.1 vs Jeep 4.8, LOW 0.3 vs 2.4; Truggy after the
+  crown (14.8k) MED 1.7 / 3.1 vs Jeep 3.9 / 2.7, LOW 0.3 vs 1.4. All at or under the Jeep.
 - Truggy 2026-12-18 (pages alternated, before the deck skirts: + 330 triangles since): MED Jeep 11.5, Truggy 8.9 / 10.6
   (frame 34-38 vs 24-29); LOW Jeep 7.2 / 2.7, Truggy 0.8 / 2.2 (frame 15-21 vs 13-14). Draw calls 93-95. At or under the Jeep
   within the noise; the phone was loaded (Chrome got killed between pages): re-measure every rig on an idle phone before

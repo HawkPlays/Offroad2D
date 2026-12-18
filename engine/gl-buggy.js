@@ -215,8 +215,7 @@ function* paintBuggy(C, H, R, paintHex, mres, M) {
   for (const k in PANEL) { edge(k); rivets(Ls, inset(PANEL[k], 0.028), true); }
   { const [fx, fy] = P(Ls, -0.92, 0.42), rad = 0.05 * ppm(Ls); C.fillStyle = 'rgba(40,42,46,0.9)'; C.beginPath(); C.arc(fx, fy, rad * 1.25, 0, 7); C.fill(); C.fillStyle = 'rgba(135,138,140,0.95)'; C.beginPath(); C.arc(fx, fy, rad, 0, 7); C.fill();
     C.strokeStyle = 'rgba(40,42,46,0.8)'; C.lineWidth = 1.2; C.beginPath(); C.arc(fx, fy, rad * 0.55, 0, 7); C.stroke(); H.fillStyle = grey(200); H.beginPath(); H.arc(fx, fy, rad * 1.2, 0, 7); H.fill(); R.fillStyle = grey(110); R.beginPath(); R.arc(fx, fy, rad, 0, 7); R.fill(); }
-  { const [nx, ny] = P(Ls, -0.40, 0.14), rad = 0.125 * ppm(Ls); C.fillStyle = 'rgba(205,201,186,0.93)'; C.beginPath(); C.arc(nx, ny, rad, 0, 7); C.fill(); C.strokeStyle = 'rgba(28,30,36,0.7)'; C.lineWidth = 1.3; C.beginPath(); C.arc(nx, ny, rad, 0, 7); C.stroke();
-    clipTo(C, Ls); for (let i = 0; i < 26; i++) { const a = rr(0, 6.28), d = rad * Math.sqrt(rnd()); blot(C, nx + Math.cos(a) * d, ny + Math.sin(a) * d, rr(1.5, 6), 'rgba(60,66,84,A)', rr(0.25, 0.6)); } C.restore(); }
+  K.roundel(Ls, -0.40, 0.14, 0.125);                                                                    // worn off-white number roundel (kit)
   yield;
   for (const k in PANEL) chipAlong(Ls, PANEL[k].concat([PANEL[k][0]]), 0.3, 0.014);
   chipAlong(Ls, [[0.72, 0.70], [1.54, 0.61], [1.92, 0.42]], 0.3); chipAlong(Ls, [[-0.74, 0.585], [0.60, 0.02]], 0.5, 0.02);

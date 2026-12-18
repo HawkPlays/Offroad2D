@@ -74,6 +74,8 @@
   the rust the noise alone starts and on the base sun fade (Fango: alloy panels, rust only where the propensity says).
 - `grime(L, amount(a, b), dir(a, b), mres)`: graded grime on a paint region: a smooth amount (metres) × fbm noise, stretched
   along `dir` (spray streaks) → a continuous film, thin = dried dust, thick = caked mud; no hard edge, no flecks.
+- `roundel(L, x, y, r)`: a worn number roundel (decal slot): dirty off-white disc, a faint ring round the number area, the edge
+  chipped back to the paint, dirt heavier low, matte (Buggy, Truggy). Draw it before the grime pass.
 - `chalk(L, amount(a, b), tone, mres)`: chalky oxidation (old paint left in the sun): amount × fbm noise (big soft patches +
   a fine mottle) → the paint bleached toward `tone` and fully matte; heaviest on what faces the sky. No random stream.
 - `textureSteps(model, S, paintHex, paint, masks)`: canvases, normal from height, cache. 1024 full, 512 LOW.

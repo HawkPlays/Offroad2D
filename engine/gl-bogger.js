@@ -73,7 +73,7 @@ function* boggerAccSteps(shape, opts) {
     : nx < -0.5 && x < -0.45 ? 'frame' : ny > 0.5 && x > -0.52 && x < 0.94 && Math.abs(z) < GW ? 'interior' : 'paint');   // underside + arch tunnels dark; cab floor at the belt
   acc.add('body', extr(LB, -BW, BW, bev, bs), shell);
   { const ring = ([x, y], k = 1) => { const f = y - FD - 0.004, b = 0.022 * k * Math.min(1, (2.53 - x) / 0.25);
-      return [[x, f, HW], [x, y - 0.014, HW], [x, y - 0.002, HW - 0.025], [x, y, 0.42], [x, y + b, 0.36], [x, y + b, -0.36], [x, y, -0.42], [x, y - 0.002, -HW + 0.025], [x, y - 0.014, -HW], [x, f, -HW]]; };
+      return [[x, f, HW], [x, y - 0.024, HW], [x, y - 0.010, HW - 0.007], [x, y - 0.003, HW - 0.02], [x, y, HW - 0.04], [x, y, 0.42], [x, y + b, 0.36], [x, y + b, -0.36], [x, y, -0.42], [x, y, -HW + 0.04], [x, y - 0.003, -HW + 0.02], [x, y - 0.010, -HW + 0.007], [x, y - 0.024, -HW], [x, f, -HW]]; };   // rounded edges
     const flat = (x, y) => ring([x, y], 0).map(p => [p[0], y - FD - 0.004, p[2]]);
     const hood = loft([flat(0.965, HOOD[0][1]), ...HOOD.map(h => ring(h)), flat(2.538, HOOD.at(-1)[1])], true);
     acc.add('body', hood, 'paint', 35); }                                                                                                     // raised bonnet centre (black in the atlas)
@@ -93,7 +93,7 @@ function* boggerAccSteps(shape, opts) {
   yield;
   both(acc, 'body', extr(GH, GW - 0.035, GW, 0, 1, [WIN]), 'paint');                                                                           // greenhouse sides
   if (!lite) both(acc, 'body', extr(WIN, GW - 0.03, GW - 0.006, 0, 1, [WINQ(0.016)]), 'rubber');                                               // window seal, set in
-  acc.add('body', extr([[ax(1.37), 1.37], [RX, RY], [0.72, 1.44], [0.67, 1.45], [-0.44, 1.45], [-0.50, 1.425], [-0.535, 1.37], [-0.505, 1.37], [-0.47, 1.405], [0.69, 1.405], [ax(1.37) - 0.04, 1.37]], -GW, GW, lite ? 0 : 0.015, 1), 'paint');   // roof
+  acc.add('body', extr([[ax(1.37), 1.37], [RX, RY], [0.72, 1.44], [0.67, 1.45], [-0.44, 1.45], [-0.50, 1.425], [-0.535, 1.37], [-0.505, 1.37], [-0.47, 1.405], [0.69, 1.405], [ax(1.37) - 0.04, 1.37]], -GW, GW, lite ? 0 : 0.03, lite ? 1 : 3), 'paint', lite ? 0 : 40);   // roof (rounded edges)
   both(acc, 'body', box(-0.52, 0.72, 1.398, 1.412, GW - 0.004, GW + 0.016), 'paint');                                                          // drip rails
   { const g = extr([[-GW, 0.78], [GW, 0.78], [GW, 1.38], [-GW, 1.38]], 0, 0.03, 0, 1, [[[-0.68, 0.93], [0.68, 0.93], [0.68, 1.30], [-0.68, 1.30]]]).rotateY(Math.PI / 2).translate(-0.535, 0, 0);
     acc.add('body', g, (x, y, z, nx) => (nx > 0.5 ? 'interior' : 'paint')); }                                                                   // cab back wall, rear window

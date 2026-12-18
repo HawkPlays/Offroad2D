@@ -26,13 +26,20 @@ every other rig keeps the placeholder (`_rigParts`). Refs: `assets/raw/Refs/Jeep
 
 ## Parts
 `GOAT_PARTS`: body, frame, fenders (= the flares), bumpers, winch, sliders, rack, ladder, snorkel, mirrors, lights, glass,
-interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions(name)` for tests.
+interior, engine. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions(name)` for tests.
 - body: rear tub (sill, rear arch, the long door, up to the belt 0.66), separate front fenders (16 cm flat tops on the hood
   line, the front arch cut out) standing 5 cm proud of a flat bonnet, cowl panel, a flat vertical full-width grille panel
   (3 cm, mesh opening = the atlas grille, set back 1.2 cm; 2 round headlight holes), greenhouse 4.5 cm in from the body side
   (the beltline step) + a belt capping, drip rails, a separate upright windscreen frame (posts, header, bottom rail, 5.5 cm deep
   = the A pillar in side view; glass 2.6 cm in, rubber seal, 2 wipers, base hinges), side / rear glass set in rubber seals
   (1.6 / 2 cm in), exposed door hinges (strap, knuckle, body leaf) + tailgate hinges (far side), pull handles + lock barrel.
+- frame: rails, kick-up, cross members, tail pipe; wheel-well liners far inboard (z = F − 0.1) so the arch shows the rail, a
+  coil turret over each axle (braced out from the rail, high in the arch: the coil-over's top, `shocks`), bump stops, link
+  brackets under the rails. The build returns `shocks`, `drive` (transfer-case outputs) and `susp` (axle 6.5 cm, diff housings
+  with pinions offset 22 cm to the near side, links from the brackets): the renderer poses them (renderer-gl-rigkit.md).
+- engine (an accessory: art BELOW the physics belly, down to −0.37; side-view fit exempt): gearbox + transfer case + skid,
+  near-side fuel tank on straps, the exhaust down the near side into a muffler and the tail pipe. Fills the lifted
+  underbody at the game camera.
 - fenders: classic stepped flares swept round each arch: flange flat on the body (7 cm), a step out, a thin flat shelf over the
   inner half of the tread (to halfTrack + 5 % tyre width), a 3.6 cm lip; bolts on the flange (full build).
 - bumpers: front flat steel bar (to the frame's top-front corner) + dark under-plate + low centre beam (winch gap), rear bar,
@@ -45,7 +52,7 @@ interior. `goat.setPart(name, on)` re-merges (upgrades / damage); `partPositions
   `rv0..6`: per-cell colour + glow weight, brighter at the lens centre + jitter; glossy). Tailgate seam + hinges sit inboard.
 - Draw calls: 2 (opaque body + glass). Glass is far side first (sorted), double-sided, per-vertex tint + alpha (`GLASS`: windows
   0.48 -> 0.7 bottom -> top + dust, lamp covers clear 0.16): the cabin, cage and lit reflectors show.
-- Triangles: full 16.0k, LOW 8.4k (`_goatLite()`: tier without `detail`; `_goatQ()` swaps on a tier change).
+- Triangles: full 16.7k, LOW 8.8k (`_goatLite()`: tier without `detail`; `_goatQ()` swaps on a tier change).
 - Lamps: vertex attribute `pbr.z` (1 head, 2 tail, 3 amber, 4 reverse; tail / reverse k ± 0.3 = glow weight 1 + 2.5 x the
   offset) adds emissive from the renderer's `lampM.color` (head, stall dim, cranking dip), `tailM.color` (lamps on + brake
   brightening, `lampFx.tailLens`) and `truck.revC` (R + engine running, smoothed, `lampFx.revLens` [day, + x night, rate]; no

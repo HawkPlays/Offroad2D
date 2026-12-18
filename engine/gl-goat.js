@@ -5,11 +5,11 @@
 // Lamps light from the renderer's own lamp colours (lampM head / stall-dim, tailM tail). Textures are painted on a canvas (none
 // headless: vertex colours only). The renderer puts the group in the truck body via swapBody(), so a GLB can replace it later.
 import * as THREE from './vendor/three.mjs';
-import { MAT, GLASS, LAY, PAD, PX, PY, clipHalf, leftOf, roundCorner, rrect, creaseNormals, Acc, extr, box, cyl, tubePath, mirZ, both, flipWinding, inward, sheet, norm2, sweep, assemble, NZ, normalFromHeight, atlasPainter, tailLamp, headLampRound, markerLamp, doorMirror, doorHandle, flareSection, archFlare } from './gl-rigkit.js';
+import { MAT, GLASS, LAY, PAD, PX, PY, clipHalf, leftOf, roundCorner, rrect, creaseNormals, Acc, extr, box, cyl, tubePath, pipe, mirZ, both, flipWinding, inward, sheet, norm2, sweep, assemble, NZ, normalFromHeight, atlasPainter, tailLamp, headLampRound, markerLamp, doorMirror, doorHandle, flareSection, archFlare } from './gl-rigkit.js';
 
-export const GOAT_PARTS = ['body', 'frame', 'fenders', 'bumpers', 'winch', 'sliders', 'rack', 'ladder', 'snorkel', 'mirrors', 'lights', 'glass', 'interior'];
+export const GOAT_PARTS = ['body', 'frame', 'fenders', 'bumpers', 'winch', 'sliders', 'rack', 'ladder', 'snorkel', 'mirrors', 'lights', 'glass', 'interior', 'engine'];
 /** Parts that may leave the physics outline in side view (roof gear, snorkel, mirrors, ladder, winch fairlead at the physics mount). */
-export const GOAT_ACCESSORIES = ['winch', 'rack', 'ladder', 'snorkel', 'mirrors'];
+export const GOAT_ACCESSORIES = ['winch', 'rack', 'ladder', 'snorkel', 'mirrors', 'engine'];   // engine = the underbody gear hung under the frame (art below the physics belly)
 
 /** Physics outline landmarks (chassis frame) from shape.shapes: frame / hood / cab polygons. */
 export function goatOutline(shape) {
@@ -143,8 +143,18 @@ function* goatAccSteps(shape, opts) {
   acc.add('body', box(tail - 0.004, tail + 0.006, 0.49, 0.53, 0.18, 0.3), 'plastic');                                     // tailgate handle
 
   yield;
-  // wheel-well liners: the arch openings closed inboard (dark), clipped to the outline
-  for (const A of arches) both(acc, 'frame', extr(clipO([...A, [A.at(-1)[0], yb], [A[0][0], yb]]), B - 0.075, B - 0.062), 'well');
+  // wheel-well liners: the arch openings closed far inboard (dark), clipped to the outline: the frame rail, the coil tower and
+  // the coil-over show in the arch in front of them
+  for (const A of arches) both(acc, 'frame', extr(clipO([...A, [A.at(-1)[0], yb], [A[0][0], yb]]), F - 0.10, F - 0.087), 'well');
+  // coil towers (the spring-top rule): a turret cup over each axle, braced out from the frame rail, high in the arch in view;
+  // bump stops under the rail ahead / behind the axle; link brackets under the rails
+  const CZ = h - tw / 2 - 0.06 - 0.05, CT = 0.17;                      // the renderer's coil lower eye z (inboard of the knuckle); turret height
+  for (const a of axles) {
+    both(acc, 'frame', cyl([a.x, CT, CZ], [a.x, CT + 0.07, CZ], 0.092, lite ? 5 : 8, 0.08), 'frame');
+    both(acc, 'frame', extr([[a.x - 0.10, CT], [a.x + 0.10, CT], [a.x + 0.06, yb + 0.16], [a.x - 0.06, yb + 0.16]], F - 0.03, CZ, 0, 1), 'frame');
+    if (!lite) both(acc, 'frame', cyl([a.x - 0.2 * Math.sign(a.x), yb + 0.01, F], [a.x - 0.2 * Math.sign(a.x), yb - 0.018, F], 0.034, 6, 0.024), 'rubber');
+  }
+  for (const x of [0.42, -0.42]) both(acc, 'frame', extr([[x - 0.08, yb + 0.02], [x + 0.08, yb + 0.02], [x + 0.03, yb - 0.018], [x - 0.03, yb - 0.018]], F - 0.03, 0.44, 0, 1), 'steel');
 
   // frame: rails, kick-up to the bumper, cross-members, skid, tail pipe
   const xr0 = rearBot[0], xr1 = frontBot[0];
@@ -154,6 +164,18 @@ function* goatAccSteps(shape, opts) {
   for (const x of [-1.85, -0.7, 0.7, 1.55]) acc.add('frame', box(x - 0.04, x + 0.04, yb + 0.03, yb + 0.13, -F, F), 'frame');
   acc.add('frame', extr([[xr1 - 0.1, yb + 0.004], [slantAt(-0.05) - 0.004, -0.05], [slantAt(-0.05) - 0.02, -0.03], [xr1 - 0.1, yb + 0.03]], -F - 0.03, F + 0.03), 'steel');
   acc.add('frame', cyl([-1.5, yb + 0.07, B * 0.6], [rearAt(yb + 0.07) + 0.015, yb + 0.07, B * 0.6], 0.03, seg), 'steel');
+  // underbody gear (part 'engine', hung under the frame: art below the physics belly, an accessory for the side-view fit):
+  // gearbox + transfer case with both outputs toward the near side (offset diffs, driveshafts in view), a skid under it, a
+  // near-side fuel tank on straps between the axles, the exhaust down the near side into a muffler and the tail pipe
+  acc.add('engine', extr([[-0.20, yb + 0.04], [0.50, yb + 0.04], [0.46, -0.30], [-0.16, -0.30]], -0.10, 0.34, lite ? 0 : 0.015, 1), 'frame');
+  if (!lite) acc.add('engine', cyl([0.30, -0.10, -0.05], [0.95, -0.02, -0.05], 0.14, 8, 0.11), 'frame');                               // bell housing toward the engine
+  for (const [x, d] of [[-0.20, -1], [0.50, 1]]) acc.add('engine', cyl([x, -0.20, 0.30], [x + d * 0.06, -0.20, 0.30], 0.032, seg), 'steel');   // output yokes
+  acc.add('engine', box(-0.24, 0.54, -0.315, -0.30, -0.14, 0.40), 'steel');                                                    // skid plate
+  acc.add('engine', extr([[-0.98, yb - 0.004], [-0.40, yb - 0.004], [-0.43, -0.37], [-0.95, -0.37]], 0.34, 0.55, 0, 1), 'steel');   // fuel tank
+  for (const x of [-0.84, -0.54]) acc.add('engine', box(x - 0.02, x + 0.02, -0.375, yb, 0.335, 0.555), 'frame');               // its straps
+  acc.add('engine', pipe([[0.95, 0.05, 0.36], [0.80, -0.22, 0.47], [0.55, -0.27, 0.47], [-0.30, -0.27, 0.47]], 0.03, lite ? 4 : 6, 0.08, lite ? 1 : 2), 'oxide');
+  acc.add('engine', cyl([-0.30, -0.27, 0.47], [0.30, -0.27, 0.47], 0.07, seg), 'steel');                                       // muffler
+  acc.add('engine', pipe([[-0.30, -0.27, 0.47], [-1.05, -0.26, 0.47], [-1.5, yb + 0.07, B * 0.6]], 0.03, lite ? 4 : 6, 0.1, lite ? 1 : 2), 'oxide');
 
   yield;
   // flares (part 'fenders'): a classic stepped flare swept round every arch: a flange bolted flat on the body side, a step out,
@@ -295,7 +317,11 @@ function* goatAccSteps(shape, opts) {
   return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [tails[1], tails[0]],
     // kit attach points (gl-rigkit KIT_ATTACH): where upgrades / damage bolt on
     attach: { bumperF: [noseB[0], noseB[1], 0], bumperR: [tail, rearBot[1], 0], skid: [0, yb, 0], sliders: [0, ys, B], lightBar: [ws[0], roof, 0], lightsF: [gx + 0.016, hy, hz],
-      snorkel: [cowl[0], cowl[1], B], cage: [[cowl[0] - 0.1, belt, B - 0.1], [tail + 0.12, belt, B - 0.1]], winch: (shape.winchMount || [gx, noseB[1]]).concat(0).slice(0, 3), exhaust: [tail, rearBot[1], B * 0.6] } };   // lens centres (renderer beams / glows)
+      snorkel: [cowl[0], cowl[1], B], cage: [[cowl[0] - 0.1, belt, B - 0.1], [tail + 0.12, belt, B - 0.1]], winch: (shape.winchMount || [gx, noseB[1]]).concat(0).slice(0, 3), exhaust: [tail, rearBot[1], B * 0.6] },
+    // suspension the renderer poses for this rig: coil tops on the drawn turrets, driveshafts from the transfer case, axles with
+    // real diff housings offset to the near side, link arms from the brackets under the rails
+    shocks: axles.slice().sort((p, q) => q.x - p.x).map(a => [a.x, CT, CZ]), drive: { tc: [-0.26, -0.20, 0.30], tcF: [0.56, -0.20, 0.30] },
+    susp: { color: '#4a4d50', axleR: 0.065, diffR: 0.15, pinion: 0.10, diffZ: 0.22, coilR: 0.078, wire: 0.015, turns: 7, damperR: 0.024, linkR: 0.034, shaftR: 0.034, links: [[0.42, yb - 0.01, 0.40], [-0.42, yb - 0.01, 0.40]] } };   // lens centres (renderer beams / glows)
 }
 // built part geometry per (shape, lite, textured, paint): the build is sliced (goatSteps: one section per step, the warm-up drains
 // it between frames) and cached, so a rig swap / tier switch / second renderer only re-merges (assemble)
@@ -311,7 +337,7 @@ export function* goatSteps(shape, opts = {}) {
  *  Returns { group, parts (Map name -> on), setPart(name, on), tris, materials: { body, glass }, heads }. */
 export function buildGoat(shape, opts = {}) {
   const it = goatSteps(shape, opts); let r; while (!(r = it.next()).done);
-  const G = assemble(r.value.acc, opts.tex || null, { ...opts, name: 'goat' }, !!opts.lite); G.heads = r.value.heads; G.tails = r.value.tails; G.attach = r.value.attach; return G;
+  const G = assemble(r.value.acc, opts.tex || null, { ...opts, name: 'goat' }, !!opts.lite); G.heads = r.value.heads; G.tails = r.value.tails; G.attach = r.value.attach; G.shocks = r.value.shocks; G.drive = r.value.drive; G.susp = r.value.susp; return G;
 }
 
 // ---- procedural textures ----------------------------------------------------------------------------------------------------
@@ -358,15 +384,18 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   // window corners, drip rails, cowl, tailgate bottom), mud (dried light crust edge, dark wet core: low sides, round + behind
   // the arches, the tail), dust on the top (cowl, gutters, drip rails). M = the mask atlas (R wear, G rust, B dirt) when asked.
   const gy0e = O.noseB[1] + 0.03, gy1e = O.hoodF[1] - 0.06, gzze = B * 0.48;
+  const rkP = ((shape && shape.collide) || []).find(c => c.kind === 'rack'), rkX = rkP ? rkP.points.map(p => p[0]) : [O.tail + 0.1, O.ws[0] - 0.08], rq0 = Math.min(...rkX), rq1 = Math.max(...rkX) + 0.02;
+  const RACKX = [rq0 + 0.15, (rq0 + rq1) / 2, rq1 - 0.08];                // roof rack feet (= the geometry)
   const MASKS = [
     [Ls, T => {
-      T.band(0, ys, 0.12, 0.85, 0); for (const A of arches) T.soft(0, A, 0.4, 0.55);   // wide: the flares hide the lip                       // rust
-      T.spot(0, bPil, -0.085, 0.12, 0.45); T.spot(0, xD, -0.085, 0.12, 0.4);
-      for (const w of wins) for (const [a, b] of [[w[0], w[1]], [w[2], w[1]], [w[0], w[3]], [w[2], w[3]]]) T.spot(0, a, b, 0.06, 0.32);
-      T.line(0, [[O.tail, gtop], [O.ws[0], gtop]], 0.05, 0.28); T.line(0, [[wsAt(belt), belt], [wsAt(gtop), gtop]], 0.04, 0.22);
-      T.line(0, [[O.tail, belt], [cw[0], belt]], 0.035, 0.18); T.line(0, [[O.tail, ys], [O.tail, belt]], 0.07, 0.22);
-      for (const yh of [0.1, 0.47]) T.spot(0, xD - 0.06, yh + 0.02, 0.08, 0.3);
-      T.spot(0, -1.6, 0.36, 0.09, 0.3);
+      // rust where it really forms: the sills, the arch lips (just past the flares), the door bottom, the tub's rear corner low,
+      // the hinges and the fuel door, the gutter round each rack foot; nothing born of noise alone (masks opt rust 0.3)
+      T.band(0, ys, 0.06, 0.8, 0); for (const A of arches) A.forEach((p, i) => { const q = norm2(A, i), h = Math.sin(i * 12.9898 + p[0] * 78.233) * 43758.5453, j = h - Math.floor(h); if (j > 0.35) T.spot(0, p[0] + q[0] * 0.09, p[1] + q[1] * 0.09, 0.04 + 0.06 * j, 0.25 + 0.4 * j); });   // broken patches, not a stripe
+      T.line(0, [[bPil + 0.02, -0.07], [xD - 0.02, -0.07]], 0.08, 0.6); T.spot(0, bPil, -0.08, 0.1, 0.55); T.spot(0, xD, -0.08, 0.1, 0.5);
+      T.line(0, [[O.tail + 0.02, ys], [O.tail + 0.02, 0.18]], 0.08, 0.45);
+      for (const yh of [0.1, 0.47]) T.spot(0, xD - 0.06, yh + 0.02, 0.06, 0.32);
+      T.spot(0, -1.6, 0.36, 0.08, 0.32);
+      for (const x of RACKX) T.spot(0, x, gtop + 0.005, 0.07, 0.55, 1.5);
       T.band(1, 0.25, ys, 0, 0.75); for (const A of arches) T.soft(1, A, 0.3, 0.3);                       // dirt
       for (const a of axl) T.spot(1, a.x - 0.6, 0.0, 0.35, 0.25, 1.6);
       T.line(1, [[O.tail, belt], [cw[0], belt]], 0.025, 0.3);
@@ -376,14 +405,13 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
     }],
     [Lt, T => {
       for (const s of [-1, 1]) {
-        T.line(0, [[O.tail, s * (B - 0.01)], [O.ws[0], s * (B - 0.01)]], 0.05, 0.2); T.line(0, [[cw[0], s * (B - 0.01)], [O.hoodF[0], s * (B - 0.01)]], 0.06, 0.26);
-        T.line(0, [[O.tail + 0.02, s * (B - 0.06)], [O.ws[0] - 0.02, s * (B - 0.06)]], 0.035, 0.25);
-        T.line(0, [[xF + 0.016, s * (B - 0.16)], [O.hoodF[0] - 0.03, s * (B - 0.16)]], 0.035, 0.22);
+        for (const x of RACKX) T.spot(0, x, s * (B - 0.105), 0.075, 0.6, 1.4);                          // round each rack foot
+        T.line(0, [[O.tail + 0.02, s * (B - 0.06)], [O.ws[0] - 0.02, s * (B - 0.06)]], 0.03, 0.12);
         T.line(1, [[O.tail + 0.02, s * (B - 0.06)], [O.ws[0] - 0.02, s * (B - 0.06)]], 0.04, 0.3);
         T.line(1, [[xF + 0.016, s * (B - 0.16)], [O.hoodF[0] - 0.03, s * (B - 0.16)]], 0.05, 0.35);
         T.spot(2, cw[0] + 0.16, s * (B - 0.08), 0.12, 0.5, 1.4); T.spot(2, O.tail + 0.04, s * (B - 0.04), 0.07, 0.45);
       }
-      T.soft(0, [[cw[0] + 0.03, -B], [cw[0] + 0.03, B]], 0.12, 0.45); T.line(0, [[O.hoodF[0] - 0.02, -B], [O.hoodF[0] - 0.02, B]], 0.05, 0.25);
+      T.soft(0, [[cw[0] + 0.03, -B], [cw[0] + 0.03, B]], 0.06, 0.3);
       T.fill(1, 0.16); T.soft(1, [[cw[0] + 0.05, -B], [cw[0] + 0.05, B]], 0.2, 0.55);
       T.spot(2, O.hoodF[0] - 0.04, 0, 0.22, 0.4, 0.4);
     }],
@@ -402,7 +430,7 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
       for (const s of [-1, 1]) T.spot(2, s * 0.25, 0.62, 0.05, 0.35);
     }],
   ];
-  yield* K.masks(MASKS, mres, M);
+  yield* K.masks(MASKS, mres, M, { rust: 0.55 });
   yield;
   // 3. side: panel lines, door, hinges, fuel door, body crease, window rubbers
   seam(Ls, [[bPil, -0.085], [bPil, gtop - 0.01]]); seam(Ls, [[bPil, -0.085], [xD, -0.085], [xD, belt]]);
@@ -430,9 +458,8 @@ function* paintAtlas(C, H, R, paintHex, O, shape, mres = 2, M = null) {
   yield;
   // 6. rust: streaks from hinges, door corners, window corners, the drip rail; blotches at the sill and round the arches
   for (const yh of [0.1, 0.47]) for (let k = 0; k < 3; k++) streak(Ls, xD - rr(0.01, 0.12), yh, rr(0.06, 0.2));
-  for (const x of [bPil + 0.08, wsAt(0.715) - 0.085, O.tail + 0.2, bPil - 0.1]) for (let k = 0; k < 3; k++) streak(Ls, x + rr(-0.02, 0.02), 0.71, rr(0.08, 0.3), rr(1.4, 2.8));
-  for (let i = 0; i < 10; i++) streak(Ls, rr(O.tail + 0.05, O.ws[0]), gtop - 0.005, rr(0.04, 0.22), rr(1.2, 2.4));
-  for (const w of wins) for (const x of [w[0], w[2]]) streak(Ls, x + rr(-0.01, 0.01), w[1] - 0.025, rr(0.1, 0.25), rr(1.4, 2.4));   // window corners
+  for (const x of RACKX) for (let k = 0; k < 3; k++) streak(Ls, x + rr(-0.03, 0.03), gtop - 0.005, rr(0.06, 0.24), rr(1.2, 2.4));   // weeping from the rack feet
+  for (const x of [bPil + 0.02, xD - 0.02]) for (let k = 0; k < 2; k++) streak(Ls, x + rr(-0.02, 0.02), -0.04, rr(0.03, 0.07), rr(1.2, 2));   // door bottom corners
   rustSpot(Ls, -1.6, 0.31, 3); for (let k = 0; k < 4; k++) streak(Ls, -1.6 + rr(-0.04, 0.04), 0.31, rr(0.05, 0.15));
   for (const s of [-1, 1]) for (let k = 0; k < 3; k++) streak(LAY.endB, s * (B - 0.07) + rr(-0.03, 0.03), 0.29, rr(0.06, 0.16), rr(1.2, 2));   // under the tail lights
   yield;

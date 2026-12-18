@@ -659,7 +659,18 @@ export function atlasPainter(C, H, R, paintHex, lay = LAY) {
     }
     yield; blit(C, L, oC); blit(R, L, oR);
   }
-  return { rnd, rr, rgba, grey, fillR, P, ppm, clipTo, grain, blot, PAINT, GR, base, shade, pr, pg, pb, Ls, Lt, path, seam, raised, rectM, sm, blit, chipAlong, streak, rustSpot, bases, masks, clean, grime, chalk };
+  /** A worn number roundel (a decal slot for a later number): a dirty off-white disc, a faint ring round the number area,
+   *  its edge chipped back to the paint, dirt heavier toward the bottom, matte. Draw it before the model's grime pass. */
+  const roundel = (L, x, y, rM) => {
+    const [cx, cy] = P(L, x, y), r = rM * Math.abs(ppm(L));
+    clipTo(C, L); C.fillStyle = 'rgba(146,138,120,0.88)'; C.beginPath(); C.arc(cx, cy, r, 0, 7); C.fill();
+    C.strokeStyle = 'rgba(62,58,50,0.3)'; C.lineWidth = Math.max(1, r * 0.045); C.beginPath(); C.arc(cx, cy, r * 0.78, 0, 7); C.stroke();
+    for (let i = 0; i < 24; i++) { const a = rr(0, 6.28), d = r * rr(0.88, 1.02); blot(C, cx + Math.cos(a) * d, cy + Math.sin(a) * d, rr(1.5, Math.max(2, r * 0.17)), shade(0.92), rr(0.5, 0.9)); }
+    const g = C.createLinearGradient(0, cy - r, 0, cy + r); g.addColorStop(0, 'rgba(98,82,60,0.14)'); g.addColorStop(1, 'rgba(80,64,44,0.58)'); C.fillStyle = g; C.beginPath(); C.arc(cx, cy, r, 0, 7); C.fill();
+    for (let i = 0; i < 30; i++) { const a = rr(0, 6.28), d = r * Math.sqrt(rnd()); blot(C, cx + Math.cos(a) * d, cy + Math.sin(a) * d, rr(2, Math.max(3, r * 0.3)), 'rgba(88,74,54,A)', rr(0.15, 0.4)); }
+    C.restore(); clipTo(R, L); R.fillStyle = grey(198); R.beginPath(); R.arc(cx, cy, r, 0, 7); R.fill(); R.restore();
+  };
+  return { rnd, rr, rgba, grey, fillR, P, ppm, clipTo, grain, blot, PAINT, GR, base, shade, pr, pg, pb, Ls, Lt, path, seam, raised, rectM, sm, blit, chipAlong, streak, rustSpot, bases, masks, clean, grime, chalk, roundel };
 }
 
 // ---- shared build harness -----------------------------------------------------------------------------------------------------
