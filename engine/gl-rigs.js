@@ -3,7 +3,8 @@
 // steps(shape, opts) (sliced geometry build), textures(S, paint, shape, masks), textureSteps(...) }. docs/renderer-gl-rigkit.md.
 import { GOAT } from './gl-goat.js';
 import { BUGGY } from './gl-buggy.js';
+import { BOGGER } from './gl-bogger.js';
 
-export const RIG_MODELS = { goat: GOAT, buggy: BUGGY };
+export const RIG_MODELS = { goat: GOAT, buggy: BUGGY, bogger: BOGGER };
 /** The model descriptor for a truck's look.model, or null (placeholder body). */
 export const rigModel = name => (name && RIG_MODELS[name]) || null;

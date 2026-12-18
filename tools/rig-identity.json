@@ -16,9 +16,9 @@
    {
     "name": "frame rails, skids, sliders",
     "kg": 162,
-    "x": 0.0,
+    "x": 0,
     "y": -0.15,
-    "w": 4.0,
+    "w": 4,
     "h": 0.2
    },
    {
@@ -48,7 +48,7 @@
    {
     "name": "winch + front bumper",
     "kg": 55,
-    "x": 2.0,
+    "x": 2,
     "y": -0.02
    },
    {
@@ -63,7 +63,7 @@
     "name": "hardtop, glass, screen frame",
     "kg": 75,
     "x": -0.6,
-    "y": 1.0,
+    "y": 1,
     "w": 2.6,
     "h": 0.3
    },
@@ -82,7 +82,7 @@
    {
     "name": "rear bumper, spare, ladder",
     "kg": 55,
-    "x": -2.0,
+    "x": -2,
     "y": 0.3
    },
    {
@@ -101,7 +101,7 @@
   },
   "ride": {
    "hz": [
-    1.0,
+    1,
     1.05
    ],
    "zeta": [
@@ -115,7 +115,7 @@
    "carcass": 0.3
   },
   "arb": [
-   1.0,
+   1,
    0
   ],
   "engine": {
@@ -134,47 +134,6 @@
    "profile": "jeep"
   }
  },
- "crawler02": {
-  "feel": "heavy and slow to answer: big axles and tyres, wallows then settles, lazy spin-up that keeps turning; floats over mud, clumsy and stiff-legged on rock",
-  "mass": {
-   "unsprung": [
-    190,
-    190
-   ],
-   "wheel": 95
-  },
-  "ride": {
-   "hz": [
-    0.9,
-    0.95
-   ],
-   "sag": [
-    0.35,
-    0.35
-   ],
-   "zeta": [
-    0.35,
-    0.55
-   ]
-  },
-  "tyre": {
-   "squat": 0.032,
-   "range": 0.24,
-   "carcass": 0.2
-  },
-  "arb": [
-   0.8,
-   0
-  ],
-  "engine": {
-   "inertia": 0.5
-  },
-  "diff": {
-   "front": "open",
-   "rear": "open"
-  },
-  "intake": 0.8
- },
  "crawler04": {
   "feel": "strong and planted: long travel with firm damping and early soft bump stops, swallows drops and stays level; limited-slip rear pulls through without lockers",
   "mass": {
@@ -187,7 +146,7 @@
   "ride": {
    "hz": [
     0.95,
-    1.0
+    1
    ],
    "sag": [
     0.35,

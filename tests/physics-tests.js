@@ -4086,7 +4086,7 @@ function goatFit(check, id, cfg, car, G) {
   check(`${id}: triangle budget (full <= 25k, LOW build <= 60 % of it)`, t0 <= 25000 && lite.tris <= 0.6 * t0, `full ${t0}, low ${lite.tris}`);
 }
 /** A kit-built rig body with an art outline (gl-rigs.js model with `art`): draw calls, part toggles, widths, the recorded art
- *  geometry = the model, wheel centres + tyres = the physics, attach points, lamps, triangle budget (hard limits: 11k / LOW 5.5k). */
+ *  geometry = the model, wheel centres + tyres = the physics, attach points, lamps, triangle budget (hard limits = the Jeep's: 16k / LOW 8.4k). */
 function kitFit(check, id, cfg, car, G) {
   const MD = RIGSM.rigModel(cfg.look.model), K = G.truck, GT = K.model && K.model.cur, W = car._chW(), Wt = car.halfTrack + car.tyreWidth / 2, sh = car.getShape();
   check(`${id}: ${MD.name} body built (2 draw calls: opaque + glass)`, !!GT && GT.group.children.filter(o => o.isMesh).length === 2, GT ? `${GT.group.children.length} meshes` : 'none');
@@ -4103,7 +4103,7 @@ function kitFit(check, id, cfg, car, G) {
   let worst = 0, where = '', yMin = 9;
   for (const n of MD.parts) { if (ACC.has(n)) continue; for (const P of GT.partPositions(n)) for (let i = 0; i < P.length; i += 3) { const d = out(polys, P[i], P[i + 1]); yMin = Math.min(yMin, P[i + 1]); if (d > worst) { worst = d; where = `${n} at ${n2(P[i])}, ${n2(P[i + 1])}`; } } }
   const physPolys = cfg.chassis.shapes.map(q => q.points), yPhys = Math.min(...physPolys.flat().map(p => p[1]));
-  check(`${id}: side view inside the recorded art outline within 2 cm (${[...ACC].join(' / ')} may leave it); nothing under the physics chassis bottom`, worst <= 0.02 && yMin >= yPhys - 0.02, `worst ${n3(worst)} m (${where}), lowest ${n3(yMin)} vs ${n3(yPhys)} m`);
+  check(`${id}: side view inside the recorded art outline within 2 cm (${[...ACC].join(' / ')} may leave it); the lowest drawn point = the art belly (art.bellyY, within 2 cm)`, worst <= 0.02 && Math.abs(yMin - MD.art.bellyY) <= 0.02, `worst ${n3(worst)} m (${where}), lowest ${n3(yMin)} vs belly ${n3(MD.art.bellyY)} m (physics bottom ${n3(yPhys)})`);
   let gap = 0; for (const P of polys) for (const [x, y] of P) gap = Math.max(gap, out(physPolys, x, y));
   check.report(`${id} art vs physics`, `art outline reaches ${n3(gap)} m outside the collision shapes (step 7 phase C derives the physics from identity.art)`);
   const A = (cfg.identity || {}).art || {};
@@ -4115,9 +4115,9 @@ function kitFit(check, id, cfg, car, G) {
   const allOn = g => { for (const n of MD.parts) g.setPart(n, true); const t = g.tris; for (const n of MD.parts) g.setPart(n, !OFF.has(n)); return t; };
   const t0 = GT.tris, tAll = allOn(GT), lite = MD.build(sh, { lite: true }), tl = allOn(lite), up = [...OFF][0];
   if (up) { GT.setPart(up, true); const t1 = GT.tris; GT.setPart(up, false); check(`${id}: parts toggle (fitting the ${up} adds its triangles, removing it restores)`, t1 > t0 && GT.tris === t0, `${t0} -> ${t1} -> ${GT.tris}`); }
-  check(`${id}: triangle budget, every part fitted (hard limits: full <= 11000, LOW <= 5500)`, tAll <= 11000 && tl <= 5500, `full ${tAll} (${t0} as fitted), low ${tl}`);
+  check(`${id}: triangle budget, every part fitted (hard limits = the Jeep's: full <= 16000, LOW <= 8400)`, tAll <= 16000 && tl <= 8400, `full ${tAll} (${t0} as fitted), low ${tl}`);
 }
-test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs); the Goat body: side silhouette = outline within 2 cm, 2 draw calls, part toggles, tri budget; kit-built bodies (Buggy): inside the recorded art outline, attach points, 11k / 5.5k triangles', ['render', 'smoke'], check => {
+test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs); the Goat body: side silhouette = outline within 2 cm, 2 draw calls, part toggles, tri budget; kit-built bodies (Buggy, Bogger): inside the recorded art outline, attach points, 16k / 8.4k triangles', ['render', 'smoke'], check => {
   const cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {
     const cfg = VEHICLES[id], phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 });

@@ -3,6 +3,7 @@
   "paint": { "body": "#e46f1c", "bed": "#d4641a", "frame": "#1f2023", "trim": "#2a2b2f" },
   "look": {
     "style": "bogger",
+    "model": "bogger",
     "tyreArt": "bogger",
     "links": 4,
     "tread": { "lugs": 10, "kind": "paddle", "depth": 0.09 },
@@ -94,5 +95,31 @@
     "stiffness": 300000,
     "damping": 22000
   },
-  "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2100, "lockSpeed": 5.5, "transGain": 0.3, "transSteepGain": 2.5 }
+  "hardcore": { "crankTime": 1.05, "bogAngle": 22, "tcStallRpm": 2100, "lockSpeed": 5.5, "transGain": 0.3, "transSteepGain": 2.5 },
+  "identity": {
+    "feel": "heavy and slow to answer: big axles and tyres, wallows then settles, lazy spin-up that keeps turning; floats over mud, clumsy and stiff-legged on rock",
+    "art": {"src": "gl-bogger.js (BOGGER_ART) + Bogger_side ref, 181 px/m by the arch centres, roof aligned", "wheelbase": 3.5, "track": 2.1, "tyreRadius": 0.62, "tyreWidth": 0.496, "hubY": -0.226, "bumpY": 0.18, "topY": 1.45, "roofY": 1.45, "beltY": 0.79, "hoodY": 0.837, "bedY": 0.76, "bellyY": -0.235, "sillY": -0.235, "frontX": 2.61, "rearX": -3.06, "cabBackX": -0.53, "halfBody": 0.78, "halfRoof": 0.72, "halfFlares": 0.93, "intakeY": 1.55, "stackY": 1.625, "lightBarY": 1.53,
+      "outline": [[[-3.14, -0.02], [-3.07, -0.17], [-2.95, -0.17], [-2.3, -0.14], [-1.75, 0.36], [-1.19, -0.17], [-0.6, -0.25], [1.12, -0.25], [1.75, 0.37], [2.36, -0.21], [2.62, -0.21], [2.7, 0], [2.7, 0.12], [2.6, 0.58], [2.525, 0.62], [2.42, 0.74], [2, 0.82], [1.01, 0.86], [0.473, 1.4], [0.38, 1.47], [-0.44, 1.47], [-0.55, 1.37], [-0.55, 0.78], [-2.99, 0.78], [-3.07, 0.07], [-3.14, 0.07]]] },
+    "budgetNote": "estimate from the model's parts (phase C: check against a real lifted full-size pickup before deriving)",
+    "budget": [
+      {"name": "frame rails, cross members, body mounts", "kg": 420, "x": 0, "y": -0.14, "w": 5.2, "h": 0.15},
+      {"name": "engine (big-block V8, dressed) + gearbox + transfer case", "kg": 460, "x": 1.45, "y": 0.18, "w": 1.1, "h": 0.6},
+      {"name": "radiator, battery, grille, fenders, bonnet", "kg": 110, "x": 2.2, "y": 0.4, "w": 0.6, "h": 0.4},
+      {"name": "front bumper + winch", "kg": 120, "x": 2.5, "y": -0.03},
+      {"name": "cab shell, doors, glass, dash", "kg": 280, "x": 0.22, "y": 0.85, "w": 1.5, "h": 1.1},
+      {"name": "bench seat + driver", "kg": 120, "x": -0.2, "y": 0.55},
+      {"name": "bed (walls, floor, tubs, tailgate)", "kg": 210, "x": -1.8, "y": 0.35, "w": 2.4, "h": 0.8},
+      {"name": "fuel tank (half full)", "kg": 70, "x": -1.2, "y": 0},
+      {"name": "twin stacks, exhaust, snorkel", "kg": 45, "x": -0.4, "y": 0.8},
+      {"name": "rear bumper + hitch", "kg": 60, "x": -3, "y": -0.05},
+      {"name": "gear in the bed (jerry can, shovel)", "kg": 25, "x": -1, "y": 0.45}
+    ],
+    "mass": {"unsprung": [190, 190], "wheel": 95},
+    "ride": {"hz": [0.9, 0.95], "sag": [0.35, 0.35], "zeta": [0.35, 0.55]},
+    "tyre": {"squat": 0.032, "range": 0.24, "carcass": 0.2},
+    "arb": [0.8, 0],
+    "engine": {"inertia": 0.5},
+    "diff": {"front": "open", "rear": "open"},
+    "intake": 0.8
+  }
 }

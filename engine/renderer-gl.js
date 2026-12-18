@@ -1488,6 +1488,7 @@ export class RendererGL {
     // exhaust outlet (chassis frame): behind the cab above the roof, or a tail pipe just BEHIND the body (inside it the body hides the smoke)
     let stack = { x: cb.x0 - 0.09, y: cb.y1 + 0.3, z: B * 0.5, twin: true };   // = the Bogger's drawn stacks, one each side (z and -z): both smoke
     if (lk.style && lk.style !== 'truck' && lk.style !== 'bogger') stack = { x: fb.x0 - 0.05, y: lk.style === 'buggy' ? fb.y1 - 0.05 : fb.y0 + (lk.style === 'truggy' ? 0.2 : 0.08), z: lk.style === 'buggy' ? 0 : B * 0.6 };
+    if (goat && goat.smoke) stack = { ...goat.smoke };                 // a kit model's own pipe end(s) (twin: both sides)
     const hood = { x: lerp(hb.x0, hb.x1, 0.6), y: hb.y1 + 0.05, z: 0 };     // overheat steam
     root.traverse(o => { if (o.isMesh && o.name !== 'lampfx') { o.castShadow = o.name !== 'rig-glass'; o.receiveShadow = true; } });
     this.scene.add(root);
@@ -1495,7 +1496,7 @@ export class RendererGL {
     if (!this.tyreBlobs) this.tyreBlobs = [0, 1, 2, 3].map(() => this._blob(8, 6, TUNING.render.gl.blobTyre, this.scene));
     this._sec = null; this.truck = { root, body, wheels, sec, shocks, coils, links, axles, spot, lampM, r, tw, B, stack, hood, front, box: (() => { let x0 = 9, x1 = -9, y0 = 9, y1 = -9; for (const s of shape.shapes) for (const [x, y] of s.points) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0, x1, y0, y1 }; })(), skin: x => Math.min(topAt(x - 0.08), topAt(x + 0.08)) };   // skin: top of the panels over x (-Infinity: open)
     this.truck.lfx = lfx; this.truck.tailM = tailM; this.truck.revC = revC; this.truck.revK = 0; this.truck.tailBase = tailM.color.clone();
-    if (goat) { this.truck.model = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = goat.shockZ ?? B - 0.07; }   // coil tops inside the wells (not through the flares)
+    if (goat) { this.truck.model = { v: { [goat.lite]: goat }, cur: goat, shape, lampM, tailM, revC }; this.truck.shockZ = goat.shockZ ?? B - 0.07; this.truck.shockTops = goat.shocks || null; }   // coil tops inside the wells (not through the flares); a model's own coil-over tops (cage / frame brackets)
     this.truck.hull = this._hullPts(this.truck);                       // fall clearance hull (built once per rig, with the rig)
     // wet look (gl-scene wetPatch): every lit part darkens + glosses under the chassis-frame water line; tyres whole (front / rear axle)
     { const K = this.truck; K.wet = wetUniforms(); K.wetT = [wetUniforms(), wetUniforms()];
@@ -1757,10 +1758,15 @@ export class RendererGL {
       // spring + damper: the upper mount belongs to the sprung BODY (it leans, dips and twists with it) and sits >= 13 cm under the panel above;
       // left in the chassis frame the body leaned down past it and the spring stood out of the hood
       const s = K.shocks[i], lz = K.shockZ ? Math.sign(o.lz) * Math.min(Math.abs(o.lz * 0.78), K.shockZ) : o.lz * 0.78, top = K.skin(ml[0]), M3 = this._m3 || (this._m3 = new THREE.Vector3()), D3 = this._d3v || (this._d3v = new THREE.Vector3()), Q3 = this._q3 || (this._q3 = new THREE.Quaternion());
-      M3.set(ml[0], top > -1e3 ? Math.min(ml[1], top - 0.13) : ml[1], lz).applyEuler(K.body.rotation);
-      D3.set(M3.x - hl[0], M3.y - hl[1], M3.z - lz); const L = Math.max(0.05, D3.length()); D3.divideScalar(L); Q3.setFromUnitVectors(UP3, D3);
-      s.position.set((hl[0] + M3.x) / 2, (hl[1] + M3.y) / 2, (lz + M3.z) / 2); s.scale.set(0.028, L, 0.028); s.quaternion.copy(Q3);
-      K.coils[i].position.set(hl[0] * 0.35 + M3.x * 0.65, hl[1] * 0.35 + M3.y * 0.65, lz * 0.35 + M3.z * 0.65); K.coils[i].scale.set(1, L * 0.62, 1); K.coils[i].quaternion.copy(Q3);
+      // a model's coil-over top (kit `shocks`: front / rear bracket on its cage or frame, near side) else the physics mount under the panel
+      const sT = K.shockTops && K.shockTops[ml[0] > 0 ? 0 : 1];
+      if (sT) M3.set(sT[0], sT[1], Math.sign(o.lz) * sT[2]).applyEuler(K.body.rotation);
+      else M3.set(ml[0], top > -1e3 ? Math.min(ml[1], top - 0.13) : ml[1], lz).applyEuler(K.body.rotation);
+      // lower eye on a bracket on top of the axle tube, just inboard of the knuckle: it rides with the wheel travel
+      const bz = w.position.z + kz + inb * 0.05, by = hl[1] + 0.05;
+      D3.set(M3.x - hl[0], M3.y - by, M3.z - bz); const L = Math.max(0.05, D3.length()); D3.divideScalar(L); Q3.setFromUnitVectors(UP3, D3);
+      s.position.set((hl[0] + M3.x) / 2, (by + M3.y) / 2, (bz + M3.z) / 2); s.scale.set(0.028, L, 0.028); s.quaternion.copy(Q3);
+      K.coils[i].position.set(hl[0] * 0.35 + M3.x * 0.65, by * 0.35 + M3.y * 0.65, bz * 0.35 + M3.z * 0.65); K.coils[i].scale.set(1, L * 0.62, 1); K.coils[i].quaternion.copy(Q3);
       // link: frame pivot (world -> chassis frame) to the axle just inboard of the hub
       H.set(o.linkX ?? o.mountX, o.linkY ?? o.mountY, o.z).applyMatrix4(inv);
       this._seg(K.links[i], H.x, H.y, o.lz * 0.7, w.position.x, w.position.y, w.position.z + kz, 0.035);
@@ -2696,7 +2702,8 @@ export class RendererGL {
   /** Exhaust outlet in the world: [point, unit direction it blows (backwards)]. Twin stacks: side 1 = right, -1 = left. */
   _pipe(side = 1) {
     const K = this.truck, m = K.root.matrixWorld, e = m.elements;
-    return [new THREE.Vector3(K.stack.x, K.stack.y, K.stack.twin ? side * K.stack.z : K.stack.z).applyMatrix4(m), new THREE.Vector3(-e[0], -e[1], -e[2]).normalize()];
+    const far = K.stack.twin && side < 0 && K.stack.xFar != null;     // staggered twin stacks (a kit model's smoke.xFar / yFar)
+    return [new THREE.Vector3(far ? K.stack.xFar : K.stack.x, far ? K.stack.yFar : K.stack.y, K.stack.twin ? side * K.stack.z : K.stack.z).applyMatrix4(m), new THREE.Vector3(-e[0], -e[1], -e[2]).normalize()];
   }
   /** Backfire (glue: audio.onPop), k 0..1: drawn with the next frame. */
   pop(k) { (this._pops || (this._pops = [])).push(k); }

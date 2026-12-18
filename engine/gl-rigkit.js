@@ -15,8 +15,8 @@ export const MAT = {
   head: { c: '#e6e2d4', r: 0.3, m: 0, g: 1, k: 1 }, tail: { c: '#5a0c08', r: 0.2, m: 0, g: 1, k: 2 }, amber: { c: '#7a4410', r: 0.35, m: 0, g: 1, k: 3 },
   reflector: { c: '#d6d6d0', r: 0.22, m: 0.9, g: 1, k: 1 },
   lens: { c: '#9a9a90', r: 0.25, m: 0.1, g: 1 }, cage: { c: '#55575a', r: 0.75, m: 0.5, g: 1 }, bezel: { c: '#1c1c1b', r: 0.45, m: 0.05, g: 1 },
-  // tube-chassis rigs: worn white powder-coat tube, the back of a painted panel, bare armour plate, mesh / radiator core, accents
-  cageW: { c: '#e9e6dc', r: 0.9, m: 0.05, g: 1, x: 1.75 }, panelIn: { c: '#23262c', r: 1.2, m: 0.1, g: 1 }, armor: { c: '#70747a', r: 0.8, m: 0.55, g: 1 },
+  // tube-chassis rigs: worn dark grey powder-coat tube (cageD; cageW = white), the back of a painted panel, bare armour plate, mesh / radiator core, accents
+  cageD: { c: '#5a5c5e', r: 0.8, m: 0.3, g: 1 }, cageW: { c: '#e9e6dc', r: 0.9, m: 0.05, g: 1, x: 1.75 }, panelIn: { c: '#23262c', r: 1.2, m: 0.1, g: 1 }, armor: { c: '#70747a', r: 0.8, m: 0.55, g: 1 },
   mesh: { c: '#141516', r: 1.1, m: 0.2, g: 1 }, red: { c: '#8a2218', r: 0.6, m: 0.05, g: 1 }, alloy: { c: '#8c9096', r: 0.6, m: 0.7, g: 1 },
 };
 // tail-light lens cells tl0..tl6 (red) / rv0..rv6 (clear reverse): darker -> brighter, glow weight 0.25 -> 1.75
@@ -317,7 +317,7 @@ export function* normalFromHeight(cH, S, k) {
 /** Part names a model may use (a model lists its own subset, in draw order). Upgrades / damage toggle them with setPart():
  *  body (panels), frame (rails under a body), cage (tube chassis / roll cage), fenders, bumpers, skid (skid plates, belly armour),
  *  sliders (rock sliders / nerf bars), winch, rack, ladder, snorkel, mirrors, lights, lightbar, glass, interior, engine. */
-export const KIT_PARTS = ['body', 'frame', 'cage', 'fenders', 'bumpers', 'skid', 'sliders', 'winch', 'rack', 'ladder', 'snorkel', 'mirrors', 'lights', 'lightbar', 'glass', 'interior', 'engine'];
+export const KIT_PARTS = ['body', 'frame', 'cage', 'fenders', 'bumpers', 'skid', 'sliders', 'winch', 'rack', 'ladder', 'snorkel', 'mirrors', 'lights', 'lightbar', 'glass', 'interior', 'engine', 'exhaust'];
 /** Attach points every model returns in `attach` (chassis frame, near side z > 0; the far side mirrors): where an upgrade or a
  *  damage state bolts on. bumperF / bumperR (mount centre), skid (belly centre), sliders (sill, outer face), lightBar (roof front
  *  edge, centre), lightsF (head lamp, near side), snorkel (intake side of the cowl / A pillar), cage (roll-cage feet: a list),

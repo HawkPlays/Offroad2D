@@ -100,8 +100,8 @@
   "fuel": { "tank": 0.6 },
   "identity": {
     "feel": "light and plush: long droop keeps tyres on the ground, quick to rev and to hook up, tall for its weight so the nose comes up first",
-    "art": {"src": "gl-buggy.js (BUGGY_ART) + Buggy_s ref, 255 px/m along x, roof aligned", "wheelbase": 2.8, "track": 1.68, "tyreRadius": 0.52, "tyreWidth": 0.416, "hubY": -0.38, "bumpY": 0.07, "roofY": 1.35, "topY": 1.35, "intakeY": 1.0, "beltY": 0.62, "hoodY": 0.76, "bellyY": -0.09, "sillY": -0.06, "halfBody": 0.615, "halfRoof": 0.47, "halfSliders": 0.726, "lightBarY": 1.42,
-      "outline": [[[-1.6, -0.1], [1.55, -0.1], [1.9, 0.3], [1.85, 0.4], [1.6, 0.7], [0.75, 0.79], [0.2, 1.35], [-1.0, 1.35], [-1.9, 0.62], [-1.95, 0.25]], [[1.0, 0.72], [1.48, 0.68], [1.48, 0.76], [1.1, 0.8]]] },
+    "art": {"src": "gl-buggy.js (BUGGY_ART) + Buggy_s ref, 255 px/m along x, roof aligned", "wheelbase": 2.8, "track": 1.68, "tyreRadius": 0.52, "tyreWidth": 0.416, "hubY": -0.38, "bumpY": 0.07, "roofY": 1.35, "topY": 1.35, "intakeY": 1, "beltY": 0.63, "hoodY": 0.745, "bellyY": -0.35, "sillY": -0.16, "halfBody": 0.615, "halfRoof": 0.47, "halfSliders": 0.726, "lightBarY": 1.4, "frontX": 2.11, "rearX": -1.86,
+      "outline": [[[-1.86, 0.15], [-1.83, 0.08], [-1.48, 0.02], [-1.15, 0], [-0.42, -0.36], [0.62, -0.36], [0.86, -0.17], [1.07, -0.02], [2.11, -0.02], [2.11, 0.5], [1.85, 0.52], [1.54, 0.66], [0.68, 0.76], [0.25, 1.35], [-0.86, 1.37], [-1.86, 0.68]]] },
     "budgetNote": "estimate from the model's parts (phase C: check against a real buggy of its class before deriving)",
     "budget": [
       {"name": "tube cage, rails, skid plates", "kg": 150, "x": -0.05, "y": 0.42, "w": 3.6, "h": 1.2},
