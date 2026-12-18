@@ -6,9 +6,9 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 
 ## Where it stands
 - Phase A DONE 2026-12-18 (kit + Buggy), reviewed; the review's Buggy fixes are in phase B.
-- Phase B: Buggy approved. Bogger review 1 (cartoony) and review 2 (still toy-like, user list below) both reworked. Round 3
-  shots `B3_bogger_*`. STOPPED again for the user's review.
-- Next (on the user's go): C = Truggy, then D Fango, then `docs/rig-models.md`, push, APK.
+- Phase B DONE: Buggy approved; Bogger closed out 2026-12-18 (review 3: faded paint + body widened to the ref, shots
+  `B4_bogger_*`, no stop).
+- Next: D Fango (on the user's go), then `docs/rig-models.md`, push, APK.
 
 ## Bogger round 3 (user list 2026-12-18, the Jeep = the quality bar)
 1. Lift: body 0.45 m up over the physics hubs (model `LIFT`, kit `Acc` lift): tyre top ~0.5 m under the arch top at rest,
@@ -20,6 +20,11 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 4. Stacks: kit `exhaustStack` (smooth kinds on a clean atlas swatch: the grunge atlas was the lumpy look).
 5. Screen 20° from vertical (was 32°; the side ref draws ~44°, the front ref and the user want it upright); polka-dot flecks
    replaced by the kit's graded `grime`.
+## Bogger close-out (review 3, 2026-12-18)
+- Paint was too clean and saturated: now old sun-faded orange (darker, greyer `TINT`), dead flat (roughness ~0.8, the sheen
+  blots gone), kit `chalk` oxidation on everything that faces the sky, graded down the sides.
+- Art leads: body half-width 0.78 → 1.0 m (front ref), greenhouse 0.93, flares 1.14, mirrors 1.20; the outer tyre face (1.30)
+  stays the widest point. Test rule for kit bodies: shell ≤ `art.halfBody`, every part ≤ the tyre outer face ≤ 1.30 m.
 ## User decisions (phase A review, apply to every rig)
 - Tube cages dark grey per the refs (kit kind `cageD`), only the tubes the refs show.
 - Coil-overs mounted like real ones: top on a cage / frame bracket the model draws (`shocks`), lower eye on the axle, moving
@@ -68,7 +73,8 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
   phase C raises the collision shapes / CoM, the drawn cab sinks 0.45 m into whatever the physics roof touches (rollover,
   low obstacles) and the ground clearance looks bigger than it drives.
 - Bogger: tail at −3.06 (physics −2.65: the ref's long bed); belly (transfer-case skid) at −0.095; cab back −0.53 (−0.85);
-  body half-width 0.78 = the physics limit (the front ref reads ~1.0 m: the narrow body over wide axles is the last toy cue);
+  BODY WIDTH: art half-width 1.0 m vs the collision / lane half-width 0.80 (`_chW`, the tyre inner faces): the drawn body
+  hangs 0.20 m over each side of what collides (partial boulders, side walls, belly lane) and over the tyres' inner 0.20 m;
   intake (snorkel head) 2.0 vs the planned identity `intake` 0.8; the winch mount is the physics one (0.12), now 0.45 m under
   the bumper line (a cradle is drawn down to it); sprung CoM / inertia budget not redone for the lift.
 - Bogger arches: opened to 0.70 m round a centre the hub reaches at full bump (the lift = the bump travel + 4 cm).
@@ -82,7 +88,8 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 - Bogger diffs offset to the near side (z +0.22, both axles) with the transfer-case outputs in line: the driveshafts then
   show under the rocker at the game camera (a centred shaft is hidden).
 - Bogger snorkel on the near side (the side ref) = intake 2.0 m; identity `intake` (0.8, planned before) left for phase C.
-- Bogger body half-width held at the physics chassis width (0.78 m); flares out to 0.95 m.
+- Bogger width split: body 1.0, greenhouse 0.93 (7 cm tumblehome step), black bonnet centre 0.64, stacks at z ±0.50.
+- Bogger paint numbers (`TINT` rgb 200 168 128 over the kit's muted base, `CHALK` 178 128 98): judged on phone shots only.
 - Bogger rocker band + bumpers are paint-kind panels (black in the atlas): they wear and take the mud; the grime makes the
   rocker mostly brown, the ref draws it clean black.
 - Head lamp bezels satin steel, grille bars satin black (the ref: all black, which did not read).

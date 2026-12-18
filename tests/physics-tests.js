@@ -4095,7 +4095,10 @@ function kitFit(check, id, cfg, car, G) {
   const zOf = names => { let z = 0; for (const n of names) for (const P of GT.partPositions(n)) for (let i = 2; i < P.length; i += 3) z = Math.max(z, Math.abs(P[i])); return z; };
   check(`${id}: part names from the kit vocabulary; upgrades (${[...OFF].join(', ') || 'none'}) built but not fitted`, MD.parts.every(n => KITM.KIT_PARTS.includes(n)) && MD.parts.every(n => GT.parts.get(n) === !OFF.has(n)), MD.parts.join(' '));
   const zs = zOf(MD.parts.filter(n => !WIDE.has(n))), zw = zOf([...WIDE].filter(n => MD.parts.includes(n)));
-  check(`${id}: shell |z| <= chassis half-width ${n3(W)} m (+5 mm); nerf bars / gear <= tyre outer face ${n3(Wt)} m (+5 mm)`, zs <= W + 0.005 && zw <= Wt + 0.005, `shell ${n3(zs)} m, wide ${n3(zw)} m`);
+  // art leads: the shell is as wide as the art says (identity.art.halfBody, may reach over the tyres: arches); the outer tyre face
+  // stays the widest point of the rig, and no rig is wider than the widest-rig rule (1.30 m from the centre)
+  check(`${id}: shell |z| <= the art half-width ${n3(MD.art.halfBody)} m (+1 cm: lamp lenses, handles); every part (flares, mirrors, gear) <= the tyre outer face ${n3(Wt)} m (+5 mm) <= the widest-rig rule 1.30 m`, zs <= MD.art.halfBody + 0.01 && Math.max(zs, zw) <= Wt + 0.005 && Wt <= 1.305, `shell ${n3(zs)} m, wide ${n3(zw)} m`);
+  check.report(`${id} art vs physics width`, `art body half-width ${n3(MD.art.halfBody)} m vs the collision / lane half-width ${n3(W)} m (the tyre inner faces): ${n3(MD.art.halfBody - W)} m over each side (render only; step 7 phase C)`);
   // side view: every vertex of a non-accessory part inside the art outline (+2 cm); the art never hangs under the physics chassis
   const polys = MD.art.outline, inPoly = (P, x, y) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > y) !== (P[j][1] > y) && x < (P[j][0] - P[i][0]) * (y - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c; return c; };
   const dSeg = (x, y, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy))); return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy); };
@@ -4117,7 +4120,7 @@ function kitFit(check, id, cfg, car, G) {
   if (up) { GT.setPart(up, true); const t1 = GT.tris; GT.setPart(up, false); check(`${id}: parts toggle (fitting the ${up} adds its triangles, removing it restores)`, t1 > t0 && GT.tris === t0, `${t0} -> ${t1} -> ${GT.tris}`); }
   check(`${id}: triangle budget, every part fitted (hard limits = the Jeep's: full <= 16000, LOW <= 8400)`, tAll <= 16000 && tl <= 8400, `full ${tAll} (${t0} as fitted), low ${tl}`);
 }
-test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs); the Goat body: side silhouette = outline within 2 cm, 2 draw calls, part toggles, tri budget; kit-built bodies (Buggy, Bogger): inside the recorded art outline, attach points, 16k / 8.4k triangles', ['render', 'smoke'], check => {
+test('webgl rig bodies (headless): every rig\'s drawn body (panels, glass, lamps, trim) stays inside the physics chassis z span (vehicle _chW: the tyre inner faces); the panels are the physics outline (no arch cut-outs); the Goat body: side silhouette = outline within 2 cm, 2 draw calls, part toggles, tri budget; kit-built bodies (Buggy, Bogger): inside the recorded art outline, attach points, 16k / 8.4k triangles; a kit body may be as wide as its art record (the outer tyre face stays the widest point)', ['render', 'smoke'], check => {
   const cv = { clientWidth: 800, clientHeight: 450, width: 800, height: 450, getContext: () => P3.ctx, style: {}, getBoundingClientRect: () => ({ width: 800, height: 450 }), addEventListener: P3.noop };
   for (const id of Object.keys(VEHICLES)) {
     const cfg = VEHICLES[id], phys = new PhysicsWorld(flat('rock')), car = new Vehicle(phys, cfg, { x: 0, y: 0 });

@@ -638,7 +638,26 @@ export function atlasPainter(C, H, R, paintHex, lay = LAY) {
     }
     yield; blit(C, L, oC); blit(R, L, oR); blit(H, L, oH);
   }
-  return { rnd, rr, rgba, grey, fillR, P, ppm, clipTo, grain, blot, PAINT, GR, base, shade, pr, pg, pb, Ls, Lt, path, seam, raised, rectM, sm, blit, chipAlong, streak, rustSpot, bases, masks, clean, grime };
+  /** Chalky oxidation on a paint region (old single-stage paint left in the sun): amount(a, b) -> 0..1 (metres: heaviest on what
+   *  faces the sky) x fbm noise (big soft patches + a fine mottle) -> the paint bleached toward `tone` (rgb: a pale, greyed
+   *  version of the body colour) and fully matte. No hard edge. Uses no random stream (call order free). */
+  function* chalk(L, amount, tone = [196, 176, 160], mres = 2) {
+    const W = Math.ceil((L.r[2] - L.r[0]) / mres), Hh = Math.ceil((L.r[3] - L.r[1]) / mres), oC = new ImageData(W, Hh), oR = new ImageData(W, Hh);
+    const sx = (L.a[1] - L.a[0]) / (L.r[2] - L.r[0] - 2 * PAD), sy = (L.b[1] - L.b[0]) / (L.r[3] - L.r[1] - 2 * PAD);
+    for (let j = 0; j < Hh; j++) {
+      if (j && j % 24 === 0) yield;
+      const b = L.b[0] + ((j + 0.5) * mres - PAD) * sy;
+      for (let i = 0; i < W; i++) {
+        const a = L.a[0] + ((i + 0.5) * mres - PAD) * sx, g = amount(a, b); if (!(g > 0.004)) continue;
+        const n = NZ.fbm(a * 1.9 + 31.7, b * 1.9 + 12.9, 4), nh = NZ.fbm(a * 11 + 6.1, b * 11 + 23.3, 3), nf = NZ.v(a * 70 + 4.4, b * 70 + 1.3);
+        const t = Math.max(0, Math.min(1, g * (0.3 + 1.25 * n + 0.45 * nh) - 0.06)), o = 4 * (j * W + i), k = 1 + (nf - 0.5) * 0.07;
+        oC.data[o] = tone[0] * k; oC.data[o + 1] = tone[1] * k; oC.data[o + 2] = tone[2] * k; oC.data[o + 3] = 255 * Math.min(0.8, t * 0.85);
+        oR.data[o] = oR.data[o + 1] = oR.data[o + 2] = 240; oR.data[o + 3] = 255 * Math.min(1, 0.35 + t);
+      }
+    }
+    yield; blit(C, L, oC); blit(R, L, oR);
+  }
+  return { rnd, rr, rgba, grey, fillR, P, ppm, clipTo, grain, blot, PAINT, GR, base, shade, pr, pg, pb, Ls, Lt, path, seam, raised, rectM, sm, blit, chipAlong, streak, rustSpot, bases, masks, clean, grime, chalk };
 }
 
 // ---- shared build harness -----------------------------------------------------------------------------------------------------
