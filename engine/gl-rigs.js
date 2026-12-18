@@ -4,7 +4,8 @@
 import { GOAT } from './gl-goat.js';
 import { BUGGY } from './gl-buggy.js';
 import { BOGGER } from './gl-bogger.js';
+import { TRUGGY } from './gl-truggy.js';
 
-export const RIG_MODELS = { goat: GOAT, buggy: BUGGY, bogger: BOGGER };
+export const RIG_MODELS = { goat: GOAT, buggy: BUGGY, bogger: BOGGER, truggy: TRUGGY };
 /** The model descriptor for a truck's look.model, or null (placeholder body). */
 export const rigModel = name => (name && RIG_MODELS[name]) || null;

@@ -1,6 +1,7 @@
 # Rig models built with the kit (GL)
 
-Kit: `renderer-gl-rigkit.md` (parts, atlas tools, tiers). Goat: `renderer-gl-goat.md`. Status of the work: `rig-models-status.md`.
+Kit: `renderer-gl-rigkit.md` (parts, atlas tools, tiers). Goat: `renderer-gl-goat.md`. Look rules for every rig:
+`rig-models-rules.md`. Status of the work: `rig-models-status.md`.
 
 ## Cage Frog (crawler03, `look.model: "buggy"`)
 - Drawn at the Buggy_s ref's proportions (255 px/m, roof aligned): taller than the physics envelope, the belly rail at
@@ -59,3 +60,38 @@ Kit: `renderer-gl-rigkit.md` (parts, atlas tools, tiers). Goat: `renderer-gl-goa
   down to ~0.4 m under it at the centre line: the arch gaps show the liner, the frame kick-up and the coil-over; under the
   cab the link arms, the lower driveshafts and the diffs behind the tyres. The rest shows in the showroom and when it tilts.
 - Triangles: 10 600 as fitted, LOW 5 400 (every part ~11 100 / 5 600). Paint `#e46f1c`.
+
+## V8 Truggy (crawler04, `look.model: "truggy"`)
+- The front half of an old two-door coupe cut off behind the doors, on a tube back half. Drawn in a body frame at the
+  Truggy_side ref's proportions (237 px/m: the front arch centre on the front axle, the roof on the physics roof) and stored
+  `LIFT` = 0.10 m higher. Hubs, track, tyre size = the physics. Body half-width 0.95 m (front ref; greenhouse 0.86 at the
+  belt leaning in to 0.66 at the roof, flares 1.04, mirrors 1.09), the tyres stand out to 1.116 = the widest point.
+- ORIGINAL face (the ref resembles a real 1970s car): one full-width grille recess notched into the nose (mesh back, plain
+  satin bars, thin bright lips), four small kit round lamps in pods, a single low ram scoop, bonnet pins, a straight slim
+  bumper bar; no stripes, gills, badges or the ref's split grille / twin-nostril scoop.
+- `body`: front clip + cab lower as one full-width shell (rounded shoulders: 3.5 cm bevel; the arches cut through as dark
+  tunnels; cab floor at the belt), nose cheeks beside the grille, a crowned bonnet skin (loft), scoop, the leaning greenhouse
+  (sheared extrusion `lean()`: side frames with a satin reveal, roof with drip rails, back wall + window), the windscreen
+  between the A pillars (glass quad, cowl, bright header / sill, wipers), kit door handles; arch liners at z 0.39.
+- Front arches: opened to 0.60 m round the hub's full-bump position (arch top = the ref's): the tyre top sits at the rocker
+  line at rest, 0.42 m under the arch top; in the gap the frame rail (kick-up), the shock tower + coil-over, the liner.
+- `fenders`: the kit's stepped flare (k 1, bolted, clean black). `frame`: rails low under the cab, kicked up over both axles
+  (the rear kick-up carries the tube back), cross members, front shock towers, bump stops, link brackets.
+- `cage` (dark grey, 6 cm): main hoop behind the cab + an X across it, rear stays down to the deck, the deck's outer loop +
+  inner rails + cross tubes, uprights / kickers / outriggers down to the frame, steel deck plates over the tyres, and a SOLID
+  sheet skirt under each outer deck rail (`SK` 0.50: a fender over the rear tyre, riveted, a tube along its lower edge).
+  The rear coil-over's top eye sits on a gusset under the deck behind the skirt, so the spring runs up out of sight.
+- `engine`: block + sump (shows through the arch gap), gearbox, transfer case (`drive`), the fuel cell between the rear
+  rails (straps, sight gauges). `skid`: belly plate (= the physics belly, 0.08 m under the origin) + a front skid under the chin.
+  `bumpers`: nose bar, frame horns, winch plate at the physics mount, a red hook; tube rear bumper. `winch`: drum + fairlead.
+- `lights`: the four head lamps (`heads` = each pair's centre), amber fender markers, kit tail-lamp clusters on plates under
+  the deck's rear corners, a red side marker on each skirt. `mirrors` (kit, bright). `exhaust`: headers out behind each front
+  tyre into a side pipe under the sill, slash-cut end ahead of the rear tyre (`smoke`, twin, outboard of the chassis).
+  `rack`: a farm jack on the near deck plate, the fuel cell's filler neck up through the deck well. `interior`: two bucket
+  seats, dash, wheel, shifter. `lightbar` (roof front edge): built, not fitted.
+- Atlas (body frame, x −2.35 .. 2.40, y 1.35 .. −0.30, z ±1.0): oxide red = the kit's muted paint × `TINT` + a grey-brown
+  `WASH`, dead flat, kit `chalk` (pink-grey `CHALK`) on bonnet / roof / shoulders, a darker door, seams (doors, sill, crease,
+  bonnet gaps, cowl vents), the ghost of a number panel on the door (decal slot), rust low / arch lip / cut cab edge / roof
+  blooms, edge wear; `grime`: a dust band along the side, a film toward the sills, a fan behind each front tyre, the cab's
+  back wall caked by the rear tyres.
+- Rims bronze (`look.rim` `#a9844f`, `rimFinish: bronze`). Triangles: 11 700 as fitted, LOW 5 300.

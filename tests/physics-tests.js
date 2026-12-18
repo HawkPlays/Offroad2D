@@ -4146,7 +4146,7 @@ test('webgl particles (headless): sizes are metres (point size = m x px per m, n
     G.pop(0.1); draw(); const t = G.flame.n, ts = G.smoke.n; G.pop(0.9); draw();
     const m = G.smoke.obj.material, sh = { vertexShader: 'void main() { gl_PointSize = size; }', fragmentShader: '#include <map_particle_fragment>' }; m.onBeforeCompile(sh);
     check(`${id}: material size = px per m, shader x per-particle size, flame blob >= 8 px`, [G.dust, G.smoke, G.flame].every(p => p.obj.material.size === G.ppm) && /size \* aSize/.test(sh.vertexShader) && /smoothstep/.test(sh.fragmentShader) && Math.max(...G.flame.s.slice(0, G.flame.n)) * G.ppm >= 8, `${G.ppm.toFixed(0)} px/m`);
-    check(`${id}: tick = smoke only, bang = flame, outlet clear of the body`, t === 0 && ts > 0 && G.flame.n >= 6 && (G.truck.stack.x < (car.getShape().shapes.find(q => q.kind === 'frame') || { points: [[-9, 0]] }).points.reduce((a, q) => Math.min(a, q[0] ?? q.x), 9) + 0.15 || G.truck.stack.y > 0.8), `${t} ${ts} ${G.flame.n} ${G.truck.stack.x.toFixed(2)}`);
+    check(`${id}: tick = smoke only, bang = flame, outlet clear of the body (behind it, above it, or a side pipe outboard of the chassis)`, t === 0 && ts > 0 && G.flame.n >= 6 && (G.truck.stack.x < (car.getShape().shapes.find(q => q.kind === 'frame') || { points: [[-9, 0]] }).points.reduce((a, q) => Math.min(a, q[0] ?? q.x), 9) + 0.15 || G.truck.stack.y > 0.8 || Math.abs(G.truck.stack.z) > car._chW() + 0.1), `${t} ${ts} ${G.flame.n} ${G.truck.stack.x.toFixed(2)}`);
   }
 });
 test('webgl renderer (headless): level02 drive -- grounded tyre treads within 2 cm of the drawn terrain mesh, chassis + hubs at the render pose (physics + pitchGain, < 1 mm), the camera = the 2.5D oblique projection (< 0.5 px)', ['render', 'smoke'], check => {

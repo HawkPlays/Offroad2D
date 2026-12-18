@@ -54,7 +54,7 @@ Each docs/ file stays focused, ideally ≤ 12 KB: split it by topic when it grow
 - `renderer-gl-fx.md`: particles. `renderer-gl-scene.md`: water, wet, signs, flags, spotter, shake, falls.
 - `renderer-gl-props.md`: trail-edge props + atlas. `renderer-gl-dress.md`: pump, marks, level props, antenna, glass. `renderer-gl-perf.md`: tiers, AUTO, stutter log, costs.
 - `renderer-gl-detail.md`: displacement, logs, stones, bridges, anchors, tyres. `renderer-gl-goat.md`: Goat.
-- `renderer-gl-rigkit.md`: rig kit. `renderer-gl-rigs.md`: Buggy, Bogger.
+- `renderer-gl-rigkit.md`: kit. `renderer-gl-rigs.md`: rigs. `rig-models-rules.md`: look rules.
 - `renderer-gl-art.md`: GL art pipeline (`assets/raw` -> `tools/process-assets.mjs` -> `assets/gl`), ground material, face, logs / boulders, lights, shadows.
 - `renderer.md`: overview, overlay2d.js (spotter data, showroom paint, ATMOS), camera framing, shared fx.
 - `save.md`: save blob (stars, records, unlocks, stats, settings), run rules (stars, RESET kit, drivable floor, tow), input action layer. Read for progress, RESET / TOW, HUD actions.
