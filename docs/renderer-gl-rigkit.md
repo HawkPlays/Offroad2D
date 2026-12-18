@@ -103,4 +103,4 @@ never reads a model. Status of the rig-models work: `rig-models-status.md`.
   a blank decal slot on the bed (customisation), grille cells + lamp recesses, valance slots, tailgate stamping + handle;
   rust at the bed corners / arch lips / door bottoms, mud low + spray behind the tyres, wear on the door edge and bed caps.
 - Coil-overs: tops on brackets under the front fender / under the bed floor, in front of the arch liners.
-- Triangles: 3 720 as fitted, LOW 2 200 (every part 4 160 / 2 420). Paint `#e46f1c` (the atlas mutes it).
+- Triangles: 3 720 as fitted, LOW 2 200 (every part 4 160 / 2 420). Paint `#e46f1c`; the kit mutes paint hard, so the atlas multiplies it back to the ref's burnt orange; the matte black bonnet is re-darkened after the masks (only a little chalk shows).

@@ -6,9 +6,8 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 
 ## Where it stands
 - Phase A DONE 2026-12-18 (kit + Buggy), reviewed; the review's Buggy fixes are in phase B.
-- Phase B built + committed 2026-12-18: Buggy fixes in the kit + the Bogger (Mud Hippo); lint, smoke, full (141 / 141) green.
-  OPEN: the phone shots + frame cost (the phone ran out of memory under another session's render tests: Chrome was killed,
-  Brave's devtools hung). Then STOP for the user's review.
+- Phase B DONE 2026-12-18: Buggy fixes in the kit + the Bogger (Mud Hippo); lint, smoke, full (141 / 141) green; phone
+  shots + frame cost taken (Chrome reopened with the user's OK). STOPPED for the user's review.
 - Next (on the user's go): C = Truggy, then D Fango, then `docs/rig-models.md`, push, APK.
 
 ## User decisions (phase A review, apply to every rig)
@@ -41,8 +40,13 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 - Sim untouched: determinism test passes; only renderer / models / tests / data records changed.
 
 ## Frame cost
-- Not measured yet (phone shots blocked, see above). Method: gl-compare `o2dBench` at q=med and q=low, level02 day,
-  crawler01 vs 02 vs 03 alternated twice in background tabs; limit = the Jeep's.
+- S23U, level02 day, gl-compare background tab, `o2dBench(200)` p50 per page (2 rounds, Jeep / Bogger / Buggy alternated):
+  MED Jeep 21.5 / 21.1 ms, Bogger 21.7 / 16.8, Buggy 20.9 / 21.0; LOW Jeep 10.0 / 9.5 / 11.1, Bogger 9.0 / 8.2,
+  Buggy 9.3 / 15.0 / 12.9 / 10.4 (another session loaded the phone: p90 jumped to 22-24 ms on the noisy runs).
+- Body on / off in one page (`o2dAB`, the model group hidden): body cost MED Jeep 1.3, Buggy 1.7, Bogger 0.7 ms; LOW Jeep
+  0.1 / 0.8, Buggy 0.4 / 1.4, Bogger 1.7 / −0.6 / 0.6. Draw calls 91-93 for all three.
+- Reading: the Bogger is at or under the Jeep; the Buggy is level with it within the noise (its body maybe +0.4 ms, the
+  noise is ±0.7). Re-measure on an idle phone before the merge.
 
 ## Art vs physics gaps (for step 7 phase C)
 - Buggy: belly rail at −0.35 m (physics frame bottom −0.10); nose bumper hoop to x 2.11 (physics 1.90); tail −1.86 (−1.95);
@@ -63,7 +67,7 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 - Bogger body half-width held at the physics chassis width (0.78 m); flares out to 0.93 m.
 - Buggy nerf bars (`sliders`) now built but not fitted (the refs show none); coil-overs near-vertical at the axles as the
   ref shows (the physics shock tops stay where they are).
-- Thicker than real: Buggy tubes 6 cm (braces 4.4), Bogger stacks 10.4 cm, snorkel 11 cm, mirror stalks 2.8 cm.
+- Thicker than real: Buggy tubes 6 cm (braces 4.4), Bogger stacks 13 cm, snorkel 11 cm, mirror stalks 2.8 cm.
 
 ## Touches not asked for
 - Buggy (phase A, kept): number roundel, unfitted light bar, farm jack, extinguisher, harness straps, whip antenna.

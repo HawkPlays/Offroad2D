@@ -6,7 +6,7 @@
 // tyre size and track come from the physics shape. The tyres stand outboard of the body (the widest rig: outer tyre 1.30 m).
 // Art geometry: BOGGER_ART (= the truck JSON identity.art; art-vs-physics gaps: docs/rig-models-status.md). Render only.
 import * as THREE from './vendor/three.mjs';
-import { makeLay, Acc, extr, box, cyl, pipe, loft, both, inward, sheet, sweep, flipWinding, assemble, atlasPainter, textureSteps, geometrySteps, drain } from './gl-rigkit.js';
+import { PY, makeLay, Acc, extr, box, cyl, pipe, loft, both, inward, sheet, sweep, flipWinding, assemble, atlasPainter, textureSteps, geometrySteps, drain } from './gl-rigkit.js';
 
 export const BOGGER_PARTS = ['body', 'frame', 'fenders', 'bumpers', 'sliders', 'winch', 'rack', 'snorkel', 'mirrors', 'lights', 'lightbar', 'glass', 'interior', 'exhaust'];
 /** Parts that may leave the art outline in side view (shovel over the bed rail, snorkel head, mirrors, stacks, winch fairlead, roof light bar). */
@@ -120,12 +120,12 @@ function* boggerAccSteps(shape, opts) {
 
   // ---- exhaust: twin stacks from under the bed, rising through its front corners, slash-cut tips, perforated shields
   for (const [x, top, z] of STACKS) {
-    acc.add('exhaust', cyl([x, 0.26, z], [x, top - 0.1, z], 0.052, sg, 0.052, false), 'steel');
-    acc.add('exhaust', cyl([x, 0.92, z], [x, 1.22, z], 0.064, sg, 0.064, false), 'armor');
-    const tip = cyl([x, top - 0.1, z], [x, top, z], 0.052, sg, 0.052, false), P = tip.attributes.position;   // slash cut: the top ring sheared (high at the back)
-    for (let i = 0; i < P.count; i++) if (P.getY(i) > top - 0.05) P.setY(i, top - 0.06 * (P.getX(i) - x) / 0.052 - 0.03);
+    acc.add('exhaust', cyl([x, 0.26, z], [x, top - 0.1, z], 0.065, sg, 0.065, false), 'steel');
+    acc.add('exhaust', cyl([x, 0.92, z], [x, 1.22, z], 0.078, sg, 0.078, false), 'armor');
+    const tip = cyl([x, top - 0.1, z], [x, top, z], 0.065, sg, 0.065, false), P = tip.attributes.position;   // slash cut: the top ring sheared (high at the back)
+    for (let i = 0; i < P.count; i++) if (P.getY(i) > top - 0.05) P.setY(i, top - 0.06 * (P.getX(i) - x) / 0.065 - 0.03);
     tip.computeVertexNormals(); acc.add('exhaust', tip, 'steel'); acc.add('exhaust', inward(tip.clone()), 'frame');
-    acc.add('exhaust', cyl([x, 0.755, z], [x, 0.77, z], 0.075, sg), 'frame');                                                                 // bed boot
+    acc.add('exhaust', cyl([x, 0.755, z], [x, 0.77, z], 0.09, sg), 'frame');                                                                 // bed boot
   }
   // ---- interior: bench seat, dash, big wheel, gear stick, mirror; floor
   acc.add('interior', box(-0.50, 0.95, 0.08, 0.10, -GW + 0.02, GW - 0.02), 'interior');
@@ -162,6 +162,7 @@ export function buildBogger(shape, opts = {}) {
 function* paintBogger(C, H, R, paintHex, mres, M) {
   const K = atlasPainter(C, H, R, paintHex, BGL), { rnd, rr, grey, P, ppm, clipTo, seam, chipAlong, streak, rustSpot, path } = K, Ls = BGL.side, Lt = BGL.top, Lf = BGL.endF, Lb = BGL.endB;
   yield* K.bases();
+  for (const L of [Ls, Lt, Lf, Lb]) { clipTo(C, L); C.globalCompositeOperation = 'multiply'; C.fillStyle = 'rgb(255,152,100)'; C.fillRect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]); C.restore(); }   // the kit mutes paint hard: back to the ref's burnt orange
   yield;
   // matte black: the bonnet (top inside its half-width, the side skirt band, the nose face), the rocker band; before the masks so it wears too
   const black = (ctx, L, pts, a = 0.93) => { path(ctx, L, pts, true); ctx.fillStyle = `rgba(36,37,39,${a})`; ctx.fill(); };
@@ -176,15 +177,17 @@ function* paintBogger(C, H, R, paintHex, mres, M) {
   const archLine = A => A.map(([x, y]) => [x, y + 0.03]);
   yield* K.masks([
     [Ls, T => {
-      T.band(0, -0.2, 0.15, 0.7, 0); T.line(0, archLine(arch(...ARCH.f, 12)), 0.05, 0.35); T.line(0, archLine(arch(...ARCH.r, 12)), 0.05, 0.4);
+      T.band(0, -0.2, 0.15, 0.4, 0); T.line(0, archLine(arch(...ARCH.f, 12)), 0.05, 0.35); T.line(0, archLine(arch(...ARCH.r, 12)), 0.05, 0.4);
       T.spot(0, -2.9, 0.05, 0.16, 0.6); T.spot(0, -0.6, 0.05, 0.12, 0.5); T.spot(0, 0.92, 0.04, 0.1, 0.45); T.spot(0, -1.05, 0.27, 0.06, 0.4); T.spot(0, 2.45, 0.1, 0.12, 0.4);
-      T.band(1, 0.25, -0.2, 0, 0.85); T.spot(1, 1.0, 0.05, 0.35, 0.7, 1.4); T.spot(1, -1.1, 0.05, 0.3, 0.6, 1.3); T.spot(1, -2.4, 0.05, 0.3, 0.6, 1.3); T.spot(1, 2.4, 0.15, 0.2, 0.4);
+      T.band(1, 0.10, -0.2, 0, 0.6); T.spot(1, 1.0, 0.05, 0.35, 0.7, 1.4); T.spot(1, -1.1, 0.05, 0.3, 0.6, 1.3); T.spot(1, -2.4, 0.05, 0.3, 0.6, 1.3); T.spot(1, 2.4, 0.15, 0.2, 0.4);
       T.soft(2, [[0.92, 0.0], [0.92, 0.78]], 0.05, 0.5); T.soft(2, [[-2.97, 0.76], [-0.6, 0.76]], 0.04, 0.6); T.line(2, [[1.02, 0.83], [2.5, 0.66]], 0.03, 0.35); T.spot(2, -0.2, 0.64, 0.08, 0.5);
     }],
     [Lt, T => { T.fill(1, 0.08); T.soft(1, [[-2.9, -0.7], [-0.7, -0.7]], 0.08, 0.4); T.soft(1, [[-2.9, 0.7], [-0.7, 0.7]], 0.08, 0.4); for (const s of [-1, 1]) { T.line(2, [[-2.97, s * 0.755], [-0.6, s * 0.755]], 0.03, 0.5); T.line(2, [[1.05, s * 0.55], [2.5, s * 0.55]], 0.03, 0.35); } T.spot(0, -0.1, 0, 0.3, 0.25, 3); }],
     [Lf, T => { T.band(0, 0.0, 0.2, 0.5, 0); T.band(1, 0.25, -0.1, 0, 0.7); }],
     [Lb, T => { T.band(0, 0.0, 0.2, 0.6, 0); T.band(1, 0.3, -0.1, 0, 0.7); for (const s of [-1, 1]) T.spot(0, s * 0.70, 0.12, 0.1, 0.5); T.line(2, [[-0.7, 0.745], [0.7, 0.745]], 0.03, 0.5); }],
   ], mres, M);
+  black(C, Lt, [[1.0, -0.565], [2.6, -0.565], [2.6, 0.565], [1.0, 0.565]], 0.62); black(C, Ls, [[1.0, 0.578], [2.6, 0.578], [2.6, 0.90], [1.0, 0.90]], 0.62);   // matte black stays black: the chalky sun fade only shows through
+  black(C, Ls, [[-3.1, 0.03], [2.7, 0.03], [2.7, -0.3], [-3.1, -0.3]], 0.45);
   yield;
   // side: door gap, crease line, handle, fuel door, a blank decal slot on the bed (customisation), arch-lip shadow
   seam(Ls, [[0.92, 0.0], [0.93, 0.79]], false, 1.6); seam(Ls, [[-3.0, 0.585], [2.52, 0.585]], false, 0.9); seam(Ls, [[-0.52, 0.0], [-0.52, 0.78]], false, 1.2);
@@ -200,7 +203,7 @@ function* paintBogger(C, H, R, paintHex, mres, M) {
   yield;
   // mud: darker toward the bottom on the sides and both ends, specks thrown up by the tyres
   for (const L of [Ls, Lf, Lb]) { clipTo(C, L); clipTo(R, L);
-    const g = C.createLinearGradient(0, PY(L, 0.45), 0, PY(L, -0.2)); g.addColorStop(0, 'rgba(74,58,40,0)'); g.addColorStop(0.5, 'rgba(70,54,38,0.22)'); g.addColorStop(1, 'rgba(52,40,28,0.55)'); C.fillStyle = g; C.fillRect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]);
+    const g = C.createLinearGradient(0, PY(L, 0.45), 0, PY(L, -0.2)); g.addColorStop(0, 'rgba(74,58,40,0)'); g.addColorStop(0.5, 'rgba(70,54,38,0.12)'); g.addColorStop(1, 'rgba(52,40,28,0.4)'); C.fillStyle = g; C.fillRect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]);
     const gr = R.createLinearGradient(0, PY(L, 0.4), 0, PY(L, -0.2)); gr.addColorStop(0, grey(240, 0)); gr.addColorStop(1, grey(240, 0.85)); R.fillStyle = gr; R.fillRect(L.r[0], L.r[1], L.r[2] - L.r[0], L.r[3] - L.r[1]);
     for (let i = 0; i < (L === Ls ? 420 : 120); i++) { const x = L === Ls ? rr(-3.0, 2.55) : rr(-0.78, 0.78), y = -0.22 + Math.pow(rnd(), 2.2) * 0.85, [px, py] = P(L, x, y), s = rr(0.6, 3.2); C.fillStyle = `rgba(${rr(50, 82) | 0},${rr(40, 62) | 0},${rr(28, 42) | 0},${rr(0.35, 0.8)})`; C.beginPath(); C.ellipse(px, py, s, s * 0.7, rr(0, 3), 0, 7); C.fill(); }
     C.restore(); R.restore(); }
