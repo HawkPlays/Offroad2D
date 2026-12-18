@@ -21,7 +21,7 @@ const shape = { ...car.getShape(), paint: cfg.paint, look: cfg.look };
 // ref registration per model: ref file, px per m, ref px of chassis (0, 0), crop; static hub height (chassis frame)
 const REG = { goat: { ref: '../assets/raw/Refs/Jeep_empty_wells_side.jpg', ppm: 576, ox: 1442, oy: 1184 - 0.32 * 576, crop: [150, 60, 2700, 1330], hub: -0.32 },
   buggy: { ref: '../assets/raw/Refs/Buggy_s.jpg', ppm: 255, ox: 547.5, oy: 559, crop: [0, 100, 1152, 760], hub: -0.38 },
-  bogger: { ref: '../assets/raw/Refs/Bogger_side.jpg', ppm: 181, ox: 611.5, oy: 542.5, crop: [0, 180, 1152, 720], hub: -0.226 } }[MD.name];
+  bogger: { ref: '../assets/raw/Refs/Bogger_side.jpg', ppm: 181, ox: 611.5, oy: 542.5 + 0.45 * 181, crop: [0, 180, 1152, 800], hub: -0.226 } }[MD.name];
 const img = src => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
 
 window.o2dRigSil = async ({ ref = REG.ref, w = 1400, crop = REG.crop, ppm = REG.ppm, ox = REG.ox, oy = REG.oy, parts = null } = {}) => {

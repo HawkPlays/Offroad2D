@@ -5,7 +5,7 @@
 // Lamps light from the renderer's own lamp colours (lampM head / stall-dim, tailM tail). Textures are painted on a canvas (none
 // headless: vertex colours only). The renderer puts the group in the truck body via swapBody(), so a GLB can replace it later.
 import * as THREE from './vendor/three.mjs';
-import { MAT, GLASS, LAY, PAD, PX, PY, clipHalf, leftOf, roundCorner, rrect, creaseNormals, Acc, extr, box, cyl, tubePath, mirZ, both, flipWinding, inward, sheet, norm2, sweep, assemble, NZ, normalFromHeight, atlasPainter } from './gl-rigkit.js';
+import { MAT, GLASS, LAY, PAD, PX, PY, clipHalf, leftOf, roundCorner, rrect, creaseNormals, Acc, extr, box, cyl, tubePath, mirZ, both, flipWinding, inward, sheet, norm2, sweep, assemble, NZ, normalFromHeight, atlasPainter, tailLamp, headLampRound, markerLamp, doorMirror, doorHandle, flareSection, archFlare } from './gl-rigkit.js';
 
 export const GOAT_PARTS = ['body', 'frame', 'fenders', 'bumpers', 'winch', 'sliders', 'rack', 'ladder', 'snorkel', 'mirrors', 'lights', 'glass', 'interior'];
 /** Parts that may leave the physics outline in side view (roof gear, snorkel, mirrors, ladder, winch fairlead at the physics mount). */
@@ -139,9 +139,7 @@ function* goatAccSteps(shape, opts) {
     acc.add('body', box(tail - 0.001, tail + 0.006, yh, yh + 0.046, -B + 0.16, -B + 0.28), 'steel');
     acc.add('body', cyl([tail + 0.0, yh - 0.008, -B + 0.16], [tail + 0.0, yh + 0.054, -B + 0.16], 0.0065, 8), 'steel');
   }
-  both(acc, 'body', box(bPil + 0.08, bPil + 0.2, 0.502, 0.542, B - 0.001, B + 0.002), 'plastic');
-  both(acc, 'body', cyl([bPil + 0.096, 0.522, B - 0.0005], [bPil + 0.184, 0.522, B - 0.0005], 0.0045, 6), 'chrome');
-  both(acc, 'body', cyl([bPil + 0.235, 0.522, B - 0.002], [bPil + 0.235, 0.522, B + 0.004], 0.009, 8), 'chrome');
+  doorHandle(acc, 'body', bPil + 0.08, 0.522, B);
   acc.add('body', box(tail - 0.004, tail + 0.006, 0.49, 0.53, 0.18, 0.3), 'plastic');                                     // tailgate handle
 
   yield;
@@ -160,12 +158,11 @@ function* goatAccSteps(shape, opts) {
   yield;
   // flares (part 'fenders'): a classic stepped flare swept round every arch: a flange bolted flat on the body side, a step out,
   // a thin flat shelf over the tread, a slim lip; clipped to the outline. Section (s = out from the arch edge, z):
-  const sec = [[-0.006, B - 0.01], [0.072, B - 0.01], [0.072, B + 0.01], [0.042, B + 0.012], [0.036, ZO - 0.004], [0.03, ZO], [-0.006, ZO]];
+  const sec = flareSection(B, ZO);
   for (const A of arches) {
     yield;
     const pts = A.filter((p, i) => { const q = norm2(A, i); return O.inside(p[0] + q[0] * 0.072, p[1] + q[1] * 0.072, 0.012) && O.inside(p[0], p[1], 0.012); });
-    both(acc, 'fenders', sweep(pts, sec), 'plastic', 35);
-    if (!lite) for (let i = 1; i < pts.length - 1; i += 2) { const q = norm2(pts, i), p = pts[i]; both(acc, 'fenders', cyl([p[0] + q[0] * 0.058, p[1] + q[1] * 0.058, B + 0.006], [p[0] + q[0] * 0.058, p[1] + q[1] * 0.058, B + 0.016], 0.008, 6), 'chrome'); }
+    archFlare(acc, 'fenders', pts, sec, lite ? null : { s: 0.058, z0: B + 0.006, z1: B + 0.016, r: 0.008 });
   }
 
   yield;
@@ -212,14 +209,9 @@ function* goatAccSteps(shape, opts) {
   // The lenses face +x: this 2.5D view (from behind-right) shows the front only past ~41° of right yaw, the proud bezel + dome
   // rim from ~20°; the renderer's glows follow the same facing (no light through the body).
   for (const s of [-1, 1]) {
-    const z = s * hz, hn = lite ? 12 : 24;
-    acc.add('lights', cyl([gx - gp - 0.05, hy, z], [gx - 0.03, hy, z], hr + 0.004, hn), 'steel');                            // bucket (in the hole)
-    acc.add('lights', inward(cyl([gx - 0.045, hy, z], [gx + 0.001, hy, z], 0.028, hn, hr, false)), 'reflector');            // reflector bowl (seen from inside)
-    acc.add('lights', new THREE.SphereGeometry(0.016, lite ? 6 : 10, lite ? 4 : 6).translate(gx - 0.03, hy, z), 'head');   // bulb
-    acc.add('lights', new THREE.TorusGeometry(hr + 0.002, 0.011, 6, hn).rotateY(Math.PI / 2).translate(gx + 0.004, hy, z), 'chrome');   // bezel ring
-    acc.add('lights', new THREE.SphereGeometry(0.3, hn, 3, 0, Math.PI * 2, 0, Math.asin(hr / 0.3)).rotateZ(-Math.PI / 2).translate(gx + 0.016 - 0.3, hy, z), 'lampGlass');   // domed cover
-    acc.add('lights', box(gx - 0.004, gx + 0.006, gy0 - 0.005, gy0 + 0.035, z - 0.04, z + 0.04), 'amber');
-    acc.add('lights', box(gx - 0.002, gx + 0.003, gy0 - 0.011, gy0 + 0.041, z - 0.046, z + 0.046), 'chrome');
+    const z = s * hz;
+    headLampRound(acc, 'lights', gx, hy, z, hr, gp, lite);
+    markerLamp(acc, 'lights', gx, gy0 - 0.005, gy0 + 0.035, z, 0.04);
   }
   // tail lights (classic utility clusters): a tall rounded-rect housing on each rear corner of the tail face, 1.9 cm proud
   // (side-view fit <= 2 cm, outer edge flush with the body side), a dark glossy bezel frame on its face, and the lens 1 cm inside
@@ -227,43 +219,13 @@ function* goatAccSteps(shape, opts) {
   // by a housing bar. Each lens = an inner reflector grid: fine vertical ridges (sawtooth, ~1.1 cm pitch, 2 mm deep) in cells,
   // each cell its own glow weight (brighter at the lens centre + cell jitter: the red glows from inside at night), glossy (low
   // roughness: the ridges break the sun into streaks). All in the lights part: no extra draw call.
-  const tw2 = 0.066, ty0 = 0.3, ty1 = 0.585, tz = B - 0.003 - tw2, xT = tail - 0.019, xH = tail - 0.013, xL = tail - 0.009;
-  const zyPlate = (outer, holes, x0, x1) => { const sh = new THREE.Shape(outer.map(p => new THREE.Vector2(...p))); for (const h of holes) sh.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(...p))));
-    return new THREE.ExtrudeGeometry(sh, { depth: x1 - x0, bevelEnabled: false, curveSegments: 1 }).rotateY(-Math.PI / 2).translate(x1, 0, 0); };
-  const cn = lite ? 2 : 4, li = 0.016, lz = tw2 - li, yS = ty0 + li + (ty1 - ty0 - 2 * li) * 0.3;   // lens opening (inside the bezel lip), red / clear split
-  const lensGrid = (z, y0, y1, nc, nr, pre) => {                       // ridged lens surface facing -x at xL (crests 2 mm further out)
-    const pos = [], z0 = z - lz, dz = 2 * lz / nc, dy = (y1 - y0) / nr, d = 0.002;
-    for (let i = 0; i < nc; i++) for (let j = 0; j < nr; j++) {
-      const za = z0 + i * dz, zm = za + dz / 2, zb = za + dz, ya = y0 + j * dy, yb = ya + dy;
-      for (const [p, q] of [[[xL, za], [xL - d, zm]], [[xL - d, zm], [xL, zb]]]) pos.push(p[0], ya, p[1], q[0], ya, q[1], q[0], yb, q[1], p[0], ya, p[1], q[0], yb, q[1], p[0], yb, p[1]);
-    }
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
-    const yc = (y0 + y1) / 2, hh = (y1 - y0) / 2;
-    return [g, (cx, cy, cz, nx, ny, nz) => {                           // per-cell glow: centre bright, edges dim, cell jitter, ridge side
-      const i = Math.floor((cz - z0) / dz), j = Math.floor((cy - y0) / dy), r2 = ((cz - z) / lz) ** 2 + ((cy - yc) / hh) ** 2;
-      const h = Math.sin(i * 12.9898 + j * 78.233 + (z > 0 ? 3.1 : 0)) * 43758.5453, jit = (h - Math.floor(h)) - 0.5;
-      return pre + Math.max(0, Math.min(6, Math.round(5.2 - 3.4 * r2 + jit * 1.6 + (nz > 0 ? 0.5 : -0.5))));
-    }];
-  };
-  for (const s of [-1, 1]) {
-    const z = s * tz, zo = [z - tw2, z + tw2], hR = rrect(z - lz, yS + 0.004, z + lz, ty1 - li, 0.01, cn, true), hC = rrect(z - lz, ty0 + li, z + lz, yS - 0.004, 0.008, cn, true);
-    acc.add('lights', zyPlate(rrect(zo[0], ty0, zo[1], ty1, 0.024, cn + 1), [hR, hC], xH, tail + 0.004), 'plastic');              // housing (two openings, the split bar)
-    acc.add('lights', zyPlate(rrect(zo[0] - 0.002, ty0 - 0.002, zo[1] + 0.002, ty1 + 0.002, 0.026, cn + 1),                        // bezel frame (lip over the openings)
-      [rrect(z - lz + 0.003, ty0 + li + 0.003, z + lz - 0.003, ty1 - li - 0.003, 0.012, cn, true)], xT, xH), 'bezel');
-    acc.add('lights', box(xH - 0.0015, xL, yS - 0.004, yS + 0.004, z - lz, z + lz), 'bezel');                                                // split bar face (recess depth)
-    for (const [y0, y1, nr, pre] of [[yS + 0.004, ty1 - li, lite ? 3 : 7, 'tl'], [ty0 + li, yS - 0.004, lite ? 1 : 2, 'rv']]) {
-      const [g, kind] = lensGrid(z, y0, y1, lite ? 5 : 9, nr, pre); acc.add('lights', g, kind);
-    }
-  }
+  const tw2 = 0.066, ty0 = 0.3, ty1 = 0.585, tz = B - 0.003 - tw2, tails = [];
+  for (const s of [-1, 1]) tails[s > 0 ? 1 : 0] = tailLamp(acc, 'lights', tail, s * tz, tw2, ty0, ty1, lite);
 
   yield;
   // mirrors (door front-top corner, inside the outline in side view), snorkel (near side, up the A pillar)
   const mx = wsAt(0.78) - 0.12;
-  for (const s of [-1, 1]) {
-    acc.add('mirrors', cyl([mx, 0.72, s * (B - 0.01)], [mx, 0.81, s * (B + 0.1)], 0.012, 6), 'plastic');
-    acc.add('mirrors', extr([[mx - 0.05, 0.76], [mx + 0.02, 0.76], [mx + 0.03, 0.9], [mx - 0.05, 0.9]], s > 0 ? B + 0.07 : -B - 0.19, s > 0 ? B + 0.19 : -B - 0.07, 0.012, 1), 'plastic', 40);
-    acc.add('mirrors', box(mx - 0.058, mx - 0.05, 0.77, 0.89, s > 0 ? B + 0.08 : -B - 0.18, s > 0 ? B + 0.18 : -B - 0.08), 'mirror');
-  }
+  for (const s of [-1, 1]) doorMirror(acc, 'mirrors', s, B, { foot: [mx, 0.72], arm: [mx, 0.81], x0: mx - 0.05, x1: mx + 0.02, y0: 0.76, y1: 0.9 });
   const zS = B + 0.05, sn = [[cowl[0] + 0.2, 0.6, zS - 0.012], [cowl[0] + 0.1, 0.66, zS], [wsAt(0.8) + 0.07, 0.8, zS], [wsAt(1.0) + 0.07, 1.0, zS], [wsAt(1.17) + 0.07, 1.17, zS]];
   acc.add('snorkel', tubePath(sn, 0.042, seg, lite ? 3 : 6), 'plastic');
   acc.add('snorkel', box(sn[0][0] - 0.06, sn[0][0] + 0.06, 0.59, 0.665, B - 0.003, B + 0.012), 'plastic');
@@ -330,7 +292,7 @@ function* goatAccSteps(shape, opts) {
   for (const s of [1, -1]) for (const W of [doorWin, qWin]) acc.add('glass', sheet(W(seal), s * (gT - 0.016)), 'glass');
   acc.add('glass', new THREE.ShapeGeometry(new THREE.Shape(rwR(seal).map(p => new THREE.Vector2(...p)))).rotateY(-Math.PI / 2).translate(tail + 0.024, 0, 0), 'glass');
 
-  return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [1, -1].map(s => [xL - 0.002, (yS + ty1 - li) / 2, s * tz]) ,
+  return { acc, heads: [1, -1].map(s => [gx + 0.016, hy, s * hz]), tails: [tails[1], tails[0]],
     // kit attach points (gl-rigkit KIT_ATTACH): where upgrades / damage bolt on
     attach: { bumperF: [noseB[0], noseB[1], 0], bumperR: [tail, rearBot[1], 0], skid: [0, yb, 0], sliders: [0, ys, B], lightBar: [ws[0], roof, 0], lightsF: [gx + 0.016, hy, hz],
       snorkel: [cowl[0], cowl[1], B], cage: [[cowl[0] - 0.1, belt, B - 0.1], [tail + 0.12, belt, B - 0.1]], winch: (shape.winchMount || [gx, noseB[1]]).concat(0).slice(0, 3), exhaust: [tail, rearBot[1], B * 0.6] } };   // lens centres (renderer beams / glows)

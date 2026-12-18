@@ -6,11 +6,20 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 
 ## Where it stands
 - Phase A DONE 2026-12-18 (kit + Buggy), reviewed; the review's Buggy fixes are in phase B.
-- Phase B review 1 (2026-12-18): Buggy approved (cage colour, tube count, coil-overs). Bogger read cartoony: reworked
-  (underbody, real arches + wide flares, matte black rims, polished bent stacks, trim / bezels / handles / tailgate, upright
-  screen, grime). Shots `B2_bogger_*`. STOPPED again for the user's review.
+- Phase B: Buggy approved. Bogger review 1 (cartoony) and review 2 (still toy-like, user list below) both reworked. Round 3
+  shots `B3_bogger_*`. STOPPED again for the user's review.
 - Next (on the user's go): C = Truggy, then D Fango, then `docs/rig-models.md`, push, APK.
 
+## Bogger round 3 (user list 2026-12-18, the Jeep = the quality bar)
+1. Lift: body 0.45 m up over the physics hubs (model `LIFT`, kit `Acc` lift): tyre top ~0.5 m under the arch top at rest,
+   the tyre just fills the arch at full bump. In the gap: frame kick-up, shock hoop, coil-over, dark liner; under the cab:
+   link arms, driveshafts, offset diffs, axle tubes (renderer-posed, follow the wheel travel).
+2. Rims matte black: `look.rim` `#141415`, `rimFinish.matte` rough 0.9 + specular × 0.35 (the sky's sheen greyed them).
+3. Kit tail-lamp clusters, kit rectangular head lamps in bezels, barred grille. The Jeep's lamps, mirrors, handles, flares
+   and the suspension pieces now live in the kit (+ a stack builder); Jeep geometry hash + atlas hashes identical.
+4. Stacks: kit `exhaustStack` (smooth kinds on a clean atlas swatch: the grunge atlas was the lumpy look).
+5. Screen 20° from vertical (was 32°; the side ref draws ~44°, the front ref and the user want it upright); polka-dot flecks
+   replaced by the kit's graded `grime`.
 ## User decisions (phase A review, apply to every rig)
 - Tube cages dark grey per the refs (kit kind `cageD`), only the tubes the refs show.
 - Coil-overs mounted like real ones: top on a cage / frame bracket the model draws (`shocks`), lower eye on the axle, moving
@@ -26,63 +35,66 @@ worktree `/root/o2d_step7` (shared checkout stays on `main`). Not pushed.
 - The phase A touches stay (Buggy roundel, unfitted light bar, jack, extinguisher, harness).
 
 ## What exists
-- Kit `engine/gl-rigkit.js`, registry `engine/gl-rigs.js` (goat, buggy, bogger), renderer `truck.model`, `_modelBuild`,
-  `_modelLite`, `_modelQ`, model `shocks` (coil-over tops) and `smoke` (exhaust outlet, staggered twin stacks).
-- Buggy `engine/gl-buggy.js` (crawler03), Bogger `engine/gl-bogger.js` (crawler02, `look.model: "bogger"`).
-- Art records: `vehicles/crawler03.json` and `vehicles/crawler02.json` `identity` (art + budget; the Bogger's identity moved
-  out of `tools/rig-identity.json`, which now holds crawler01 / 04 / 05). `node tools/rig-derive.mjs <id>` prints the gaps.
+- Kit `engine/gl-rigkit.js` (+ shared parts: lamps, mirror, handle, flare, stack, suspension pieces; smooth kinds; `grime`),
+  registry `engine/gl-rigs.js` (goat, buggy, bogger), renderer `truck.model`, `_modelBuild`, `_modelLite`, `_modelQ`, model
+  outputs `shocks`, `smoke`, `drive`, `susp`, `lift`.
+- Buggy `engine/gl-buggy.js` (crawler03), Bogger `engine/gl-bogger.js` (crawler02, `look.model: "bogger"`). Docs:
+  `renderer-gl-rigkit.md` (kit), `renderer-gl-rigs.md` (both models).
+- Art records: `vehicles/crawler03.json` and `vehicles/crawler02.json` `identity` (art + budget). The Bogger's art record is
+  written from the model: `node /root/o2d_tools/rm/artsync.mjs <root> crawler02`. `node tools/rig-derive.mjs <id>` = the gaps.
 - Tests: `webgl rig bodies` (`kitFit`: 2 draw calls, part vocabulary, upgrades built but not fitted, widths, side view inside
   the art outline, lowest point = art belly, art record = model, attach points, lamps, 16k / 8.4k triangles).
 - Preview tool `tools/rig-preview.html?rig=<id>` (REG for goat / buggy / bogger). Shots: `/root/Download/rig-models-shots/`.
 
 ## Numbers
 - Buggy: 5 450 triangles fitted (5 900 every part), LOW 2 760 (3 000); 2 draw calls.
-- Bogger: 5 370 fitted (5 810 every part), LOW 3 240 (3 440); 2 draw calls.
-- Sim untouched: determinism test passes; only renderer / models / tests / data records changed.
+- Bogger: 10 600 fitted (11 100 every part), LOW 5 400 (5 600); 2 draw calls (+ the renderer's suspension meshes, as every rig).
+- Sim untouched: determinism test passes; only renderer / kit / models / tuning (rim finish) / data records changed.
 
 ## Frame cost
 - S23U, level02 day, gl-compare background tab. Round 1 (`o2dBench(200)` p50 per page, Jeep / Bogger / Buggy alternated):
   MED Jeep 21.5 / 21.1 ms, Bogger 21.7 / 16.8, Buggy 20.9 / 21.0; LOW Jeep 10.0 / 9.5 / 11.1, Bogger 9.0 / 8.2,
   Buggy 9.3 / 15.0 / 12.9 / 10.4. Body on / off (`o2dAB`): MED Jeep 1.3, Buggy 1.7, Bogger 0.7 ms; LOW Jeep 0.1 / 0.8,
   Buggy 0.4 / 1.4. Draw calls 91-93.
-- Reworked Bogger (5.4k tris + 2 driveshaft meshes), `o2dAB` same page: MED frame 17.6 ms (Jeep 25.8), body 0.1 (Jeep 3.8);
-  LOW 18.2 (Jeep 19.7), body 1.4 (Jeep 1.3). The phone was loaded by another session all along (LOW frames 16-20 ms vs
-  9-10 earlier): at or under the Jeep within the noise; re-measure on an idle phone before the merge.
+- Round 3 Bogger (10.6k tris, kit suspension pieces), `o2dAB` whole rig on / off (`truck.root.visible`), pages alternated,
+  p50 ms, rig cost = on − off: MED Jeep 5.5 / 8.7, Bogger 6.3 / 7.1 (frame 27-29 vs 21-22); LOW Jeep 4.9 / 5.5 / 6.2 / 11.7,
+  Bogger 6.3 / 5.3 / 3.8 / 4.1. Draw calls 93 / 94. At or under the Jeep within the noise (the empty-scene frame itself
+  swung 10-22 ms between pages): re-measure on an idle phone before the merge.
 ## Art vs physics gaps (for step 7 phase C)
 - Buggy: belly rail at −0.35 m (physics frame bottom −0.10); nose bumper hoop to x 2.11 (physics 1.90); tail −1.86 (−1.95);
   intake 1.0 (physics floods at the roof 1.35); sprung CoM (budget) x −0.37 y 0.31 vs 0 / 0.05; pitch inertia 660 vs 1050.
-- Bogger: tail at −3.06 (physics −2.65: the ref's long bed); underbody (transfer-case skid) at −0.535, frame −0.32, rocker
-  −0.235 (physics bottom −0.12); bed top 0.76 (0.80); cab back −0.53 (−0.85); body half-width 0.78 = the physics limit (the
-  front ref reads ~1.0 m); intake (snorkel head) 1.55 vs the physics box top 1.45 and the planned identity `intake` 0.8;
-  sprung CoM (budget) x 0.29 y 0.25 vs 0.1 / 0; pitch inertia 4 880 vs 4 400.
-- Bogger tyres / arches: the physics tyre (r 0.62) is a touch bigger than the ref's arches (r ~0.59 round the hub), so the
-  arches are opened to 0.70 m; for the "Mud Hippo" a bigger tyre (r ~0.66-0.70, ~1.35 m) would fill them like the ref
-  (phase C: tyre size from the art, not the body shrunk). Bump travel 0.56 m lifts the tyre 0.34 m above the arch top: the
-  flares clip the tread near full bump (phase C: travel / bump stop from the arch).
-- The 2.5D camera looks down: parts under the body inboard of the rocker (frame, axles, diffs, driveshafts) hide behind it;
-  only what hangs low or sits near the near side reads (skid, saddle tank, tyres). Lowering the body relative to the hubs
-  would show more, at the cost of the arch fit.
-- No gap: wheelbase, track, tyre size, hub heights, roofs.
+- Bogger BODY HEIGHT: the art body is 0.45 m above the collision shapes (art roof 1.90 vs the physics box 1.45, bonnet 1.31
+  vs 0.86, bed top 1.21 vs 0.80, rocker 0.215 vs the physics bottom −0.12): a mud-truck stance over the physics hubs. Until
+  phase C raises the collision shapes / CoM, the drawn cab sinks 0.45 m into whatever the physics roof touches (rollover,
+  low obstacles) and the ground clearance looks bigger than it drives.
+- Bogger: tail at −3.06 (physics −2.65: the ref's long bed); belly (transfer-case skid) at −0.095; cab back −0.53 (−0.85);
+  body half-width 0.78 = the physics limit (the front ref reads ~1.0 m: the narrow body over wide axles is the last toy cue);
+  intake (snorkel head) 2.0 vs the planned identity `intake` 0.8; the winch mount is the physics one (0.12), now 0.45 m under
+  the bumper line (a cradle is drawn down to it); sprung CoM / inertia budget not redone for the lift.
+- Bogger arches: opened to 0.70 m round a centre the hub reaches at full bump (the lift = the bump travel + 4 cm).
+- The 2.5D camera is oblique (depth shifts right / down): the rocker hides the underbody inboard of it; see
+  `renderer-gl-rigs.md` for what shows.
+- No gap: wheelbase, track, tyre size, hub heights.
 ## My calls (not confirmed by the user)
-- Bogger stacks: the side ref shows both stacks behind the cab, the rear ref puts them at z ±0.35 inside the bed; built in
-  the bed's front corners at z ±0.36, staggered 0.14 m in x so both read in side view; slash-cut tips high at the back as
-  drawn; perforated shields from the front ref. Smoke from both tips.
-- Bogger body registered roof-aligned at 181 px/m (arch centres = the wheelbase): the tyre top then meets the arch top at
-  rest, so the ref's arches fit the physics tyres without moving the hubs.
-- Bogger snorkel on the near side (the side ref) = intake 1.55 m; identity `intake` (0.8, planned before) left for phase C.
-- Bogger body half-width held at the physics chassis width (0.78 m); flares out to 0.93 m.
-- Buggy nerf bars (`sliders`) now built but not fitted (the refs show none); coil-overs near-vertical at the axles as the
-  ref shows (the physics shock tops stay where they are).
-- Thicker than real: Buggy tubes 6 cm (braces 4.4), Bogger stacks 13 cm, snorkel 11 cm, mirror stalks 2.8 cm.
-- Bogger review fixes: arches opened past the ref to clear the physics tyre; flares to z 1.06 (not the full tyre width, so
-  bump travel mostly passes outboard); the rims tinted from the tyre art (`look.rimTint`) rather than a new rim art;
-  driveshafts drawn by the renderer (kit `drive`), the coil-overs stay (no leaf springs); the saddle tank added so the
-  underbody reads at the game camera.
+- Bogger lift 0.45 m (the user: "more than the Jeep"): the largest that still lets the tyre fill the arch at full bump.
+- Bogger stacks: polished silver (the user's words) although the refs draw them dark; in the bed's front corners at z ±0.36,
+  staggered 0.14 m in x; "caps" read as a finished end (rolled lip, dark bore), no rain flap; a satin shield with clamps.
+- Bogger diffs offset to the near side (z +0.22, both axles) with the transfer-case outputs in line: the driveshafts then
+  show under the rocker at the game camera (a centred shaft is hidden).
+- Bogger snorkel on the near side (the side ref) = intake 2.0 m; identity `intake` (0.8, planned before) left for phase C.
+- Bogger body half-width held at the physics chassis width (0.78 m); flares out to 0.95 m.
+- Bogger rocker band + bumpers are paint-kind panels (black in the atlas): they wear and take the mud; the grime makes the
+  rocker mostly brown, the ref draws it clean black.
+- Head lamp bezels satin steel, grille bars satin black (the ref: all black, which did not read).
+- The Buggy keeps its own lamps (approved look); only the Bogger and the Jeep use the kit lamps so far.
+- Buggy nerf bars (`sliders`) built but not fitted (the refs show none); coil-overs near-vertical at the axles as the ref.
+- Thicker than real: Buggy tubes 6 cm (braces 4.4), Bogger stacks 11.6 cm, snorkel 11 cm, coil wire 3.4 cm.
 
 ## Touches not asked for
 - Buggy (phase A, kept): number roundel, unfitted light bar, farm jack, extinguisher, harness straps, whip antenna.
 - Bogger: red tow hooks on the front bumper; a red jerry can + mud shovel strapped in the bed (the handle shows over the bed
-  rail); a blank decal slot on the bed side (customisation); whip antenna on the bed's front corner; a saddle fuel tank.
+  rail); a blank decal slot on the bed side (customisation); whip antenna on the bed's front corner; a tank behind the rear
+  axle; bump stops; a step pad on the rear bumper.
 
 ## raw/ and refs: proposal (approved, applied only at the merge into main)
 ```
